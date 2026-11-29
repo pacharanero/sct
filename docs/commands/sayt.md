@@ -1,6 +1,6 @@
 # sct sayt
 
-**Search-as-you-type over SNOMED CT** - instant, offline, typo-tolerant autocomplete over 800k+ concepts, backed by the mmap'd [FST index](fst.md). Sub-millisecond per keystroke, no server, no Elasticsearch, no Java.
+**Search-as-you-type over SNOMED CT** - offline, typo-tolerant autocomplete over 800k+ concepts, backed by the mmap'd [FST index](fst.md). No server, Elasticsearch or Java required.
 
 It comes in **three surfaces that share one engine**, so results are identical whichever you use:
 
@@ -9,6 +9,8 @@ It comes in **three surfaces that share one engine**, so results are identical w
 3. **An HTTP endpoint** (`sct serve`'s `/autocomplete`) - drop-in autocomplete for a web front-end.
 
 All three call the same `search_typeahead` core, which blends whole-term prefix matching with multi-word intersection and an optional typo-tolerant fuzzy pass.
+
+For a multi-word query, the final word can be a prefix in any position: `infarction myo` can find myocardial infarction. Exact-word matches rank above these partial-word matches. Word postings are per concept, so the words can occur in different descriptions of the same concept. Expansion visits at most 50,000 indexed words; broad prefixes can therefore omit matches, and may take longer than a whole-term prefix lookup.
 
 ---
 

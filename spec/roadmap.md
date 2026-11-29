@@ -25,7 +25,7 @@ Legend: `[ ]` not started, `[~]` in progress. There is deliberately **no done st
 
 The [August 2026 assessment](assessment-2026-08.md) found the original goal - fast, local, offline RF2-to-queryable-data - done and hardened, and the project unusually broad across surfaces (CLI, FHIR, MCP, SDK, TUI/GUI, Parquet) and distribution. The next frontier is **depth in SNOMED's own semantics and in search**, not more surfaces. Human-led delivery is therefore reprioritised in this order. The thematic sections below keep their stable `R##` grouping; this list sets delivery order across them.
 
-1. **Search quality** (`R14`, `R15`) - the core promise every other surface rides on: clinically/frequency-aware ranking, word-prefix matching for partially-typed multi-word queries, and a semantic default backed by a guideline-derived corpus.
+1. **Search quality** (`R14`, `R15`) - the core promise every other surface rides on: clinically/frequency-aware ranking, evaluation and refinement of bounded partial-word matching, and a semantic default backed by a guideline-derived corpus.
 2. **The description-logic layer** (`R28` SCG/OWL axioms, then `R33` MRCM) - show a concept's actual logical definition and support post-coordinated expressions, not just relationship rows. The biggest terminology-depth gap.
 3. **A second code system** - decision 2026-08-29: **LOINC first** (`R61`, licence verified - see that item), per the driving goals (real users first, own clinical work). `R23` (dm+d) and `R22` (ICD-10/11) remain on the roadmap, demoted behind LOINC.
 4. **Multi-terminology codelists** (`R13`) - so codelists become durable artefacts that can mix systems, unblocked by the above.

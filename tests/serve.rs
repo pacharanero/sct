@@ -3375,4 +3375,16 @@ fn autocomplete_rejects_overlong_queries_and_serves_short_ones() {
             .any(|hit| hit["id"] == "22298006"),
         "{body}"
     );
+    let resp = ureq::get(&format!("{base}/autocomplete?q=infarction%20myo&count=10"))
+        .call()
+        .unwrap();
+    let body: Value = serde_json::from_str(&resp.into_body().read_to_string().unwrap()).unwrap();
+    assert!(
+        body["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["id"] == "22298006"),
+        "{body}"
+    );
 }

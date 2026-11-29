@@ -254,12 +254,11 @@ impl Index {
     ///
     /// It blends whole-term prefix - the primary autocomplete signal, e.g.
     /// `myoc` → *Myocardial infarction* - with whole-word intersection for
-    /// multi-word queries, and an optional fuzzy pass for typo tolerance. Every
-    /// branch is a sub-millisecond FST stream, so it is cheap to call on every
-    /// keystroke.
+    /// multi-word queries, a bounded final-word prefix expansion, and an
+    /// optional fuzzy pass for typo tolerance.
     pub fn search_typeahead(&self, query: &str, limit: usize, fuzzy: bool) -> Vec<Hit> {
         let q = query.trim();
-        if q.is_empty() {
+        if q.is_empty() || limit == 0 {
             return Vec::new();
         }
 
@@ -287,10 +286,76 @@ impl Index {
             }
         }
 
-        dedupe_rank(pool, limit)
+        // Keep all existing results in their original order. Partial matches
+        // only fill spare slots and cannot suppress the fuzzy fallback.
+        let mut ranked = dedupe_rank(pool, limit);
+        if words.len() > 1 && ranked.len() < limit {
+            let score = ranked
+                .last()
+                .map_or(0.69, |hit| (hit.score - 0.01).min(0.69));
+            let mut seen: HashSet<u64> = ranked.iter().map(|hit| hit.concept_id).collect();
+            for mut hit in self.lookup_final_word_prefix(&words, limit.saturating_mul(2)) {
+                if ranked.len() == limit {
+                    break;
+                }
+                if seen.insert(hit.concept_id) {
+                    hit.score = score;
+                    ranked.push(hit);
+                }
+            }
+        }
+        ranked
     }
 
     // --- internals ---
+
+    fn lookup_final_word_prefix(&self, words: &[&str], limit: usize) -> Vec<Hit> {
+        let (last, preceding) = words.split_last().expect("multi-word query");
+        let mut candidates: Option<Vec<u64>> = None;
+        for word in preceding {
+            let key = normalise(word);
+            let Some(packed) = self.words.get(key.as_bytes()) else {
+                return Vec::new();
+            };
+            let (_, offset) = format::unpack(packed);
+            let posting = self.read_postings(&self.word_postings, offset);
+            candidates = Some(match candidates {
+                Some(ids) => intersect_sorted(&ids, &posting),
+                None => posting,
+            });
+            if candidates.as_ref().is_some_and(Vec::is_empty) {
+                return Vec::new();
+            }
+        }
+        let candidates = candidates.unwrap_or_default();
+        let prefix = normalise(last);
+        let mut stream = self
+            .words
+            .search(Str::new(&prefix).starts_with())
+            .into_stream();
+        let mut matches = HashSet::new();
+        let mut visited = 0;
+        while let Some((_, packed)) = stream.next() {
+            if visited == STREAM_VISIT_CAP {
+                break;
+            }
+            visited += 1;
+            let (_, offset) = format::unpack(packed);
+            let posting = self.read_postings(&self.word_postings, offset);
+            matches.extend(intersect_sorted(&candidates, &posting));
+        }
+        let mut ids: Vec<_> = matches.into_iter().collect();
+        ids.sort_unstable();
+        let matched = words
+            .iter()
+            .map(|w| normalise(w))
+            .collect::<Vec<_>>()
+            .join(" ");
+        ids.into_iter()
+            .take(limit)
+            .map(|cid| self.make_hit(cid, &matched, 0, 0.69))
+            .collect()
+    }
 
     fn collect_stream<S>(&self, mut stream: S, query_key: &str, base: f32, limit: usize) -> Vec<Hit>
     where

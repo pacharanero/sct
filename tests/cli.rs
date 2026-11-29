@@ -953,6 +953,25 @@ fn search_lexical_matches_plain_lexical_byte_for_byte() {
 /// `sct search fuzzy` calls the same `search_typeahead` engine as
 /// `sct sayt --fuzzy`, so a one-edit typo must still resolve to the concept.
 #[test]
+fn partial_last_word_works_in_fuzzy_and_stdio() {
+    let tmp = tempfile::tempdir().unwrap();
+    let index = build_fst(tmp.path());
+    sct()
+        .args(["search", "fuzzy", "infarction myo", "--index"])
+        .arg(&index)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("22298006"));
+    sct()
+        .args(["sayt", "--stdio", "--index"])
+        .arg(&index)
+        .write_stdin("infarction myo\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("22298006"));
+}
+
+#[test]
 fn search_fuzzy_tolerates_a_one_edit_typo() {
     let tmp = tempfile::tempdir().unwrap();
     let index = build_fst(tmp.path());

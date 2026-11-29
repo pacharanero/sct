@@ -4,6 +4,8 @@
 
 **When to use:** you want to pick a search strategy explicitly, or you're not sure which of `lexical`/`semantic`/`fuzzy` fits your query. If you already know you want keyword search, `sct lexical` works exactly the same and is one word shorter.
 
+Fuzzy search shares the typeahead engine: a multi-word query such as `infarction myo` can match a prefix of the final word in any position. See [sct sayt](sayt.md) for the expansion limit and matching caveats.
+
 ---
 
 ## Usage

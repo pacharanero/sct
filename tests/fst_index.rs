@@ -110,6 +110,46 @@ fn word_intersection_requires_all_words() {
     assert!(idx.lookup_words(&["fracture", "zzzznope"], 10).is_empty());
 }
 
+/// R14: a partially typed final word can follow an earlier word in a different
+/// position in the description. SCTID 22298006 is myocardial infarction.
+#[test]
+fn typeahead_intersects_full_words_with_last_word_prefix() {
+    let (idx, _dir) = build_fixture();
+    for fuzzy in [false, true] {
+        let hits = idx.search_typeahead("infarction myo", 10, fuzzy);
+        assert!(hits.iter().any(|h| h.concept_id == 22298006), "{hits:?}");
+        let hits = idx.search_typeahead("femur le", 10, fuzzy);
+        assert!(hits.iter().any(|h| h.concept_id == 71620000), "{hits:?}");
+        assert!(!hits.iter().any(|h| h.concept_id == 71620001), "{hits:?}");
+        assert!(idx.search_typeahead("zzzznope myo", 10, fuzzy).is_empty());
+        assert!(idx
+            .search_typeahead("  INFARCTION\tMYO  ", 10, fuzzy)
+            .iter()
+            .any(|h| h.concept_id == 22298006));
+        assert!(idx
+            .search_typeahead("disease me\u{301}n", 10, fuzzy)
+            .iter()
+            .any(|h| h.term.contains("nière")));
+    }
+    assert!(idx.search_typeahead("infarction myo", 0, false).is_empty());
+    let hits = idx.search_typeahead("fracture femur", 10, false);
+    assert!(
+        hits.iter().filter(|h| h.score == 0.7).count() >= 2,
+        "{hits:?}"
+    );
+    let first: Vec<_> = idx
+        .search_typeahead("femur f", 10, false)
+        .into_iter()
+        .map(|h| h.concept_id)
+        .collect();
+    let second: Vec<_> = idx
+        .search_typeahead("femur f", 10, false)
+        .into_iter()
+        .map(|h| h.concept_id)
+        .collect();
+    assert_eq!(first, second);
+}
+
 #[test]
 fn diacritics_are_preserved_not_folded() {
     let (idx, _dir) = build_fixture();

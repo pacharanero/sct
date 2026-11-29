@@ -4,6 +4,8 @@
 **Scope:** Evaluate a finite-state-transducer lexical index, built from `sct`'s canonical NDJSON, as a slimmer and more capable alternative to the existing SQLite FTS5 search path. Uses BurntSushi's [`fst`](https://docs.rs/fst/) crate.
 **Audience:** A coding agent (and Marcus) implementing this in the `sct` repo.
 
+Typeahead intersects exact preceding words with a prefix of the final word, after its existing prefix, exact-word and optional fuzzy passes. Partial-word results fill spare slots without displacing existing results and are ordered deterministically by concept ID. The word FST expansion visits at most 50,000 keys; this bounds the scan but can omit matches. Word postings are per concept rather than per description, so matching words need not occur in the same description. Exact-word `lookup_words` is unchanged.
+
 ---
 
 ## 1. Why

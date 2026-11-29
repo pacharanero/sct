@@ -398,6 +398,11 @@ fn attached_fst_exposes_typed_exact_prefix_fuzzy_word_and_typeahead_hits() {
         .unwrap()
         .iter()
         .any(|hit| hit.id == "22298006"));
+    assert!(snomed
+        .autocomplete("infarction myo", 10, false)
+        .unwrap()
+        .iter()
+        .any(|hit| hit.id == "22298006"));
 
     let ndjson = std::fs::read_to_string(dir.path().join("synthetic.ndjson")).unwrap();
     let without_provenance = ndjson.lines().skip(1).collect::<Vec<_>>().join("\n");
