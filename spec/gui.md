@@ -87,6 +87,8 @@ Avoid the interchangeable AI/SaaS treatment: purple-blue gradients, decorative o
 
 Reuse `docs/assets/logo/sct-logo.svg` as the single canonical logo source. Preserve its geometry and built-in wordmark, give it an accessible name, and do not place a duplicate text wordmark beside it. The asset uses `currentColor`; when the GUI theme differs from the operating-system preference, apply the same explicit light/dark correction used by `docs/stylesheets/extra.css` so it remains legible. Production must serve or embed the logo locally with the rest of the GUI assets.
 
+`docs/assets/logo/sct-favicon.svg` is the one sanctioned small-size variant, for browser favicons and similar square slots of about 64 px or less. It is the canonical mark with the two `|` bars removed and the canvas cropped square, nothing else redrawn. Why it exists: the full `|sct|` mark is wide, so in a square favicon its width limits its size and the letters are only about 6 px tall at 16 px. Without the bars the letters are about 25% larger. A tighter crop of the full mark gains nothing, and a `|s|` variant was larger still but was rejected because `s` alone does not say `sct`. Marcus chose this variant on 6 December 2026 from candidates compared at 16, 32 and 64 px in his `designer` library (`projects/sct-mark/`, "Favicon"). Use `sct-logo.svg` everywhere else; regenerate the favicon from it if the canonical mark changes rather than editing the favicon on its own.
+
 ### Colour
 
 Define semantic tokens for canvas, surface, raised surface, border, primary text, muted text, focus, selection, success, warning, danger, and graph edges. Assign hierarchy, relationship, status, and mapping colours for meaning rather than decoration. Text, shape, labels, and position must duplicate any distinction made with colour.
@@ -303,4 +305,5 @@ Stages are ordered to produce visible value early. `GUI-2` through `GUI-4` form 
 - [`src/commands/gui.rs`](../src/commands/gui.rs) - current localhost server and API adapter.
 - [`assets/index.html`](../assets/index.html) - current embedded interface and development surface.
 - [`docs/assets/logo/sct-logo.svg`](../docs/assets/logo/sct-logo.svg) - canonical application and documentation logo.
+- [`docs/assets/logo/sct-favicon.svg`](../docs/assets/logo/sct-favicon.svg) - favicon variant derived from it; see "Brand mark".
 - [WCAG 2.2](https://www.w3.org/TR/WCAG22/) - accessibility target.
