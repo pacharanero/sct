@@ -167,7 +167,9 @@ The existing release routes already cover crates.io, installers, Homebrew tap, S
 
 ## Exploratory ideas
 
-Data-science adapters, notebooks, graph exports, editor/desktop integrations, clinical-data bridges, LLM-assisted authoring, visualisations, and `sct mud` live as [issues labelled `idea`](https://github.com/pacharanero/sct/issues?q=is%3Aissue+is%3Aopen+label%3Aidea), where the community can comment and add evidence. Promote an idea into this roadmap only when it has a likely delivery window and an owner.
+Data-science adapters, notebooks, graph exports, editor/desktop integrations, clinical-data bridges, LLM-assisted authoring, visualisations, and `sct mud` are discussed in [issues labelled `idea`](https://github.com/pacharanero/sct/issues?q=is%3Aissue+is%3Aopen+label%3Aidea), where the community can comment and add evidence. Move an idea into active work only when it has a likely delivery window and an owner.
+
+- [ ] `R111` **Validate demand for an R interface.** Wait for an R user with a recurring workflow, such as expanding ECL against a pinned local SNOMED CT release and joining the resulting character SCTIDs to study data. Test the existing CLI example with that user before packaging anything. Prefer a thin R wrapper if it removes recurring friction; consider native bindings to the shared Rust SDK only if repeated queries or interactive use expose a limitation of the wrapper. No implementation is scheduled, and this is not in the autonomous queue.
 
 ## Autonomous (nightly) agent queue
 
