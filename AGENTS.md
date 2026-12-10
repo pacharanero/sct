@@ -21,6 +21,7 @@ This file is the entry point for AI coding agents. Read it before changing anyth
 - **SQL uses bound parameters.** Never interpolate user input into a SQL string via `format!`. The only `format!` SQL sites interpolate compile-time constants (enum-derived keywords like `EXISTS`/`NOT EXISTS`, or `PRAGMA` names) - never user values.
 - **Data on stdout, hints on stderr.** Machine-readable output (JSON, YAML, TSV) goes to stdout. Human hints, progress bars, warnings, and "not found" messages go to stderr.
 - **Data must not become syntax.** Follow [spec/output-boundaries.md](spec/output-boundaries.md): validate identifiers before syntax-bearing use, encode display values for the actual output context, and use the shared checked codelist writer. Structured values remain lossless. Add adversarial round-trip tests for new output boundaries.
+- **One logo, one favicon variant.** `docs/assets/logo/sct-logo.svg` is the canonical mark. `docs/assets/logo/sct-favicon.svg` is the only sanctioned variant, for favicons; [spec/gui.md](spec/gui.md) "Brand mark" records why it exists and where it came from. Don't redraw either or add further variants.
 - **Conventional commits.** `feat(area):`, `fix(area):`, `docs:`, `ci:`, `chore(release):`, `test(area):`. The `s/version++` script regenerates the changelog from committed history via git-cliff.
 
 ## Workflow

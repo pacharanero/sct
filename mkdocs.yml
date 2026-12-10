@@ -16,7 +16,7 @@ theme:
   name: zensical
   variant: modern
   logo: assets/logo/sct-logo.svg
-  favicon: assets/logo/sct-logo.svg
+  favicon: assets/logo/sct-favicon.svg
   features:
     - content.code.copy # Copy code snippets
     - content.action.edit # Edit this page
