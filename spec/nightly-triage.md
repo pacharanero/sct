@@ -16,8 +16,12 @@ Maintain exactly one automated issue comment per engaged pull request. List comm
 
 Never merge your own PR. Leave it for the maintainer. At most one Claude-authored PR may be awaiting review; if one exists, do not open another, but continue useful PR reviews.
 
-## 4. Explicitly assigned fallback work
+## 4. Fallback work
 
-If there are no mergeable simple Dependabot PRs and no unmerged Claude PR awaiting review, read [the autonomous queue](roadmap.md#autonomous-nightly-agent-queue). Select its first unstarted item. If it is empty, an unchecked lead in [the bug audit](roadmap.md#bug-audit---2026-08-28-ongoing) is also explicitly eligible. Follow the roadmap's instructions for investigating and recording it. Open at most one PR for review.
+Before choosing fallback work, verify the remote default branch as directed in [AGENTS.md](../AGENTS.md#assurance) and include the short commit SHA in the run report. If the branch or queue cannot be verified, report why and stop fallback triage. An unreadable queue is not an empty one.
 
-Other roadmap items are not assignments, even if they are unfinished or appear achievable. Do not invent a task, re-audit a cleared lead without new evidence, or choose unlisted work. If neither eligible list has work, report the empty queue rather than creating noise.
+If there are no mergeable simple Dependabot PRs and no unmerged Claude PR awaiting review, read [the autonomous queue](roadmap.md#autonomous-nightly-agent-queue). Select its first unstarted item. If the queue is empty, an unchecked lead in [the bug audit](roadmap.md#bug-audit---2026-08-28-ongoing) is also assigned work. Follow the roadmap's instructions for investigating and recording it. Open at most one PR for review.
+
+If neither list has eligible work, look through the roadmap, open issues and existing coverage for small tasks you could complete in one session. Suggest up to two in the run report without waiting for the maintainer to pre-select them. For each, link to the relevant roadmap item, issue or spec, name the gap and the smallest useful change, and state how you would verify it. Skip work already covered, in progress or awaiting a human decision. Do not repeat earlier suggestions you can see unless there is new evidence. If nothing fits, say so briefly.
+
+Suggestions belong in the run report only. Do not implement them, add them to the queue, or open issues or PRs for them without maintainer approval. This does not change PR triage or its permissions.
