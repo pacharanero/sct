@@ -72,6 +72,10 @@ reuse lint
 
 CI runs the same (plus a Windows `cargo check`, a FHIR conformance gate, and a report-only coverage job). The `s/version++` pre-release gate mirrors these checks with an **isolated `SCT_DATA_HOME`** so ambient local databases can't mask environment-dependent failures.
 
+## Scheduled runs
+
+Follow [the nightly runbook](spec/nightly-triage.md) from the verified remote default branch. It distinguishes assigned work from suggestions for the maintainer.
+
 ## Adding a New Command
 
 Read [spec/adding-a-command.md](spec/adding-a-command.md) before creating any new subcommand. It covers:
