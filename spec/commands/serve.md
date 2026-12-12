@@ -251,7 +251,7 @@ refused before lookup; structured `coding` remains unsupported.
 | `designation` | `concepts.synonyms` + `concepts.fsn` | Returns FSN + all synonyms |
 | `parent` | `concept_isa.parent_id` JOIN `concepts` | Direct parents only |
 | `child` | `concept_isa.child_id` JOIN `concepts` | Direct children only |
-| `ancestor` | recursive CTE on `concept_isa` | All ancestors |
+| `ancestor` | validated `concept_ancestors`, otherwise recursive CTE on `concept_isa` | All ancestors excluding self |
 | `inactive` | `concepts.active` | Boolean |
 | `moduleId` | `concepts.module` | SNOMED module SCTID |
 | `effectiveTime` | `concepts.effective_time` | RF2 effective date |
@@ -306,6 +306,8 @@ POST /ValueSet/$expand
 | `version` | Accepted, logged, not used for routing |
 
 **Response shape:** standard FHIR `ValueSet` resource with `expansion` element.
+
+For `property=ancestor` or `property=*`, enrichment validates the transitive closure once per non-empty page (`R115a`). It keeps the selected query and its SQLite read snapshot together until enrichment ends. The next page checks again, even on the same pooled connection, so an invalidated closure falls back to the live hierarchy.
 
 ---
 

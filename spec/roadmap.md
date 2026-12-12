@@ -138,6 +138,14 @@ This work should reuse shared engine contracts rather than reimplementing them.
 
 ## Performance experiments
 
+- [~] `R115` **Reduce `sct serve` latency and increase throughput.** Extend the load suite (`R49`) with property-heavy expansions, large hierarchies and ValueSet membership hits and misses. Use [page-scoped ancestor validation](commands/serve.md) (`R115a`) as the baseline for further changes. Compare p50, p95, requests/s and errors at one and eight clients on matched builds and data. Check ordered results and totals before accepting a speedup.
+  - [ ] `R115b` Batch concept metadata reads for expansion properties, preserving member and property order.
+  - [ ] `R115c` Use indexed membership checks for simple ECL in ValueSet `$validate-code`, retaining full evaluation for compound expressions.
+  - [ ] `R115d` Detect missing performance indexes such as `idx_concepts_active_id` on older databases and recommend a rebuild without modifying the served database.
+  - [ ] `R115e` Avoid redundant expansion counts where exact totals can be proved, including filtered and out-of-range pages.
+  - [ ] `R115f` Measure pool wait separately from query time under mixed load before tuning concurrency and admission limits.
+  - [ ] `R115g` Profile JSON allocation and serialisation for large responses and reduce copies while preserving FHIR output.
+
 These are measured candidates, not committed architecture. Each needs a before/after benchmark and an explicit complexity/risk decision.
 
 - [ ] `R29` **Evaluate DB-wide INTEGER SCTID columns.** Measure size/build/query gains from converting every SCTID-bearing column together, including JOIN affinity, FTS5 rowid semantics, schema migration/rebuild, and keeping non-numeric crossmap codes as TEXT. The TCT's INTEGER conversion already demonstrated the potential benefit.

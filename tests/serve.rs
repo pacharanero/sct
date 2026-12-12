@@ -237,6 +237,51 @@ fn lookup_ancestors_match_with_and_without_transitive_closure() {
 }
 
 #[test]
+fn expand_ancestors_checks_closure_once_per_page() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let (_dir, db) = build_db_with(true);
+    let mut c = conn(&db);
+    // Count preparations of the completion check, independent of machine speed.
+    let checks = Arc::new(AtomicUsize::new(0));
+    let counter = checks.clone();
+    c.authorizer(Some(move |ctx: AuthContext<'_>| {
+        if let AuthAction::Read {
+            table_name: "concept_ancestors_meta",
+            column_name: "schema_version",
+        } = ctx.action
+        {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+        Authorization::Allow
+    }))
+    .unwrap();
+    let enrich = |conn: &Connection| {
+        let mut page = serde_json::json!({"expansion": {"contains": [
+            {"code": "46635009"}, {"code": "73211009"}
+        ]}});
+        ops::apply_expansion_properties(conn, &mut page, &["ancestor"]).unwrap();
+        assert!(conn.is_autocommit());
+        page
+    };
+    let indexed = enrich(&c);
+    assert_eq!(checks.load(Ordering::Relaxed), 1);
+    assert!(indexed["expansion"]["contains"][0]["property"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["valueCoding"]["code"] == "73211009"));
+
+    // The delete invalidates the marker. The next page must use the live graph.
+    c.execute("DELETE FROM concept_ancestors", []).unwrap();
+    assert_eq!(enrich(&c), indexed);
+    let (_other, without) = build_db_with(false);
+    assert_eq!(enrich(&conn(&without)), indexed);
+}
+
+#[test]
 fn lookup_unknown_code_errors() {
     let (_d, db) = build_db();
     assert!(ops::lookup(&conn(&db), "99999999", &[]).is_err());

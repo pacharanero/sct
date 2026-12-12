@@ -395,34 +395,48 @@ fn direct(conn: &Connection, code: &str, parent: bool) -> Result<Vec<(String, St
     rows.collect::<Result<_, _>>().map_err(ex)
 }
 
-/// All (transitive) ancestors of a concept, excluding itself.
-fn ancestors(conn: &Connection, code: &str) -> Result<Vec<(String, String)>, FhirError> {
-    let _snapshot = crate::ecl::eval::ReadSnapshot::begin(conn)
-        .map_err(|error| FhirError::exception(format!("starting database read: {error:#}")))?;
-    let sql = if crate::ecl::eval::has_tct(conn).map_err(|error| {
-        FhirError::exception(format!("checking transitive-closure table: {error:#}"))
-    })? {
-        "SELECT c.id, c.preferred_term
+/// The chosen ancestor query is valid only in the snapshot that checked the TCT.
+struct Ancestors<'a> {
+    stmt: rusqlite::CachedStatement<'a>,
+    _snapshot: crate::ecl::eval::ReadSnapshot<'a>,
+}
+
+impl<'a> Ancestors<'a> {
+    fn new(conn: &'a Connection) -> Result<Self, FhirError> {
+        let _snapshot = crate::ecl::eval::ReadSnapshot::begin(conn)
+            .map_err(|error| FhirError::exception(format!("starting database read: {error:#}")))?;
+        let sql = if crate::ecl::eval::has_tct(conn).map_err(|error| {
+            FhirError::exception(format!("checking transitive-closure table: {error:#}"))
+        })? {
+            "SELECT c.id, c.preferred_term
          FROM concept_ancestors ca
          JOIN concepts c ON c.id = CAST(ca.ancestor_id AS TEXT)
          WHERE ca.descendant_id = ?1 AND ca.ancestor_id != ?1
          ORDER BY c.preferred_term, c.id"
-    } else {
-        "WITH RECURSIVE anc(id) AS (
+        } else {
+            "WITH RECURSIVE anc(id) AS (
              SELECT ?1
              UNION
              SELECT ci.parent_id FROM concept_isa ci JOIN anc ON ci.child_id = anc.id
          )
          SELECT c.id, c.preferred_term FROM anc JOIN concepts c ON c.id = anc.id
          WHERE c.id != ?1 ORDER BY c.preferred_term, c.id"
-    };
-    let mut stmt = conn.prepare_cached(sql).map_err(ex)?;
-    let rows = stmt
-        .query_map([code], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        };
+        Ok(Self {
+            stmt: conn.prepare_cached(sql).map_err(ex)?,
+            _snapshot,
         })
-        .map_err(ex)?;
-    rows.collect::<Result<_, _>>().map_err(ex)
+    }
+
+    fn for_code(&mut self, code: &str) -> Result<Vec<(String, String)>, FhirError> {
+        let rows = self
+            .stmt
+            .query_map([code], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(ex)?;
+        rows.collect::<Result<_, _>>().map_err(ex)
+    }
 }
 
 /// `CodeSystem/$lookup`.
@@ -471,7 +485,7 @@ pub fn lookup_with_version(
         }
     }
     if want("ancestor") {
-        for (id, pt) in ancestors(conn, code)? {
+        for (id, pt) in Ancestors::new(conn)?.for_code(code)? {
             parameter.push(property_concept("ancestor", &id, &pt));
         }
     }
@@ -1272,6 +1286,9 @@ pub fn apply_expansion_properties(
     let Some(contains) = expansion["expansion"]["contains"].as_array_mut() else {
         return Ok(());
     };
+    let mut ancestors = (!contains.is_empty() && props.contains(&"ancestor"))
+        .then(|| Ancestors::new(conn))
+        .transpose()?;
     let coding = |id: &str, pt: &str| json!({ "system": SNOMED_SYSTEM, "code": id, "display": pt });
     for entry in contains {
         let Some(code) = entry["code"].as_str().map(str::to_string) else {
@@ -1287,7 +1304,10 @@ pub fn apply_expansion_properties(
                     let rows = match *p {
                         "parent" => direct(conn, &code, true)?,
                         "child" => direct(conn, &code, false)?,
-                        _ => ancestors(conn, &code)?,
+                        _ => ancestors
+                            .as_mut()
+                            .expect("ancestor requested")
+                            .for_code(&code)?,
                     };
                     for (id, pt) in rows {
                         out.push(json!({ "code": p, "valueCoding": coding(&id, &pt) }));
