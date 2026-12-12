@@ -148,11 +148,12 @@ Judgement: **partial**.
 - `s/version++` runs both test suites with `SCT_DB` unset and an isolated `SCT_DATA_HOME`.
 - CI does not set a repository-wide isolated data home; it relies on a clean hosted runner. That is useful operationally but is not an enforced hostile-environment test.
 - Multiple integration tests already isolate child processes. For example, `tests/empty-valuesets.rs` sets temporary `HOME`, `XDG_CONFIG_HOME`, and `SCT_DATA_HOME`, and `tests/codelist-boundaries.rs` uses equivalent temporary homes. Other suites set only `SCT_DATA_HOME`.
-- The common `tests/cli.rs` `sct()` helper does not scrub discovery variables globally. No test deliberately provides conflicting `SCT_DB`, HOME/XDG config, data-home artefacts, and a decoy database in the working directory, then verifies the documented precedence and checks for unexpected writes.
+- The common `tests/cli.rs` `sct()` helper does not scrub discovery variables globally.
+- `tests/db-selection.rs` (`R112`) builds five distinguishable databases from the synthetic RF2 fixture, each with a marked preferred term for 22298006, and runs `sct lookup 22298006 --format json` with explicit per-child `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `SCT_CONFIG_HOME` and `SCT_DATA_HOME`, with `SCT_CONFIG`, `SCT_DB` and `SCT_EMBEDDINGS` removed unless a case sets them. Asserting on the answering database's own result, it proves `--db` > `SCT_DB` > `./snomed.db` > `[paths].db` > the data-home `snomed.db`, and that a missing `SCT_DB` target fails with a diagnostic naming it and empty stdout while valid fallbacks exist. It does not cover newest-file tie-breaking, `./sct.toml` or `SCT_CONFIG` config discovery, the embeddings chain, or unexpected writes.
 
 ## Suggested sequence for the rest of `R99`
 
-1. Give the common CLI child helper a hermetic baseline, then add explicit precedence cases with conflicting environment/config/CWD artefacts rather than relying on the developer or hosted runner environment.
+1. Give the common CLI child helper a hermetic baseline. Explicit database precedence with conflicting environment/config/CWD artefacts is now covered by `tests/db-selection.rs`; config-file discovery and the embeddings chain are not.
 2. Derive a command database-access policy from dispatch and test that every SQLite reader leaves the database and side files unchanged.
 3. Add a capability-driven unsupported-input/output matrix over real adapter surfaces and each command's advertised formats.
 4. Add a no-egress test for native SQLite/FST/SDK query paths and a maintainable inventory check for explicit network clients.
