@@ -54,6 +54,8 @@ Reply by question number. The suggestions below are proposals. Once settled, rec
 
 ## Licensed data and distribution
 
+With the [decision to donate `sct` to OHTF](foundation-transition.md#scope-and-current-state) confirmed, Q12, Q15 and Q16 concern which accounts and publisher identities to use before and after the handover.
+
 ### Q12
 
 **Who should own the LOINC account and automation?** (`R64`, `R65`) Is a maintainer account available for local verification, and should weekly CI checks wait for a Foundation-managed account? Record ownership here, never credentials. [Refresh plan](loinc.md#keeping-the-shipped-artefact-fresh-maintainer-side-automation).

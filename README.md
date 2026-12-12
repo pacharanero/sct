@@ -291,7 +291,7 @@ Store SNOMED data files (zips, NDJSON, databases) in the `data-volume/` director
 
 ## Stewardship
 
-`sct` is a **Candidate** for adoption by the [Open Health Technology Foundation](https://openhealthtechnology.org), legally OPEN HEALTH TECHNOLOGY CIC. Adoption is approved; the repository and publishing transfer are not yet complete. Marcus Baw remains maintainer, and the project's local-first, open-source and clinically focused purpose is unchanged. See [project governance](GOVERNANCE.md) and the [transition record](spec/foundation-transition.md). Existing licences and copyright attribution are preserved.
+Marcus Baw will donate `sct` to the [Open Health Technology Foundation (OHTF)](https://openhealthtechnology.org) and continue as maintainer. The Foundation has approved adoption. The [handover](spec/foundation-transition.md) is pending, and existing licences and copyright attribution remain in place. See [project governance](GOVERNANCE.md).
 
 ## Clinical safety
 
