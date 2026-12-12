@@ -2,11 +2,7 @@
 
 Reply by question number. The suggestions below are proposals. Once settled, record the decision in the relevant spec, update the [roadmap](roadmap.md) and remove the question without renumbering the others.
 
-## Repository and data integrity
-
-### Q1
-
-**Which protections should apply to `main`?** (`HS-1`) GitHub reports the branch is unprotected. I suggest requiring green CI, blocking force pushes and deletion, and using release PRs now. Is there an independent reviewer available to require approval too?
+## Data integrity
 
 ### Q2
 

@@ -23,6 +23,8 @@ To report a Code of Conduct violation, please open a confidential issue or email
 3. Ensure the test suite passes before submitting.
 4. Open a pull request with a clear description of what and why.
 
+`main` requires an up-to-date PR, passing required checks and resolved review conversations, including for administrators. Force pushes and deletion are blocked. While there is one maintainer, GitHub does not require a second reviewer. Releases use the same PR path via `s/version++ --pr`.
+
 ### Developer Certificate of Origin
 
 New contributions use the Foundation's [Developer Certificate of Origin policy](https://openhealthtechnology.org/community/dco/). Sign off each new contribution commit with `git commit -s`, using your real name and an email address you control. This records your right to contribute under the project's existing licence; it does not assign your copyright. Historical commits are not retroactively rewritten. Automated PR enforcement is an onboarding task, not a check already enabled on this repository.
@@ -41,15 +43,17 @@ docs: clarify embedding API usage
 
 Follow the conventions already present in the codebase. Where in doubt, favour clarity over cleverness.
 
+See [developer scripts](s/README.md) for building, testing and linting. `s/install` installs the CLI on your PATH.
+
 ### Local hooks
 
 To catch formatting and lint issues before they hit CI, install the repo-tracked git hook once per clone:
 
 ```bash
-git config core.hooksPath .githooks
+s/install-hooks
 ```
 
-The `pre-commit` hook runs `cargo fmt --check` and `cargo clippy -- -D warnings` - the same fast checks CI runs. It only triggers when Rust-relevant files (`*.rs`, `*.toml`, `Cargo.lock`) are staged, so doc-only commits are never blocked. Tests are not run in the hook (too slow for a commit gate) - run `cargo test` yourself or let CI do it.
+The hook runs `s/lint` for staged Rust, TOML or lockfile changes. Run `s/test` separately. To opt out, run `git config --local --unset core.hooksPath`.
 
 Bypass the hook for a single commit with `git commit --no-verify` - use sparingly, since CI will still reject what you bypass.
 

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Marcus Baw and Baw Medical Ltd
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Fast local checks. Pass Cargo options such as --features serve to Clippy.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+command -v cargo >/dev/null || { echo 'Install Rust via https://rustup.rs' >&2; exit 1; }
+cargo fmt --all --check
+exec cargo clippy --all-targets "$@" -- -D warnings

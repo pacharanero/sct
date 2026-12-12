@@ -2,9 +2,18 @@
   <img src="docs/assets/logo/sct-logo.svg" width="288" alt="sct logo">
 </p>
 
-A local-first SNOMED CT toolchain. One binary - from raw RF2 release to NDJSON, then SQL, Parquet, Markdown, TUI, GUI, graphs and MCP/LLM tool use. Core RF2 builds and native SDK/SQLite/FST queries run on your machine without REST APIs or external servers; release downloads, URL imports, and Ollama-backed features are explicit opt-in network clients.
+A local-first SNOMED CT toolchain. Turn an RF2 release into a searchable database, build codelists and run a FHIR terminology server on your own machine.
 
-This is very much a work in progress, but it's ready to use and I would very much like feedback on how it performs for you.
+**[Install](#installation) · [Quick start](#quick-start) · [Documentation](https://pacharanero.github.io/sct/)**
+
+Install on macOS or Linux, then check the installed version:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/pacharanero/sct/main/install.sh | sh
+sct --version
+```
+
+For [Windows](#shell-one-liners) and other installation options, see [Installation](#installation). The [quick start](#quick-start) uses your own licensed SNOMED CT release. Core builds and native queries work offline; downloads, URL imports and Ollama-backed features use the network.
 
 ```mermaid
 flowchart TD

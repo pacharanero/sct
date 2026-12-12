@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Marcus Baw and Baw Medical Ltd
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Run Rust tests, forwarding suite selectors and test filters to Cargo.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+command -v cargo >/dev/null || { echo 'Install Rust via https://rustup.rs' >&2; exit 1; }
+exec cargo test "$@"

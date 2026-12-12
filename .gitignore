@@ -47,6 +47,10 @@ site/
 # Agents - scratch output from agent tooling, never part of the repo
 .claude
 .playwright-mcp/
+.playwright/
+playwright-report/
+blob-report/
+test-results/
 
 # Node modules
 node_modules/

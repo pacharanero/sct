@@ -111,20 +111,6 @@ Sampled [house style](https://github.com/pacharanero/house-style) at `f9ed14c`: 
 
 Keep existing licence terms during [Foundation onboarding](foundation-transition.md#handover-checklist). GitHub private vulnerability reporting is disabled; `OHTF-2` already covers this. Use the [published email route](../SECURITY.md#report-privately).
 
-### P1 - CI and repository protection
-
-- [ ] `HS-1` Protect `main` ([Q1](queries.md#q1)). GitHub's branch API reports `protected: false`. Apply `ci.md` history protection and required checks, verify the effective rules and confirm `s/version++` follows the protected release PR path.
-- [ ] `HS-2` Add the blocking RustSec job required by `ci.md`. `.github/workflows/ci.yml` lacks `cargo audit`. Check `Cargo.lock`, `python/Cargo.lock` and `tests/downstream-sdk/Cargo.lock`; verify an unexcepted advisory fails CI.
-
-### P2 - Developer setup
-
-- [ ] `HS-3` Align `AGENTS.md` with `s/install`, which installs the binary, and `CONTRIBUTING.md`, which sets `core.hooksPath`. Follow `scripts.md`: document the five scripts in `s/README.md`, provide test, build, lint and hook setup wrappers and verify their commands from a clean clone.
-- [ ] `HS-4` Complete the `agents.md` ignore list in `.gitignore`. Verify `.playwright/`, `playwright-report/`, `blob-report/` and `test-results/` are ignored alongside `.playwright-mcp/`, while test source and configuration stay visible.
-
-### P3 - First use
-
-- [ ] `HS-5` Bring a working install and quick-start link into the opening screen of `README.md` per `repo-presentation.md`. Check the rendered links on GitHub; the quick start currently follows every distribution channel.
-
 ## Autonomous (nightly) agent queue
 
 Only the [nightly runbook](nightly-triage.md#4-fallback-work) assigns work. Keep each entry independently verifiable in one session.
