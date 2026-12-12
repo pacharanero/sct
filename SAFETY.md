@@ -83,6 +83,8 @@ Identifiers `SCT-H01` onwards are stable and must not be reused. All entries are
 For FHIR text-filter expansions, a filter exceeding the server's match limit is refused with `too-costly` rather than returned as a partial expansion. This is a fail-closed control, not proof that a successful expansion is clinically suitable; see [server limits](docs/commands/serve.md). Regression evidence includes the filter-only and ECL-intersection cap tests in `tests/serve.rs`.
 5. Document human review, release/change control, monitoring and a recovery or downtime process. Reassess after changes to software, terminology, models, queries or integrations.
 
+For SCT-H02, `membership_matches_bounded_ecl_for_simple_and_compound_sets` in `tests/serve.rs` compares FHIR point membership with full ECL evaluation on the synthetic release, with and without a closure. `expansion_totals_match_across_page_boundaries` checks ordered membership and totals including zero-count and out-of-range pages. These checks cover implementation consistency, not clinical suitability.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

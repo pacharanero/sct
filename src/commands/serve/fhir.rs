@@ -119,7 +119,9 @@ pub fn operation_outcome(severity: &str, code: &str, diagnostics: &str) -> Value
 
 /// Wrap a list of `parameter` entries in a FHIR `Parameters` resource.
 pub fn parameters(parameter: Vec<Value>) -> Value {
-    json!({ "resourceType": "Parameters", "parameter": parameter })
+    let mut body = json!({ "resourceType": "Parameters" });
+    body["parameter"] = Value::Array(parameter);
+    body
 }
 
 /// A `$lookup` `property` entry whose value is a coded concept (parent / child /
@@ -344,17 +346,19 @@ pub fn value_set_expansion(
     if let Some(lang) = display_language {
         parameter.push(json!({ "name": "displayLanguage", "valueCode": lang }));
     }
-    json!({
+    // Passing existing Values through json! serialises and rebuilds every node.
+    let mut body = json!({
         "resourceType": "ValueSet",
         "status": "active",
         "expansion": {
             "timestamp": chrono::Utc::now().to_rfc3339(),
             "total": total,
             "offset": offset,
-            "parameter": parameter,
-            "contains": contains,
         },
-    })
+    });
+    body["expansion"]["parameter"] = Value::Array(parameter);
+    body["expansion"]["contains"] = Value::Array(contains);
+    body
 }
 
 /// The stable id of the single `CodeSystem` resource this server serves

@@ -303,6 +303,9 @@ pub fn serve_listener_with_public_url(
     let pool = ConnectionPool::open(&db, pool_size, POOL_CACHE_KIB)
         .with_context(|| format!("opening connection pool for {}", db.display()))?;
     let tct_available = pool.with(|conn| crate::ecl::eval::has_tct(conn))?;
+    if !pool.with(has_active_index)? {
+        eprintln!("note: no index on concepts(active, id); active-only expansions may be slow. Rebuild from NDJSON with `sct sqlite` to add idx_concepts_active_id.");
+    }
     let release_version = pool.with(|conn| ops::release_version(conn)).map(Arc::from);
     eprintln!("  connection pool: {pool_size} warm read-only connection(s)");
     let state = AppState {
@@ -1826,6 +1829,19 @@ where
         // Nested operation guards restore this request-wide deadline.
         ops::with_deadline(conn, Some(deadline), f).and_then(|inner| inner)
     })
+}
+
+// Accept equivalent indexes on older databases, regardless of their name.
+fn has_active_index(conn: &mut rusqlite::Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_index_list('concepts') i
+         WHERE i.partial = 0 AND EXISTS (
+           SELECT 1 FROM pragma_index_info(i.name) WHERE seqno = 0 AND name = 'active')
+         AND EXISTS (
+           SELECT 1 FROM pragma_index_info(i.name) WHERE seqno = 1 AND name = 'id'))",
+        [],
+        |row| row.get(0),
+    )
 }
 
 fn fhir_ok(body: serde_json::Value) -> Response {
@@ -3827,6 +3843,21 @@ mod tests {
             started.elapsed() < Duration::from_secs(5),
             "the guard must interrupt promptly, not run the statement to completion"
         );
+    }
+
+    #[test]
+    fn active_index_detection_checks_columns_not_names() {
+        let mut c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE concepts(id TEXT PRIMARY KEY, active INTEGER);
+            CREATE INDEX idx_concepts_active_id ON concepts(id,active);
+            CREATE INDEX partial_active ON concepts(active,id) WHERE active=0;",
+        )
+        .unwrap();
+        assert!(!super::has_active_index(&mut c).unwrap());
+        c.execute_batch("CREATE INDEX other ON concepts(active,id)")
+            .unwrap();
+        assert!(super::has_active_index(&mut c).unwrap());
     }
 
     #[test]

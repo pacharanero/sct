@@ -309,6 +309,10 @@ POST /ValueSet/$expand
 
 For `property=ancestor` or `property=*`, enrichment validates the transitive closure once per non-empty page (`R115a`). It keeps the selected query and its SQLite read snapshot together until enrichment ends. The next page checks again, even on the same pooled connection, so an invalidated closure falls back to the live hierarchy.
 
+Property enrichment reads concept metadata in one query per page, keyed by position so that missing and repeated codes keep their places. For simple unfiltered ECL, a short SQL page establishes the exact total if it starts at zero or returns at least one row. Otherwise the server counts the matching rows in the same snapshot. The focus concept, when included, occupies its own slot. Filtered results use the complete matched set. The server recommends rebuilding older databases missing an index on `concepts(active, id)`; it does not create indexes at startup.
+
+`ValueSet/$validate-code` tests a single concept, direct relationship or refset membership by key. Single-focus transitive operators use a pair lookup only with a validated closure. These checks do not materialise the set, so even a hierarchy larger than the intermediate result limit can return a definitive answer. Compound expressions and transitive queries without a usable closure retain bounded ECL evaluation. Both paths enforce the request deadline and the same display checks.
+
 ---
 
 ## CodeSystem/$subsumes detail

@@ -1105,26 +1105,32 @@ fn build_contains(
     ids: &[String],
     include_designations: bool,
 ) -> Result<Vec<Value>, FhirError> {
-    let mut stmt = conn
-        .prepare_cached("SELECT preferred_term, fsn, synonyms FROM concepts WHERE id = ?1")
-        .map_err(ex)?;
-    let mut out = Vec::with_capacity(ids.len());
-    for id in ids {
-        let row = stmt.query_row([id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        });
-        match row {
-            Ok((pt, fsn, syn)) => {
-                out.push(contains_entry(id, &pt, &fsn, &syn, include_designations))
-            }
-            Err(rusqlite::Error::QueryReturnedNoRows) => {}
-            Err(e) => return Err(ex(e)),
-        }
+    if ids.is_empty() {
+        return Ok(Vec::new());
     }
+    let keys = serde_json::to_string(ids).map_err(|e| FhirError::exception(e.to_string()))?;
+    let sql = if include_designations {
+        "SELECT j.key, c.preferred_term, c.fsn, c.synonyms
+         FROM json_each(?1) j JOIN concepts c ON c.id = j.value"
+    } else {
+        "SELECT j.key, c.preferred_term FROM json_each(?1) j JOIN concepts c ON c.id = j.value"
+    };
+    let mut stmt = conn.prepare_cached(sql).map_err(ex)?;
+    let mut rows = stmt.query([keys]).map_err(ex)?;
+    // Use input positions rather than sorting large designation rows in SQLite.
+    let mut out = vec![Value::Null; ids.len()];
+    while let Some(row) = rows.next().map_err(ex)? {
+        let i = row.get::<_, u32>(0).map_err(ex)? as usize;
+        let pt = row.get::<_, String>(1).map_err(ex)?;
+        out[i] = if include_designations {
+            let fsn = row.get::<_, String>(2).map_err(ex)?;
+            let synonyms = row.get::<_, String>(3).map_err(ex)?;
+            contains_entry(&ids[i], &pt, &fsn, &synonyms, true)
+        } else {
+            contains_entry(&ids[i], &pt, "", "", false)
+        };
+    }
+    out.retain(|v| !v.is_null());
     Ok(out)
 }
 
@@ -1289,33 +1295,47 @@ pub fn apply_expansion_properties(
     let mut ancestors = (!contains.is_empty() && props.contains(&"ancestor"))
         .then(|| Ancestors::new(conn))
         .transpose()?;
-    let coding = |id: &str, pt: &str| json!({ "system": SNOMED_SYSTEM, "code": id, "display": pt });
-    for entry in contains {
-        let Some(code) = entry["code"].as_str().map(str::to_string) else {
+    // Bind just the codes, not the (possibly large) designation payload. The
+    // JSON array key preserves repeated codes and holes for unknown members.
+    let codes: Vec<_> = contains.iter().map(|e| e["code"].as_str()).collect();
+    let ids = serde_json::to_string(&codes).map_err(|e| FhirError::exception(e.to_string()))?;
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT j.key, c.active, c.module, c.effective_time
+         FROM json_each(?1) j JOIN concepts c ON c.id = j.value",
+        )
+        .map_err(ex)?;
+    let mut rows = stmt.query([ids]).map_err(ex)?;
+    while let Some(row) = rows.next().map_err(ex)? {
+        let entry = &mut contains[row.get::<_, u32>(0).map_err(ex)? as usize];
+        let Some(code) = entry["code"].as_str() else {
             continue;
         };
-        let Some(c) = fetch_concept(conn, &code)? else {
-            continue;
-        };
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(props.len());
         for p in props {
             match *p {
                 "parent" | "child" | "ancestor" => {
                     let rows = match *p {
-                        "parent" => direct(conn, &code, true)?,
-                        "child" => direct(conn, &code, false)?,
+                        "parent" => direct(conn, code, true)?,
+                        "child" => direct(conn, code, false)?,
                         _ => ancestors
                             .as_mut()
                             .expect("ancestor requested")
-                            .for_code(&code)?,
+                            .for_code(code)?,
                     };
                     for (id, pt) in rows {
-                        out.push(json!({ "code": p, "valueCoding": coding(&id, &pt) }));
+                        out.push(json!({ "code": p, "valueCoding": {
+                            "system": SNOMED_SYSTEM, "code": id, "display": pt
+                        }}));
                     }
                 }
-                "inactive" => out.push(json!({ "code": p, "valueBoolean": !c.active })),
-                "moduleId" => out.push(json!({ "code": p, "valueCode": c.module })),
-                _ => out.push(json!({ "code": p, "valueString": c.effective_time })),
+                "inactive" => out
+                    .push(json!({ "code": p, "valueBoolean": !row.get::<_,bool>(1).map_err(ex)? })),
+                "moduleId" => {
+                    out.push(json!({ "code": p, "valueCode": row.get::<_,String>(2).map_err(ex)? }))
+                }
+                _ => out
+                    .push(json!({ "code": p, "valueString": row.get::<_,String>(3).map_err(ex)? })),
             }
         }
         if !out.is_empty() {
@@ -1348,7 +1368,7 @@ fn simple_op(expr: &Expr) -> Option<(Option<Op>, String)> {
 /// the page straight from the index with no sort.
 ///
 /// When `active_only` is true, an inner join against `concepts` restricts both
-/// queries to active concepts (same join shape as [`ancestors`]'s TCT branch),
+/// queries to active concepts (same join shape as [`Ancestors`]' TCT branch),
 /// trading the pure index-only scan for one indexed `concepts` probe per row -
 /// still index-backed, just no longer the single covering-index scan the
 /// `active_only: false` form gets.
@@ -1501,16 +1521,6 @@ fn expand_simple(
             .map(|c| !active_only || c.active)
             .unwrap_or(false);
 
-    let body_count: i64 = match op {
-        None => 0,
-        Some(o) => {
-            let (count_sql, _) = body_sql(o, tct, active_only);
-            conn.query_row(&count_sql, [concept_id], |r| r.get(0))
-                .map_err(ex)?
-        }
-    };
-    let total = body_count as usize + usize::from(self_active);
-
     // Assemble the page: self (slot 0) then the body, with the body offset
     // shifted to account for the self slot.
     let mut page_ids: Vec<String> = Vec::new();
@@ -1526,9 +1536,11 @@ fn expand_simple(
             body_offset = offset - 1;
         }
     }
-    if remaining > 0 {
-        if let Some(o) = op {
-            let (_, page_sql) = body_sql(o, tct, active_only);
+    let mut total = usize::from(self_active);
+    if let Some(o) = op {
+        let (count_sql, page_sql) = body_sql(o, tct, active_only);
+        let start = page_ids.len();
+        if remaining > 0 && i64::try_from(body_offset).is_ok() {
             let mut stmt = conn.prepare(&page_sql).map_err(ex)?;
             let rows = stmt
                 .query_map(
@@ -1540,6 +1552,15 @@ fn expand_simple(
                 page_ids.push(r.map_err(ex)?);
             }
         }
+        // A short page proves the end only if the offset was reached. Count
+        // SQL rows before hydration: some refset members have no concept row.
+        let fetched = page_ids.len() - start;
+        total += if fetched < remaining && (body_offset == 0 || fetched > 0) {
+            body_offset + fetched
+        } else {
+            conn.query_row(&count_sql, [concept_id], |r| r.get::<_, i64>(0))
+                .map_err(ex)? as usize
+        };
     }
 
     let contains = build_contains(conn, &page_ids, include_designations)?;
@@ -1680,9 +1701,25 @@ pub fn validate_code_in_ecl(
     check_budget(deadline)?;
     let guard = DeadlineGuard::install(conn, deadline)?;
     let conn = &*guard.conn;
-    let present = eval_ecl(conn, ecl, deadline, MAX_COMPOUND_ECL_RESULTS)?
+    let _snapshot = crate::ecl::eval::ReadSnapshot::begin(conn).map_err(classify_ecl_error)?;
+    let expr = crate::ecl::parse(ecl)
+        .map_err(|error| FhirError::invalid(format!("ECL error: {error:#}")))?;
+    let present = match crate::ecl::eval::indexed_membership(conn, &expr, code)
+        .map_err(classify_ecl_error)?
+    {
+        Some(present) => present,
+        None => crate::ecl::eval::evaluate_bounded(
+            conn,
+            &expr,
+            crate::ecl::eval::EvalLimits {
+                max_results: Some(MAX_COMPOUND_ECL_RESULTS),
+                deadline,
+            },
+        )
+        .map_err(classify_ecl_error)?
         .iter()
-        .any(|m| m == code);
+        .any(|id| id.to_string() == code),
+    };
     if !present {
         return Ok(parameters(vec![
             json!({ "name": "result", "valueBoolean": false }),

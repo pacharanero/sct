@@ -545,6 +545,110 @@ fn expand_deadline_also_bounds_the_simple_fast_path() {
 }
 
 #[test]
+fn membership_matches_bounded_ecl_for_simple_and_compound_sets() {
+    for tct in [true, false] {
+        let (_dir, db) = build_db_with(tct);
+        let mut c = conn(&db);
+        for ecl in [
+            "73211009",
+            "<<73211009",
+            "<73211009",
+            "<!73211009",
+            ">46635009",
+            ">>46635009",
+            ">!46635009",
+            "^991381000000107",
+            "<<99999999",
+            "<<73211009 MINUS 46635009",
+        ] {
+            let expected = ops::expand(
+                &mut c,
+                Some(&format!("({ecl}) OR ({ecl})")),
+                None,
+                100,
+                0,
+                false,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+            for code in [
+                "73211009",
+                "46635009",
+                "22298006",
+                "99999999",
+                "046635009",
+                "46635009.0",
+            ] {
+                let found = expected["expansion"]["contains"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["code"] == code);
+                let response = ops::validate_code_in_ecl(&mut c, ecl, code, None, None).unwrap();
+                assert_eq!(
+                    param_bool(&response, "result"),
+                    Some(found),
+                    "{ecl} {code} tct={tct}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn batched_properties_preserve_missing_and_duplicate_members() {
+    let (_dir, db) = build_db_with(true);
+    let c = conn(&db);
+    let mut page = serde_json::json!({"expansion":{"contains":[{"code":"73211009"},{"code":"99999999"},{"code":"46635009"},{"code":"73211009"}]}});
+    ops::apply_expansion_properties(&c, &mut page, &["inactive", "moduleId", "effectiveTime"])
+        .unwrap();
+    let members = &page["expansion"]["contains"];
+    assert_eq!(members[0], members[3]);
+    assert_eq!(members[0]["property"][0]["valueBoolean"], false);
+    assert!(members[1].get("property").is_none());
+    assert_eq!(members[2]["property"][2]["code"], "effectiveTime");
+}
+
+#[test]
+fn expansion_totals_match_across_page_boundaries() {
+    for tct in [true, false] {
+        let (_dir, db) = build_db_with(tct);
+        let mut c = conn(&db);
+        for filter in [None, Some("diabetes")] {
+            let mut expand = |count, offset| {
+                ops::expand(
+                    &mut c,
+                    Some("<<73211009"),
+                    filter,
+                    count,
+                    offset,
+                    false,
+                    true,
+                    None,
+                    None,
+                )
+                .unwrap()
+            };
+            let full = expand(100, 0);
+            let all = full["expansion"]["contains"].as_array().unwrap();
+            assert!(all.len() > 1);
+            for count in [0, 1, all.len(), 100] {
+                for offset in [0, 1, all.len() - 1, all.len(), all.len() + 1] {
+                    let page = expand(count, offset);
+                    assert_eq!(page["expansion"]["total"], all.len());
+                    assert_eq!(
+                        page["expansion"]["contains"].as_array().unwrap(),
+                        &all[offset.min(all.len())..(offset + count).min(all.len())]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn expand_pagination() {
     let (_d, db) = build_db();
     let v = ops::expand(

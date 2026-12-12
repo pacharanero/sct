@@ -154,7 +154,9 @@ curl 'http://localhost:8080/ValueSet/$expand?url=http://snomed.info/sct?fhir_vs=
 
 `count` (default 100, max 1000) and `offset` paginate; malformed or negative values return HTTP 400, and the `expansion.total` reflects the full match set. `includeDesignations=true` adds direct FHIR designation objects for each entry's FSN and synonyms. `activeOnly` (default `true`) filters implicit and inline expansions to active concepts; pass `activeOnly=false` to also see retired concepts (e.g. to look up a code from an old record). A stored `.codelist` ValueSet's fixed member list always returns every member regardless of this parameter.
 
-Databases built with the current `sct sqlite` include a covering index for active-concept counts and pages. Older databases remain readable but can be slower for whole-system expansion; rebuild the derived SQLite artefact from its canonical NDJSON to obtain the index. The server never modifies the database to add it.
+Databases built with the current `sct sqlite` include a covering index for active-concept counts and pages. At startup the server warns if it cannot find an index starting with `(active, id)`. Older databases remain readable but can be slower for whole-system expansion; rebuild the derived SQLite artefact from its canonical NDJSON to obtain the index. The server never modifies the database to add it.
+
+For `ValueSet/$validate-code`, a simple hierarchy such as `<<404684003` can use the transitive closure to check one code without loading all clinical findings. The intermediate result limit still applies when the server needs to evaluate a compound expression or traverse a hierarchy without a usable closure.
 
 For text-filtered implicit expansions, including ECL and reference-set intersections, a filter matching more than 5,000 concepts is refused with HTTP 403 and an `OperationOutcome` code of `too-costly`. The limit is applied before intersection, so a broad filter can be refused even if the final intersection would be small. Narrow the filter rather than treating a refusal as an empty or complete result. Batch entries report the same refusal in their individual response.
 

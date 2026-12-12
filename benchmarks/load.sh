@@ -25,6 +25,7 @@
 #   --warmup DUR         untimed warmup before each operation (default: 3s)
 #   --operations LIST    comma-separated subset of:
 #                          lookup,validate,subsumes,search,children,expand
+#                          ancestors,properties,large,member-hit,member-miss
 #                        (default: lookup,validate,subsumes,search,expand)
 #   --tool TOOL          load generator: oha | bombardier | auto (default: auto)
 #   --stat-container NAME sample `docker stats` for NAME mid-run to record the
@@ -130,9 +131,21 @@ _op_url() {
     children)
       vs=$(_urlencode 'http://snomed.info/sct?fhir_vs=ecl/<!73211009')
       printf '%s/ValueSet/$expand?url=%s&count=1000' "$LOAD_URL" "$vs" ;;
-    expand)
+    expand|ancestors|properties)
       vs=$(_urlencode 'http://snomed.info/sct?fhir_vs=ecl/<<73211009')
+      printf '%s/ValueSet/$expand?url=%s&count=100' "$LOAD_URL" "$vs"
+      case "$op" in
+        ancestors) printf '&property=ancestor' ;;
+        properties) printf '&property=*&includeDesignations=true' ;;
+      esac ;;
+    large)
+      vs=$(_urlencode 'http://snomed.info/sct?fhir_vs=ecl/<<404684003')
       printf '%s/ValueSet/$expand?url=%s&count=100' "$LOAD_URL" "$vs" ;;
+    member-hit|member-miss)
+      vs=$(_urlencode 'http://snomed.info/sct?fhir_vs=ecl/<<73211009')
+      local code=46635009
+      if [[ "$op" == member-miss ]]; then code=22298006; fi
+      printf '%s/ValueSet/$validate-code?url=%s&code=%s' "$LOAD_URL" "$vs" "$code" ;;
     *) return 1 ;;
   esac
 }
@@ -145,6 +158,10 @@ _op_label() {
     search)   echo 'ValueSet/$expand (text filter)' ;;
     children) echo 'ValueSet/$expand (ECL <! direct children)' ;;
     expand)   echo 'ValueSet/$expand (ECL << subtree)' ;;
+    ancestors) echo 'ValueSet/$expand (ancestors)' ;;
+    properties) echo 'ValueSet/$expand (all properties and designations)' ;;
+    large) echo 'ValueSet/$expand (clinical findings)' ;;
+    member-hit|member-miss) echo "ValueSet/\$validate-code ($1)" ;;
     *)        echo "$1" ;;
   esac
 }
