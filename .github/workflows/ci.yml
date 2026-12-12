@@ -93,6 +93,12 @@ jobs:
       - name: cargo test (serve feature)
         run: cargo test --features serve
 
+      - name: Verify release history charts and synthetic replay
+        run: |
+          python3 -B -m unittest discover -s benchmarks/history
+          python3 -B benchmarks/history/measure.py target/debug/sct --samples 3 --rounds 1 --out "$RUNNER_TEMP/history.json"
+          python3 -B benchmarks/history/chart.py "$RUNNER_TEMP/history.json"
+
       - name: cargo check (downstream SDK without default features)
         run: cargo check --manifest-path tests/downstream-sdk/Cargo.toml --locked
         env:

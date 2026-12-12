@@ -45,6 +45,8 @@ The repository already has the right building blocks for a typed replacement: a 
 
 ## Relationship to `sct bench`
 
+The [release replay](../benchmarks/history/README.md) is a narrow external client for binaries that predate `sct bench`. It records `sct-history/1` samples, separate from SDK/CLI results. Preserve this replay protocol and its fixtures when migrating FHIR latency to `R50`. Hosted release snapshots use synthetic data; only one-machine replays on identical licensed data support the published cross-release curves.
+
 Two tools, two questions, one result schema.
 
 | | `sct bench` (shipped) | Comparative runner (this document) |

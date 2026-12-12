@@ -1,0 +1,147 @@
+<!-- SPDX-FileCopyrightText: 2026 Marcus Baw and Baw Medical Ltd -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1030 940" role="img">
+<title>sct serve latency across releases, in milliseconds</title>
+<rect width="100%" height="100%" fill="#f5f8fa"/>
+<text x="32.0" y="45.0" fill="#132f42" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-size="30" font-weight="700">sct serve   /   Release latency</text>
+<text x="32.0" y="78.0" fill="#425d70" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="400">UK Monolith 42.5.0   ·   1 client   ·   warm loopback HTTP   ·   lower is faster</text>
+<text x="742.0" y="45.0" fill="#006967" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700">●  Median</text>
+<text x="877.0" y="45.0" fill="#b94a17" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700">◆  p95</text>
+<rect x="20" y="102" width="990" height="245" rx="12" fill="white"/>
+<text x="40.0" y="135.0" fill="#132f42" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-size="21" font-weight="700">Concept lookup</text>
+<text x="962.0" y="135.0" fill="#006967" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700">Median   0.627 → 0.198 ms</text>
+<text x="72.0" y="314.0" fill="#425d70" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="400">0</text>
+<path d="M84 309H962" stroke="#dbe4eb"/>
+<text x="72.0" y="278.0" fill="#425d70" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="400">0.25</text>
+<path d="M84 273H962" stroke="#dbe4eb"/>
+<text x="72.0" y="242.0" fill="#425d70" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="400">0.5</text>
+<path d="M84 237H962" stroke="#dbe4eb"/>
+<text x="72.0" y="206.0" fill="#425d70" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="400">0.75</text>
+<path d="M84 201H962" stroke="#dbe4eb"/>
+<text x="72.0" y="170.0" fill="#425d70" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="400">1</text>
+<path d="M84 165H962" stroke="#dbe4eb"/>
+<text x="84.0" y="334.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.18.2</text>
+<text x="181.6" y="334.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.18.4</text>
+<text x="279.1" y="334.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.20.1</text>
+<text x="376.7" y="334.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.22.0</text>
+<text x="474.2" y="334.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.24.4</text>
+<text x="571.8" y="334.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.25.0</text>
+<text x="669.3" y="334.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.27.0</text>
+<text x="766.9" y="334.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.28.0</text>
+<text x="864.4" y="334.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.29.1</text>
+<text x="962.0" y="334.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.30.0</text>
+<polyline points="84.0,180.8 181.6,251.8 279.1,257.4 376.7,246.1 474.2,242.4 571.8,249.3 669.3,235.3 766.9,243.3 864.4,257.5 962.0,249.1" stroke="#b94a17" stroke-width="3" fill="none" stroke-dasharray="7 5"/>
+<g transform="translate(84.0,180.8)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(181.6,251.8)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(279.1,257.4)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(376.7,246.1)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(474.2,242.4)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(571.8,249.3)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(669.3,235.3)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(766.9,243.3)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(864.4,257.5)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(962.0,249.1)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<polyline points="84.0,218.7 181.6,272.3 279.1,281.5 376.7,273.9 474.2,272.9 571.8,275.8 669.3,277.2 766.9,266.2 864.4,285.8 962.0,280.5" stroke="#006967" stroke-width="3" fill="none"/>
+<g transform="translate(84.0,218.7)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(181.6,272.3)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(279.1,281.5)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(376.7,273.9)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(474.2,272.9)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(571.8,275.8)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(669.3,277.2)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(766.9,266.2)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(864.4,285.8)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(962.0,280.5)" fill="#006967"><circle r="5"/></g>
+<rect x="20" y="358" width="990" height="245" rx="12" fill="white"/>
+<text x="40.0" y="391.0" fill="#132f42" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-size="21" font-weight="700">Subsumption</text>
+<text x="962.0" y="391.0" fill="#006967" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700">Median   0.673 → 0.076 ms</text>
+<text x="72.0" y="570.0" fill="#425d70" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="400">0</text>
+<path d="M84 565H962" stroke="#dbe4eb"/>
+<text x="72.0" y="534.0" fill="#425d70" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="400">0.25</text>
+<path d="M84 529H962" stroke="#dbe4eb"/>
+<text x="72.0" y="498.0" fill="#425d70" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="400">0.5</text>
+<path d="M84 493H962" stroke="#dbe4eb"/>
+<text x="72.0" y="462.0" fill="#425d70" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="400">0.75</text>
+<path d="M84 457H962" stroke="#dbe4eb"/>
+<text x="72.0" y="426.0" fill="#425d70" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="400">1</text>
+<path d="M84 421H962" stroke="#dbe4eb"/>
+<text x="84.0" y="590.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.18.2</text>
+<text x="181.6" y="590.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.18.4</text>
+<text x="279.1" y="590.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.20.1</text>
+<text x="376.7" y="590.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.22.0</text>
+<text x="474.2" y="590.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.24.4</text>
+<text x="571.8" y="590.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.25.0</text>
+<text x="669.3" y="590.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.27.0</text>
+<text x="766.9" y="590.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.28.0</text>
+<text x="864.4" y="590.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.29.1</text>
+<text x="962.0" y="590.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.30.0</text>
+<polyline points="84.0,441.1 181.6,536.6 279.1,546.0 376.7,497.5 474.2,480.5 571.8,485.8 669.3,484.2 766.9,540.8 864.4,544.9 962.0,551.7" stroke="#b94a17" stroke-width="3" fill="none" stroke-dasharray="7 5"/>
+<g transform="translate(84.0,441.1)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(181.6,536.6)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(279.1,546.0)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(376.7,497.5)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(474.2,480.5)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(571.8,485.8)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(669.3,484.2)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(766.9,540.8)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(864.4,544.9)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(962.0,551.7)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<polyline points="84.0,468.1 181.6,546.6 279.1,551.4 376.7,525.5 474.2,517.3 571.8,527.0 669.3,519.8 766.9,548.6 864.4,553.3 962.0,554.1" stroke="#006967" stroke-width="3" fill="none"/>
+<g transform="translate(84.0,468.1)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(181.6,546.6)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(279.1,551.4)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(376.7,525.5)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(474.2,517.3)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(571.8,527.0)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(669.3,519.8)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(766.9,548.6)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(864.4,553.3)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(962.0,554.1)" fill="#006967"><circle r="5"/></g>
+<rect x="20" y="614" width="990" height="245" rx="12" fill="white"/>
+<text x="40.0" y="647.0" fill="#132f42" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-size="21" font-weight="700">Value set expansion</text>
+<text x="962.0" y="647.0" fill="#006967" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700">Median   1.496 → 0.906 ms</text>
+<text x="72.0" y="826.0" fill="#425d70" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="400">0</text>
+<path d="M84 821H962" stroke="#dbe4eb"/>
+<text x="72.0" y="790.0" fill="#425d70" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="400">0.625</text>
+<path d="M84 785H962" stroke="#dbe4eb"/>
+<text x="72.0" y="754.0" fill="#425d70" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="400">1.25</text>
+<path d="M84 749H962" stroke="#dbe4eb"/>
+<text x="72.0" y="718.0" fill="#425d70" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="400">1.875</text>
+<path d="M84 713H962" stroke="#dbe4eb"/>
+<text x="72.0" y="682.0" fill="#425d70" text-anchor="end" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="400">2.5</text>
+<path d="M84 677H962" stroke="#dbe4eb"/>
+<text x="84.0" y="846.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.18.2</text>
+<text x="181.6" y="846.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.18.4</text>
+<text x="279.1" y="846.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.20.1</text>
+<text x="376.7" y="846.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.22.0</text>
+<text x="474.2" y="846.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.24.4</text>
+<text x="571.8" y="846.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.25.0</text>
+<text x="669.3" y="846.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.27.0</text>
+<text x="766.9" y="846.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.28.0</text>
+<text x="864.4" y="846.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.29.1</text>
+<text x="962.0" y="846.0" fill="#425d70" text-anchor="middle" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="400">0.30.0</text>
+<polyline points="84.0,683.3 181.6,768.8 279.1,758.9 376.7,764.7 474.2,737.1 571.8,753.3 669.3,741.8 766.9,739.5 864.4,747.4 962.0,740.2" stroke="#b94a17" stroke-width="3" fill="none" stroke-dasharray="7 5"/>
+<g transform="translate(84.0,683.3)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(181.6,768.8)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(279.1,758.9)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(376.7,764.7)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(474.2,737.1)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(571.8,753.3)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(669.3,741.8)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(766.9,739.5)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(864.4,747.4)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<g transform="translate(962.0,740.2)" fill="#b94a17"><path d="M0 -6L6 0 0 6 -6 0Z"/></g>
+<polyline points="84.0,734.8 181.6,785.2 279.1,783.1 376.7,776.3 474.2,768.5 571.8,768.7 669.3,766.2 766.9,766.4 864.4,765.9 962.0,768.8" stroke="#006967" stroke-width="3" fill="none"/>
+<g transform="translate(84.0,734.8)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(181.6,785.2)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(279.1,783.1)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(376.7,776.3)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(474.2,768.5)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(571.8,768.7)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(669.3,766.2)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(766.9,766.4)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(864.4,765.9)" fill="#006967"><circle r="5"/></g>
+<g transform="translate(962.0,768.8)" fill="#006967"><circle r="5"/></g>
+<text x="32.0" y="899.0" fill="#425d70" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="400">3 rounds × 100 requests per operation and release   ·   10 warm-ups per round</text>
+<text x="32.0" y="924.0" fill="#425d70" text-anchor="start" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="400">Milliseconds, independent scales   ·   Equal spacing by release   ·   2026-12-12</text>
+</svg>
