@@ -16,6 +16,7 @@
 
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -64,21 +65,23 @@ fn marked(label: &str) -> String {
 /// fingerprint, which no longer matches once a record changes.
 fn build_marked_db(root: &Path, ndjson: &Path, label: &str, db: &Path) {
     let text = fs::read_to_string(ndjson).expect("read fixture ndjson");
-    let needle = format!("\"preferred_term\":\"{TERM}\"");
+    let mut rewritten = String::new();
     let mut replaced = 0;
-    let rewritten: String = text
-        .lines()
-        .filter(|line| !line.contains("\"_type\":\"sct_provenance\""))
-        .map(|line| {
-            if line.contains(&format!("\"id\":\"{CONCEPT}\"")) && line.contains(&needle) {
-                replaced += 1;
-                let term = format!("\"preferred_term\":\"{}\"", marked(label));
-                format!("{}\n", line.replacen(&needle, &term, 1))
-            } else {
-                format!("{line}\n")
-            }
-        })
-        .collect();
+    for line in text.lines() {
+        let mut record: Value = serde_json::from_str(line).expect("parse fixture NDJSON row");
+        if record["_type"] == "sct_provenance" {
+            continue;
+        }
+        if record["id"] == CONCEPT {
+            assert_eq!(record["preferred_term"], TERM);
+            record["preferred_term"] = Value::String(marked(label));
+            rewritten.push_str(&record.to_string());
+            replaced += 1;
+        } else {
+            rewritten.push_str(line);
+        }
+        rewritten.push('\n');
+    }
     assert_eq!(replaced, 1, "the fixture should contain {CONCEPT} once");
     let source = root.join(format!("{label}.ndjson"));
     fs::write(&source, rewritten).expect("write marked ndjson");
@@ -96,8 +99,11 @@ fn write_config(root: &Path, db: Option<&Path>) {
     let dir = root.join("config");
     fs::create_dir_all(&dir).unwrap();
     let body = match db {
-        // A TOML literal string keeps Windows backslashes verbatim.
-        Some(path) => format!("[paths]\ndb = '{}'\n", path.display()),
+        Some(path) => {
+            let path = path.to_str().expect("UTF-8 test database path");
+            let config = BTreeMap::from([("paths", BTreeMap::from([("db", path)]))]);
+            toml::to_string(&config).expect("serialize database config")
+        }
         None => String::new(),
     };
     fs::write(dir.join("config.toml"), body).unwrap();
@@ -105,12 +111,12 @@ fn write_config(root: &Path, db: Option<&Path>) {
 
 /// Run `sct lookup 22298006 --format json [extra]` and return the preferred
 /// term of the database that answered.
-fn answering_term(command: &mut Command, extra: &[&std::ffi::OsStr]) -> String {
-    let output = run_ok(
-        command
-            .args(["lookup", CONCEPT, "--format", "json"])
-            .args(extra),
-    );
+fn answering_term(command: &mut Command, db: Option<&Path>) -> String {
+    command.args(["lookup", CONCEPT, "--format", "json"]);
+    if let Some(db) = db {
+        command.arg("--db").arg(db);
+    }
+    let output = run_ok(command);
     let concept: Value = serde_json::from_slice(&output.stdout).expect("lookup emits JSON");
     assert_eq!(concept["id"], CONCEPT);
     assert_eq!(concept["fsn"], "Myocardial infarction (disorder)");
@@ -141,7 +147,7 @@ fn database_precedence_is_proved_by_the_answering_database() {
     let flag_db = root.join("artefacts/flag.db");
     let env_db = root.join("artefacts/env.db");
     let cwd_db = work.join("snomed.db");
-    let config_db = root.join("artefacts/config.db");
+    let config_db = root.join("artefacts/config's db.db");
     let data_db = root.join("data/data/snomed.db");
     for (label, db) in [
         ("flag", &flag_db),
@@ -159,16 +165,13 @@ fn database_precedence_is_proved_by_the_answering_database() {
 
     // 1. --db wins over every other source.
     assert_eq!(
-        answering_term(
-            sct(root, &work).env("SCT_DB", &env_db),
-            &["--db".as_ref(), flag_db.as_os_str()]
-        ),
+        answering_term(sct(root, &work).env("SCT_DB", &env_db), Some(&flag_db)),
         marked("flag")
     );
 
     // 2. SCT_DB wins over ./snomed.db, config and the data home.
     assert_eq!(
-        answering_term(sct(root, &work).env("SCT_DB", &env_db), &[]),
+        answering_term(sct(root, &work).env("SCT_DB", &env_db), None),
         marked("env")
     );
 
@@ -194,16 +197,19 @@ fn database_precedence_is_proved_by_the_answering_database() {
     );
 
     // 3. ./snomed.db wins over config and the data home.
-    assert_eq!(answering_term(&mut sct(root, &work), &[]), marked("cwd"));
+    assert_eq!(answering_term(&mut sct(root, &work), None), marked("cwd"));
 
     // 4. Config [paths].db wins over the data home.
     fs::remove_file(&cwd_db).unwrap();
-    assert_eq!(answering_term(&mut sct(root, &work), &[]), marked("config"));
+    assert_eq!(
+        answering_term(&mut sct(root, &work), None),
+        marked("config")
+    );
 
-    // 5. The data-home canonical database is the last of the documented steps.
+    // 5. With the higher-priority options gone, the data-home canonical DB wins.
     write_config(root, None);
     assert_eq!(
-        answering_term(&mut sct(root, &work), &[]),
+        answering_term(&mut sct(root, &work), None),
         marked("data-home")
     );
 }
