@@ -1,0 +1,271 @@
+// SPDX-FileCopyrightText: 2026 Marcus Baw and Baw Medical Ltd
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! ValueSet/$batch-validate-code takes nested Parameters, not a FHIR Bundle.
+//! Resolve the shared selector once, then isolate failures by input position.
+
+use super::*;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+
+mod transient;
+
+pub(super) async fn handle(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(q): RawQuery,
+    body: String,
+) -> Response {
+    if let Some(r) = reject_xml(&headers) {
+        return r;
+    }
+    let Ok(permit) = st.batch_slots.clone().try_acquire_owned() else {
+        return overloaded();
+    };
+    let deadline = request_deadline();
+    let registry = st.registry.clone();
+    let version = st.release_version.clone();
+    run_db(&st, move |conn| {
+        let _permit = permit;
+        let root: Value = serde_json::from_str(&body)
+            .map_err(|_| FhirError::invalid("expected a Parameters resource"))?;
+        let entries = parameters(&root)?;
+        let mut items = vec![];
+        let mut resources = vec![];
+        let mut selector = vec![];
+        let mut lenient = None;
+        let mut uuid = false;
+        for entry in entries {
+            match entry["name"].as_str() {
+                Some("validation") => items.push(entry),
+                Some("tx-resource") => resources.push(payload(entry, "resource")?),
+                Some("url" | "valueSet") => selector.push(entry),
+                Some("lenient-display-validation") => set_lenient(&mut lenient, entry)?,
+                Some("uuid") if !uuid => {
+                    let id = payload(entry, "valueUuid")?
+                        .as_str()
+                        .and_then(|s| s.strip_prefix("urn:uuid:"));
+                    if !id.is_some_and(|s| {
+                        s.len() == 36
+                            && s.bytes().enumerate().all(|(i, b)| {
+                                if matches!(i, 8 | 13 | 18 | 23) {
+                                    b == b'-'
+                                } else {
+                                    b.is_ascii_hexdigit()
+                                }
+                            })
+                    }) {
+                        return Err(FhirError::invalid("invalid batch uuid"));
+                    }
+                    uuid = true;
+                }
+                _ => return Err(FhirError::invalid("unknown or repeated batch control")),
+            }
+        }
+        if !(1..=MAX_BATCH_ENTRIES).contains(&items.len()) {
+            return Err(FhirError::invalid(format!(
+                "expected 1 to {MAX_BATCH_ENTRIES} validation entries"
+            )));
+        }
+        let mut shared = parse_operation_input(
+            OperationKind::ValueSetValidateCode,
+            &Method::POST,
+            q.as_deref().unwrap_or_default(),
+            &json!({"resourceType":"Parameters","parameter":selector}).to_string(),
+        )?;
+        validate_operation_values(OperationKind::ValueSetValidateCode, &shared.params)?;
+        if shared.params.iter().any(|(k, _)| k != "url") {
+            return Err(FhirError::invalid(
+                "only url can be supplied in the batch query",
+            ));
+        }
+        let url = param(&shared.params, "url");
+        let target = if resources.is_empty() {
+            if lenient.is_some() {
+                return Err(FhirError::invalid(
+                    "lenient display checks require transient resources",
+                ));
+            }
+            Target::resolve(&registry, url, shared.inline_value_set.take())?
+        } else {
+            if shared.inline_value_set.is_some() {
+                return Err(FhirError::invalid(
+                    "conflicting valueSet and tx-resource selectors",
+                ));
+            }
+            Target::Transient(transient::Set::new(url, &resources, &registry)?)
+        };
+        let mut output = Vec::with_capacity(items.len());
+        for item in items {
+            if Instant::now() >= deadline {
+                return Err(FhirError::timeout("batch deadline exceeded"));
+            }
+            let result = parse_item(item).and_then(|(input, mode)| {
+                if let Target::Transient(set) = &target {
+                    set.validate(&input, mode.or(lenient).unwrap_or(false))
+                } else {
+                    if mode.is_some() {
+                        return Err(FhirError::invalid("unsupported lenient-display-validation"));
+                    }
+                    target.validate(conn, &input, version.as_deref(), deadline)
+                }
+            });
+            let resource = match result {
+                Ok(value) => value,
+                Err(e) if e.status == 400 || e.status == 404 => {
+                    let mut outcome = e.outcome();
+                    outcome["issue"][0]["details"] = json!({"text": e.diagnostics});
+                    outcome
+                }
+                Err(e) => return Err(e),
+            };
+            output.push(json!({"name":"validation","resource":resource}));
+        }
+        Ok(fhir::parameters(output))
+    })
+    .await
+}
+
+fn parameters(resource: &Value) -> Result<&[Value], FhirError> {
+    if resource["resourceType"] != "Parameters"
+        || resource.as_object().is_none_or(|o| {
+            o.keys()
+                .any(|k| !matches!(k.as_str(), "resourceType" | "parameter" | "id"))
+        })
+    {
+        return Err(FhirError::invalid("expected a Parameters resource"));
+    }
+    resource["parameter"]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| FhirError::invalid("expected a parameter array"))
+}
+
+fn payload<'a>(entry: &'a Value, key: &str) -> Result<&'a Value, FhirError> {
+    if entry
+        .as_object()
+        .is_some_and(|o| o.len() == 2 && o.contains_key(key))
+    {
+        return Ok(&entry[key]);
+    }
+    Err(FhirError::invalid(format!(
+        "expected exactly one {key} payload"
+    )))
+}
+
+fn set_lenient(flag: &mut Option<bool>, entry: &Value) -> Result<(), FhirError> {
+    if flag.is_some() {
+        return Err(FhirError::invalid("repeated lenient-display-validation"));
+    }
+    *flag = Some(
+        payload(entry, "valueBoolean")?
+            .as_bool()
+            .ok_or_else(|| FhirError::invalid("expected a boolean"))?,
+    );
+    Ok(())
+}
+
+fn parse_item(entry: &Value) -> Result<(OperationInput, Option<bool>), FhirError> {
+    let mut entries = Vec::new();
+    let mut mode = None;
+    let params = parameters(payload(entry, "resource")?)?;
+    if !params.iter().any(|p| {
+        matches!(
+            p["name"].as_str(),
+            Some("coding" | "codeableConcept" | "code")
+        )
+    }) {
+        // Standard HL7 terminology runner diagnostic for a missing subject.
+        return Err(FhirError::invalid("Unable to find code to validate (looked for coding | codeableConcept | code+system | code+inferSystem in parameters"));
+    }
+    for p in params {
+        match p["name"].as_str() {
+            Some("lenient-display-validation") => set_lenient(&mut mode, p)?,
+            Some(
+                "code" | "coding" | "codeableConcept" | "display" | "system" | "systemVersion",
+            ) => entries.push(p),
+            _ => return Err(FhirError::invalid("unexpected validation parameter")),
+        }
+    }
+    let op = OperationKind::ValueSetValidateCode;
+    let input = parse_operation_input(
+        op,
+        &Method::POST,
+        "",
+        &json!({"resourceType":"Parameters","parameter":entries}).to_string(),
+    )?;
+    validate_operation_values(op, &input.params)?;
+    Ok((input, mode))
+}
+
+pub(super) enum Target<'a> {
+    Members(HashSet<String>, String),
+    Ecl(Option<String>),
+    Transient(transient::Set<'a>),
+}
+
+impl Target<'_> {
+    pub(super) fn resolve(
+        registry: &ValueSetRegistry,
+        url: Option<&str>,
+        inline: Option<Value>,
+    ) -> Result<Self, FhirError> {
+        if let Some(v) = inline {
+            if url.is_some() {
+                return Err(FhirError::invalid("conflicting ValueSet selectors: supply either `url` or inline `valueSet`, not both"));
+            }
+            let set = parse_inline_value_set(v)?;
+            return Ok(match set.target {
+                InlineValueSetTarget::Members(m) => {
+                    Self::Members(m.into_iter().map(|(id, _)| id).collect(), set.canonical)
+                }
+                InlineValueSetTarget::Ecl(e) => Self::Ecl(e),
+            });
+        }
+        let url=url.ok_or_else(||FhirError::invalid("`url` or inline `valueSet` parameter is required (the ValueSet to validate against)"))?;
+        if let Some(v) = registry.resolve_url(url) {
+            return Ok(Self::Members(
+                v.members.iter().map(|(id, _)| id.clone()).collect(),
+                v.canonical_url.clone(),
+            ));
+        }
+        parse_implicit_ecl(url)
+            .map(|e| Self::Ecl(Some(e)))
+            .ok_or_else(|| {
+                FhirError::not_found(format!(
+                    "ValueSet '{url}' not found and not an implicit ECL value set"
+                ))
+            })
+    }
+
+    pub(super) fn validate(
+        &self,
+        c: &mut Connection,
+        input: &OperationInput,
+        version: Option<&str>,
+        deadline: Instant,
+    ) -> Result<Value, FhirError> {
+        let params = &input.params;
+        ops::check_lookup_system(param(params, "system"))?;
+        ops::check_lookup_version_against(
+            version,
+            "systemVersion",
+            param(params, "systemVersion"),
+        )?;
+        let code = param(params, "code")
+            .ok_or_else(|| FhirError::invalid("`code` parameter is required"))?;
+        validate_any(
+            code,
+            param(params, "display"),
+            &input.alternatives,
+            |code, display| match self {
+                Self::Members(m, url) => ops::validate_code_in_set(c, m, code, url, display),
+                Self::Ecl(Some(ecl)) => {
+                    ops::validate_code_in_ecl(c, ecl, code, Some(deadline), display)
+                }
+                Self::Ecl(None) => ops::validate_code(c, code, display),
+                Self::Transient(_) => Err(FhirError::invalid("unexpected transient set")),
+            },
+        )
+    }
+}

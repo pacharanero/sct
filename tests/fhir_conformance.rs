@@ -708,6 +708,142 @@ fn discovery_reports_real_release_and_supported_expansion_controls() {
 }
 
 #[test]
+fn batch_validation_preserves_positions_and_rejects_selector_overrides() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let post = |route: &str, entries| {
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/${route}"),
+            &operation_parameters(entries),
+        )
+    };
+    let selector = json!({"name":"url","valueUri":"http://snomed.info/sct?fhir_vs=ecl/<<73211009"});
+    let item = |code: &str| json!({"name":"validation","resource":{"resourceType":"Parameters","parameter":[{"name":"code","valueCode":code},{"name":"system","valueCanonical":"http://snomed.info/sct"}]}});
+    let mut bad = item("46635009");
+    bad["resource"]["parameter"][0] = selector.clone();
+    let entries = vec![selector.clone(), item("46635009"), bad, item("22298006")];
+    for route in ["batch-validate-code", "batch-validate"] {
+        let (status, result) = post(route, entries.clone());
+        assert_eq!(status, 200, "{result}");
+        let rows = result["parameter"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["resource"]["parameter"][0]["valueBoolean"], true);
+        assert_eq!(rows[1]["resource"]["resourceType"], "OperationOutcome");
+        assert_eq!(rows[2]["resource"]["parameter"][0]["valueBoolean"], false);
+    }
+    assert_eq!(post("batch-validate-code", vec![selector.clone()]).0, 400);
+    let mut too_many = vec![item("46635009"); 101];
+    too_many.push(selector);
+    assert_eq!(post("batch-validate-code", too_many).0, 400);
+}
+
+#[test]
+fn batch_resources_are_explicit_and_request_local() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let system = "https://example.org/letters";
+    let url = "https://example.org/vowels";
+    let post = |entries| {
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$batch-validate-code"),
+            &operation_parameters(entries),
+        )
+    };
+    let selector = json!({"name":"url","valueUri":url});
+    let cs = json!({"name":"tx-resource","resource":{"resourceType":"CodeSystem","url":system,"caseSensitive":true,"status":"active","content":"complete","concept":[{"code":"a","display":"A"},{"code":"b","display":"B"}]}});
+    let vs = json!({"name":"tx-resource","resource":{"resourceType":"ValueSet","url":url,"status":"active","compose":{"include":[{"system":system,"concept":[{"code":"a"}]}]}}});
+    let item = |code: &str| json!({"name":"validation","resource":{"resourceType":"Parameters","parameter":[{"name":"coding","valueCoding":{"system":system,"code":code}}]}});
+    let (status, body) = post(vec![
+        cs.clone(),
+        vs.clone(),
+        selector.clone(),
+        item("a"),
+        item("b"),
+    ]);
+    assert_eq!(status, 200, "{body}");
+    for (i, expected) in [true, false].iter().enumerate() {
+        let result = body["parameter"][i]["resource"]["parameter"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "result")
+            .unwrap();
+        assert_eq!(&result["valueBoolean"], expected);
+    }
+    assert_eq!(post(vec![selector.clone(), item("a")]).0, 404);
+    let mut unsupported = vs.clone();
+    unsupported["resource"]["compose"]["exclude"] = json!([{"system":system}]);
+    assert_eq!(
+        post(vec![cs.clone(), unsupported, selector.clone(), item("a")]).0,
+        400
+    );
+    assert_eq!(post(vec![cs.clone(), cs, vs, selector, item("a")]).0, 400);
+}
+
+#[test]
+fn ecosystem_primitive_aliases_keep_uri_and_code_constraints() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let post = |path: &str, entries| {
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/{path}"),
+            &operation_parameters(entries),
+        )
+    };
+    let url = json!({"name":"url","valueUrl":"http://snomed.info/sct?fhir_vs=isa/73211009"});
+    let (status, response) = post(
+        "ValueSet/$expand",
+        vec![
+            url.clone(),
+            json!({"name":"property","valueString":"ancestor"}),
+        ],
+    );
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(response["expansion"]["total"], 3);
+    assert_eq!(
+        post(
+            "ValueSet/$expand",
+            vec![url, json!({"name":"property","valueString":" ancestor"})]
+        )
+        .0,
+        400
+    );
+    let code = json!({"name":"code","valueCode":"22298006"});
+    for (system, status) in [
+        ("http://snomed.info/sct", 200),
+        ("http://snomed.info/sct|bad", 400),
+    ] {
+        assert_eq!(
+            post(
+                "CodeSystem/$validate-code",
+                vec![code.clone(), json!({"name":"url","valueCanonical":system})]
+            )
+            .0,
+            status
+        );
+    }
+    let (status, response) = post(
+        "ValueSet/$validate-code",
+        vec![
+            code,
+            json!({"name":"url","valueUri":"http://snomed.info/sct?fhir_vs=ecl/22298006"}),
+            json!({"name":"systemVersion","valueCode":"wrong"}),
+        ],
+    );
+    assert_eq!(status, 400);
+    assert!(response.to_string().contains("wrong"), "{response}");
+}
+
+#[test]
 fn post_parameters_enforce_r4_types_and_cardinalities() {
     let base = start_server_all();
     let agent = conformance_agent();
@@ -2438,7 +2574,19 @@ struct RoutedOperation {
     conditional: bool,
 }
 
-const ROUTED_OPERATIONS: [RoutedOperation; 6] = [
+const ROUTED_OPERATIONS: [RoutedOperation; 8] = [
+    RoutedOperation {
+        resource: "ValueSet",
+        name: "batch-validate-code",
+        definition: "https://pacharanero.github.io/sct/commands/serve/#batch-validation",
+        conditional: false,
+    },
+    RoutedOperation {
+        resource: "ValueSet",
+        name: "batch-validate",
+        definition: "https://pacharanero.github.io/sct/commands/serve/#batch-validation",
+        conditional: false,
+    },
     RoutedOperation {
         resource: "CodeSystem",
         name: "lookup",

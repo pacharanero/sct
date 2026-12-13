@@ -189,6 +189,8 @@ pub fn capability_statement(
             "operation": [
                 { "name": "expand", "definition": "http://hl7.org/fhir/OperationDefinition/ValueSet-expand" },
                 { "name": "validate-code", "definition": "http://hl7.org/fhir/OperationDefinition/ValueSet-validate-code" },
+                { "name": "batch-validate-code", "definition": "https://pacharanero.github.io/sct/commands/serve/#batch-validation" },
+                { "name": "batch-validate", "definition": "https://pacharanero.github.io/sct/commands/serve/#batch-validation" },
             ],
         }),
     ];

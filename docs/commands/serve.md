@@ -127,6 +127,23 @@ curl -X POST 'http://localhost:8080/ValueSet/$expand' \
 
 At startup, `sct serve` checks whether the database has a usable transitive closure table: a transactionally completed table with the expected schema, indexes, and source/closure invalidation triggers. Ancestor lookup, subsumption, and hierarchy ECL expansion use indexed TCT queries when usable and correct recursive-CTE fallbacks otherwise. A missing, legacy, stale, or damaged TCT produces the shared build-or-repair instruction on server stderr, never inside a FHIR response; run `sct tct --db <db>` to remove the warning and accelerate those operations.
 
+## Batch validation
+
+POST `ValueSet/$batch-validate-code` (alias `ValueSet/$batch-validate`) with one shared `url` or inline `valueSet` and 1-100 `validation` resources. Each is a nested `Parameters` request using the same code, system, version and display checks as `ValueSet/$validate-code`. Results retain input order. A malformed item returns an `OperationOutcome` at that position. An invalid shared selector fails the whole request.
+
+```json
+{
+  "resourceType": "Parameters",
+  "parameter": [
+    {"name":"url", "valueUri":"http://snomed.info/sct?fhir_vs=ecl/<<73211009"},
+    {"name":"validation", "resource":{"resourceType":"Parameters", "parameter":[{"name":"code", "valueCode":"46635009"}]}},
+    {"name":"validation", "resource":{"resourceType":"Parameters", "parameter":[{"name":"code", "valueCode":"22298006"}]}}
+  ]
+}
+```
+
+For self-contained validation the batch can instead supply exactly two `tx-resource` parameters: a complete, case-sensitive CodeSystem and a ValueSet enumerating codes from it in one include. Both must have `status=active`. Select the ValueSet by URL. Use a `coding` or a `code` and `system` per item. The server resolves both resources in memory for this request only. It refuses unsupported composition and collisions with installed terminology. `lenient-display-validation` on a transient batch turns display mismatches into warnings unless overridden on the item.
+
 ## Batch requests
 
 `POST` a FHIR `batch` (or `transaction`) `Bundle` to the base path to run many operations in one round trip - handy for a client that would otherwise fire dozens of sequential `$lookup` / `$validate-code` / `$translate` calls. Each entry's `request.url` is a GET operation URL; the response is a `batch-response` Bundle with one entry per request (in order), each carrying an HTTP `response.status` and the result resource (or an `OperationOutcome` for that entry). Entries succeed or fail independently. The server is read-only, so entries must use `GET`. Bundles are limited to 100 entries, and every HTTP request has a 30-second response timeout.

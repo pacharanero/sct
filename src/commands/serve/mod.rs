@@ -8,6 +8,7 @@
 //! documented ECL subset via [`crate::ecl`]). See `spec/commands/serve.md`. The operation logic
 //! lives in [`ops`] as pure functions; the handlers here are thin transport.
 
+mod batch_validate;
 pub mod fhir;
 pub mod ops;
 pub mod pool;
@@ -463,6 +464,11 @@ fn build_router(state: AppState, base: &str) -> Router {
         .route("/CodeSystem", get(code_system_search))
         .route("/CodeSystem/{id}", get(code_system_read))
         .route("/ValueSet/$expand", get(expand).post(expand))
+        .route(
+            "/ValueSet/$batch-validate-code",
+            post(batch_validate::handle),
+        )
+        .route("/ValueSet/$batch-validate", post(batch_validate::handle))
         .route(
             "/ValueSet/$validate-code",
             get(vs_validate_code).post(vs_validate_code),
@@ -1315,7 +1321,7 @@ async fn vs_validate_code(
     if let Some(r) = reject_xml(&headers) {
         return r;
     }
-    let input = match parse_operation_input(
+    let mut input = match parse_operation_input(
         OperationKind::ValueSetValidateCode,
         &method,
         q.as_deref().unwrap_or(""),
@@ -1324,108 +1330,35 @@ async fn vs_validate_code(
         Ok(input) => input,
         Err(e) => return fhir_err(e),
     };
-    let params = input.params;
-    if let Some(e) = unsupported_vs_validate_code_input(&params) {
+    let params = &input.params;
+    if let Some(e) = unsupported_vs_validate_code_input(params) {
         return fhir_err(e);
     }
-    if let Err(e) = validate_operation_values(OperationKind::ValueSetValidateCode, &params) {
+    if let Err(e) = validate_operation_values(OperationKind::ValueSetValidateCode, params) {
         return fhir_err(e);
     }
-    if input.inline_value_set.is_some() && param(&params, "url").is_some() {
-        return fhir_err(FhirError::invalid(
-            "conflicting ValueSet selectors: supply either `url` or inline `valueSet`, not both",
-        ));
-    }
-    if let Err(e) = ops::check_lookup_system(param(&params, "system")) {
+    if let Err(e) = ops::check_lookup_system(param(params, "system")) {
         return fhir_err(e);
     }
-    let Some(code) = param(&params, "code").map(str::to_string) else {
+    if param(params, "code").is_none() {
         return fhir_err(FhirError::invalid(
             "`code` parameter is required".to_string(),
         ));
+    }
+    let target = match batch_validate::Target::resolve(
+        &st.registry,
+        param(params, "url"),
+        input.inline_value_set.take(),
+    ) {
+        Ok(target) => target,
+        Err(e) => return fhir_err(e),
     };
-    let display = param(&params, "display").map(str::to_string);
-    let system_version = param(&params, "systemVersion").map(str::to_string);
-
-    if let Some(value_set) = input.inline_value_set {
-        let value_set = match parse_inline_value_set(value_set) {
-            Ok(value_set) => value_set,
-            Err(e) => return fhir_err(e),
-        };
-        let deadline = request_deadline();
-        let loaded_version = st.release_version.clone();
-        return run_db(&st, move |c| {
-            ops::check_lookup_version_against(
-                loaded_version.as_deref(),
-                "systemVersion",
-                system_version.as_deref(),
-            )?;
-            validate_any(
-                &code,
-                display.as_deref(),
-                &input.alternatives,
-                |code, display| match &value_set.target {
-                    InlineValueSetTarget::Members(members) => {
-                        let members = members.iter().map(|(id, _)| id.clone()).collect();
-                        ops::validate_code_in_set(c, &members, code, &value_set.canonical, display)
-                    }
-                    InlineValueSetTarget::Ecl(Some(ecl)) => {
-                        ops::validate_code_in_ecl(c, ecl, code, Some(deadline), display)
-                    }
-                    InlineValueSetTarget::Ecl(None) => ops::validate_code(c, code, display),
-                },
-            )
-        })
-        .await;
-    }
-
-    let Some(url) = param(&params, "url").map(str::to_string) else {
-        return fhir_err(FhirError::invalid(
-            "`url` or inline `valueSet` parameter is required (the ValueSet to validate against)",
-        ));
-    };
-
-    if let Some(vs) = st.registry.resolve_url(&url) {
-        let members: std::collections::HashSet<String> =
-            vs.members.iter().map(|(id, _)| id.clone()).collect();
-        let vs_url = vs.canonical_url.clone();
-        let loaded_version = st.release_version.clone();
-        return run_db(&st, move |c| {
-            ops::check_lookup_version_against(
-                loaded_version.as_deref(),
-                "systemVersion",
-                system_version.as_deref(),
-            )?;
-            validate_any(
-                &code,
-                display.as_deref(),
-                &input.alternatives,
-                |code, display| ops::validate_code_in_set(c, &members, code, &vs_url, display),
-            )
-        })
-        .await;
-    }
-    if let Some(ecl) = parse_implicit_ecl(&url) {
-        let deadline = request_deadline();
-        let loaded_version = st.release_version.clone();
-        return run_db(&st, move |c| {
-            ops::check_lookup_version_against(
-                loaded_version.as_deref(),
-                "systemVersion",
-                system_version.as_deref(),
-            )?;
-            validate_any(
-                &code,
-                display.as_deref(),
-                &input.alternatives,
-                |code, display| ops::validate_code_in_ecl(c, &ecl, code, Some(deadline), display),
-            )
-        })
-        .await;
-    }
-    fhir_err(FhirError::not_found(format!(
-        "ValueSet '{url}' not found and not an implicit ECL value set"
-    )))
+    let deadline = request_deadline();
+    let version = st.release_version.clone();
+    run_db(&st, move |c| {
+        target.validate(c, &input, version.as_deref(), deadline)
+    })
+    .await
 }
 
 /// `POST /` (the FHIR base) - a batch `Bundle` of read operations. Each entry's
@@ -2482,7 +2415,23 @@ fn parse_operation_input(
             ))
             .at(format!("{location}.{field}")));
         }
-        if kind != parameter.value_key {
+        // Narrow wire compatibility for HL7 ecosystem R5-to-R4 requests.
+        // Validate both lexical forms; never erase a canonical version or fragment.
+        let compatible = match (operation, name, kind) {
+            (OperationKind::ValueSetValidateCode, "systemVersion", "valueCode") => true,
+            (OperationKind::Expand | OperationKind::ExpandInstance, "property", "valueString") => {
+                true
+            }
+            (OperationKind::ValidateCode, "url", "valueCanonical")
+            | (OperationKind::ValueSetValidateCode, "system", "valueCanonical") => {
+                value.as_str().is_some_and(|s| !s.contains(['|', '#']))
+            }
+            (OperationKind::Expand, "url", "valueUrl") => value
+                .as_str()
+                .is_some_and(|s| valid_fhir_uri(s) && url::Url::parse(s).is_ok()),
+            _ => false,
+        };
+        if kind != parameter.value_key && !compatible {
             return Err(FhirError::invalid(format!(
                 "operation parameter `{name}` must use `{}`, not `{kind}`",
                 parameter.value_key
@@ -2551,15 +2500,16 @@ fn parse_operation_input(
                     ))
                     .at(format!("{location}.{kind}"))
                 })?,
-            "valueString" | "valueUri" | "valueCode" | "valueCanonical" | "valueDateTime" => {
-                value.as_str().map(str::to_string).ok_or_else(|| {
-                    FhirError::invalid(format!("`{kind}` must be a JSON string"))
-                        .at(format!("{location}.{kind}"))
-                })?
-            }
+            "valueString" | "valueUri" | "valueUrl" | "valueCode" | "valueCanonical"
+            | "valueDateTime" => value.as_str().map(str::to_string).ok_or_else(|| {
+                FhirError::invalid(format!("`{kind}` must be a JSON string"))
+                    .at(format!("{location}.{kind}"))
+            })?,
             _ => unreachable!("supported primitive checked above"),
         };
-        if let Some(requirement) = invalid_operation_primitive(name, kind, &primitive, false) {
+        if let Some(requirement) = invalid_operation_primitive(name, kind, &primitive, false)
+            .or_else(|| invalid_operation_primitive(name, parameter.value_key, &primitive, false))
+        {
             return Err(FhirError::invalid(format!("`{kind}` {requirement}"))
                 .at(format!("{location}.{kind}")));
         }
@@ -2686,6 +2636,7 @@ fn is_supported_primitive(value_key: &str) -> bool {
         value_key,
         "valueBoolean"
             | "valueInteger"
+            | "valueUrl"
             | "valueString"
             | "valueUri"
             | "valueCode"

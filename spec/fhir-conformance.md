@@ -67,6 +67,12 @@ Those three builders are now corrected and covered through their live HTTP route
 
 ### Official terminology tests
 
+The latest pinned run passed both `batch` tests (2 passed, 595 failed, 3 mode skips). `benchmarks/fhir-validator-ci.sh` requires both IDs. Replaying the earlier 48 datatype rejections with the compatible wire forms moved all 48 to the `tx-resource` check. Of the remaining failures, 573 first encounter transient resources outside batch, 20 encounter other unsupported controls and two concern metadata. Multiple blockers can apply to the same request.
+
+The released runner calls `ValueSet/$batch-validate-code`. Inspecting its requests showed that the two batch cases need a self-contained pair of resources. For wider support, build a request-local index keyed by resource type, canonical URL and version, with explicit conflict checks. Resolve dependencies and detect cycles before evaluating membership or expansion. Budget both graph traversal and result sizes; reject unsupported filters, supplements, incomplete systems and unresolved versions. Never fall back to installed SNOMED content when an input cannot be interpreted. All 593 non-batch operations supplied a CodeSystem and ValueSet; two also supplied a ConceptMap. The biggest opportunity is shared transient resolution for validation and expansion, subject to the product scope decision below.
+
+For POST compatibility the parser accepts `systemVersion` as code and `system` as an unversioned canonical on ValueSet validation, `url` as an unversioned canonical on CodeSystem validation and `url` as URL on expansion. Both R4 and R5 specify string and URI respectively. Expansion `property` accepts R5 string and the existing code form. Values must satisfy the original lexical checks as well. Other parameter types remain strict.
+
 First rejection per executed case, before and after `R116`, with the same Validator 6.10.4, ecosystem 1.9.3 and synthetic fixture. The diagnoses come from a local count of server-side errors before the runner normalises the outcomes. The two unsupported batch routes and two metadata comparisons are counted from `report.json`. Discovery probes are excluded.
 
 | First blocker | Before | After |
