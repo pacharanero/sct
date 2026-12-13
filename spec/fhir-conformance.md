@@ -67,7 +67,7 @@ Those three builders are now corrected and covered through their live HTTP route
 
 ### Official terminology tests
 
-The pinned `general` run passed 334 tests, failed 263 and skipped three actions by mode. It retained all 262 previous passes. CI checks the minimum number of passes per [required test name](../benchmarks/fixtures/fhir-validator-ci/general-passes.json). The 334 passes have 332 distinct names: `version/coding-v10-vsbb` and `version/codeableconcept-v10-vsbb` each occur twice. Keep the duplicates when adding newly verified passes. Do not regenerate the baseline automatically from a failing run.
+The pinned `general` run passed 388 tests, failed 209 and skipped three actions by mode. It retained all 334 previous passes. CI checks the minimum number of passes per [required test name](../benchmarks/fixtures/fhir-validator-ci/general-passes.json). The 388 passes have 386 distinct names: `version/coding-v10-vsbb` and `version/codeableconcept-v10-vsbb` each occur twice. Keep the duplicates when adding newly verified passes. Do not regenerate the baseline automatically from a failing run.
 
 The earlier batch-only implementation passed both `batch` tests (2 passed, 595 failed, 3 mode skips). Replaying the earlier 48 datatype rejections with the compatible wire forms moved all 48 to the `tx-resource` check. Of the remaining failures, 573 first encountered transient resources outside batch, 20 encountered other unsupported controls and two concerned metadata. Multiple blockers can apply to the same request.
 

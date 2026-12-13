@@ -129,7 +129,7 @@ At startup, `sct serve` checks whether the database has a usable transitive clos
 
 ## Request-local terminology
 
-POST `ValueSet/$expand` or `ValueSet/$validate-code` with a `url` and repeated `tx-resource` parameters. Each `resource` supplies a CodeSystem or ValueSet. The server resolves the selected ValueSet and its dependencies from these resources alone. It never downloads a canonical or saves the supplied data. Supply up to 64 resources within the normal body limit. Selected resources must have `status=active` and CodeSystems must be complete and case-sensitive.
+POST `ValueSet/$expand` or `ValueSet/$validate-code` with a `url` and repeated `tx-resource` parameters. Each `resource` supplies a CodeSystem or ValueSet. The server resolves the selected ValueSet and its dependencies from these resources alone. It never downloads a canonical or saves the supplied data. Supply up to 64 resources within the normal body limit. ValueSets must be active. Base CodeSystems must be complete, case-sensitive and active or draft. Review status warnings for draft, experimental, deprecated or withdrawn resources.
 
 **Composition.** Each `compose.include` adds members. Within a group, all filters and imported `valueSet` references must match. Use a whole system, an explicit list of codes or hierarchy filters on the nested `concept` tree. `is-a` includes the named concept, `descendent-of` omits it, `child-of` selects its immediate children and `is-not-a` selects everything outside its subtree. For example:
 
@@ -145,7 +145,11 @@ With a declared `semver` algorithm the server orders stable numeric triples, inc
 
 **Selection and display.** The standard `notSelectable` property marks abstract concepts. Set `abstract=false` to reject them in validation. Boolean filters support `=`, `in` and `not-in`. An absent property does not match `false`. A `CodeableConcept` must have a matching coding. A known alternative outside the set is allowed, but an unknown code, version error or invalid display on another coding can still make the result false. Check the indexed issue expressions for the affected coding.
 
-**Expansion shape.** `excludeNested=false` can nest children for a single whole-system or filtered include. Paging still counts individual codes. A child whose parent falls outside the page appears at the top level. Use `property` to return declared code, string or boolean properties with a URI.
+**Expansion shape.** `excludeNested=false` can nest children for a single whole-system or filtered include. Paging still counts individual codes. A child whose parent falls outside the page appears at the top level. Use `property` to return declared code, string, boolean, integer or decimal properties with a URI.
+
+**Version matching.** An explicit coding version can select an older matching release for a single whole-system wildcard include. A `check-system-version` constraint can select an otherwise unpinned system. The `versionsMatch=true` expansion parameter extension on `compose` merges duplicate system/code pairs using the highest numeric version and applies exclusions across versions of that system. By default versions stay distinct.
+
+**Supplements.** Request `useSupplement` as a `valueCanonical` or declare a `valueset-supplement` extension. Supply the supplement as a `tx-resource` CodeSystem with `content=supplement` and `supplements` naming a single selected base. One active supplement per base may add translated designations and scalar properties to existing codes. It cannot add members or replace base properties.
 
 **Languages.** Set `displayLanguage` to a language tag or up to 16 comma-separated preferences in order, for example `de,en`. When absent, the server tries the selected ValueSet's `displayLanguage` expansion parameter, an unweighted `Accept-Language` header, then the ValueSet's `language`. A matching designation can replace the CodeSystem display. Expansion falls back to the primary display if no translation matches. Validation only accepts supplied text in an allowed language. Use `includeDesignations=true` for alternatives, or filter with `designation` such as `urn:ietf:bcp:47|de` or a `system|code` use.
 
