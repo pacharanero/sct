@@ -1088,6 +1088,50 @@ fn transient_language_precedence_and_unsupported_extensions() {
 }
 
 #[test]
+fn transient_search_filters_members_before_paging() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:local","content":"complete","status":"active","caseSensitive":true,"concept":[
+        {"code":"a","display":"Other"},{"code":"b","display":"Test result"},{"code":"c","designation":[{"language":"en","value":"Test report"}]},{"code":"test-d"},{"code":"test-excluded"}]});
+    let vs = json!({"resourceType":"ValueSet","url":"urn:results","status":"draft","compose":{"include":[{"system":"urn:local"}],"exclude":[{"system":"urn:local","concept":[{"code":"test-excluded"}]}]}});
+    let post = |text: &str, offset: usize, count: usize| {
+        let params = vec![
+            json!({"name":"url","valueUri":"urn:results"}),
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"tx-resource","resource":vs}),
+            json!({"name":"filter","valueString":text}),
+            json!({"name":"offset","valueInteger":offset}),
+            json!({"name":"count","valueInteger":count}),
+        ];
+        let (status, body) = fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$expand"),
+            &operation_parameters(params),
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["status"], "draft");
+        body
+    };
+    let page = post("TEST", 1, 1);
+    assert_eq!(page["expansion"]["total"], 3);
+    assert_eq!(page["expansion"]["contains"][0]["code"], "c");
+    let totals = post("test", 0, 0);
+    assert!(totals["expansion"].get("contains").is_none());
+    assert_eq!(
+        totals["expansion"]["identifier"],
+        page["expansion"]["identifier"]
+    );
+    let empty = post("excluded", 0, 5);
+    assert_eq!(empty["expansion"]["total"], 0);
+    assert_ne!(
+        empty["expansion"]["identifier"],
+        page["expansion"]["identifier"]
+    );
+}
+
+#[test]
 fn transient_supplements_are_additive_and_version_bound() {
     use serde_json::json;
     let base = start_server();

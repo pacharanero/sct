@@ -385,7 +385,7 @@ impl<'a> Resolver<'a, '_> {
                 invalid()
             }
         })?;
-        if !(r["status"] == "active" || (kind == "CodeSystem" && r["status"] == "draft"))
+        if !matches!(r["status"].as_str(), Some("active" | "draft"))
             || r.get("modifierExtension").is_some()
             || r.get("implicitRules").is_some()
         {

@@ -621,6 +621,7 @@ impl Set<'_> {
                     | "valueSetVersion"
                     | "displayLanguage"
                     | "designation"
+                    | "filter"
                     | "activeOnly"
                     | "excludeNested"
                     | "count"
@@ -643,6 +644,13 @@ impl Set<'_> {
             return Err(FhirError::invalid("too many designation selectors"));
         }
         let active = flag(params, "activeOnly");
+        let filter = param(params, "filter").map(str::trim);
+        if filter.is_some_and(|f| f.is_empty() || f.len() > 256) {
+            return Err(FhirError::invalid(
+                "expected a non-empty expansion filter of at most 256 bytes",
+            ));
+        }
+        let needle = filter.map(str::to_lowercase);
         let requested = params_all(params, "property");
         let properties = self.expansion_properties(&requested)?;
         let nested = param(params, "excludeNested") == Some("false")
@@ -661,6 +669,17 @@ impl Set<'_> {
             let retired = inactive(c);
             if active && retired {
                 continue;
+            }
+            if let Some(query) = &needle {
+                let matches = |text: &str| text.to_lowercase().contains(query);
+                if !matches(code)
+                    && !c["display"].as_str().is_some_and(matches)
+                    && !source
+                        .values(c, "designation")
+                        .any(|d| d["value"].as_str().is_some_and(matches))
+                {
+                    continue;
+                }
             }
             total += 1;
             if total <= offset || contains.len() >= count {
@@ -752,6 +771,17 @@ impl Set<'_> {
             result["compose"] = self.definition["compose"].clone();
         }
         let mut controls = vec![];
+        if let Some(text) = filter {
+            controls.push(json!({"name":"filter","valueString":text}));
+        }
+        for (name, value) in [("count", count), ("offset", offset)] {
+            if param(params, name).is_some() {
+                controls.push(json!({"name":name,"valueInteger":value}));
+            }
+        }
+        for imported in self.definitions.iter().skip(1) {
+            controls.push(json!({"name":"used-valueset","valueUri":canonical(imported)?}));
+        }
         for r in self
             .definitions
             .iter()
@@ -759,6 +789,10 @@ impl Set<'_> {
             .chain(self.systems.iter().map(|s| s.source))
         {
             if let Some(status) = resource_status(r) {
+                // The returned ValueSet already carries its publication status.
+                if status == "draft" && std::ptr::eq(r, self.definition) {
+                    continue;
+                }
                 controls.push(json!({"name":format!("warning-{status}"),"valueUri":canonical(r)?}));
             }
         }
@@ -799,7 +833,8 @@ impl Set<'_> {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::digest(
             serde_json::to_vec(&(
-                "sct-expansion-v3",
+                "sct-expansion-v4",
+                &needle,
                 nested,
                 &requested,
                 self.definition,

@@ -109,6 +109,8 @@ The multi-coding test also checks both orders of an unknown code paired with a m
 
 `transient_supplements_are_additive_and_version_bound` checks the same translated display in expansion and validation, a typed property and refusals for extra codes, mismatched versions and attempts to alter activity.
 
+`transient_search_filters_members_before_paging` checks that a search cannot reintroduce excluded members, total counts include matches outside the current page and draft status survives expansion.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.
