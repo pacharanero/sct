@@ -1088,6 +1088,49 @@ fn transient_language_precedence_and_unsupported_extensions() {
 }
 
 #[test]
+fn transient_unknown_system_preserves_the_failed_coding_path() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let post = |system: &str| {
+        let params = vec![
+            json!({"name":"url","valueUri":"urn:set"}),
+            json!({"name":"tx-resource","resource":{"resourceType":"ValueSet","url":"urn:set","status":"active","compose":{"include":[{"system":"urn:known"}]}}}),
+            json!({"name":"tx-resource","resource":{"resourceType":"CodeSystem","url":"urn:known","status":"active","caseSensitive":true,"content":"complete","concept":[{"code":"x"}]}}),
+            json!({"name":"codeableConcept","valueCodeableConcept":{"coding":[{"system":"urn:known","code":"x"},{"system":system,"code":"x"}]}}),
+        ];
+        let (status, body) = fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$validate-code"),
+            &operation_parameters(params),
+        );
+        assert_eq!(status, 200, "{body}");
+        body
+    };
+    for (system, kind) in [("urn:missing", "not-found"), ("urn:set", "invalid-data")] {
+        let body = post(system);
+        let parts = body["parameter"].as_array().unwrap();
+        assert!(parts
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == false));
+        assert_eq!(
+            parts
+                .iter()
+                .any(|p| p["name"] == "x-unknown-system" && p["valueCanonical"] == system),
+            kind == "not-found"
+        );
+        let issues = parts.iter().find(|p| p["name"] == "issues").unwrap()["resource"]["issue"]
+            .as_array()
+            .unwrap();
+        assert!(issues
+            .iter()
+            .any(|i| i["details"]["coding"][0]["code"] == kind
+                && i["expression"][0] == "CodeableConcept.coding[1].system"));
+    }
+}
+
+#[test]
 fn transient_validation_controls_require_unambiguous_membership() {
     use serde_json::json;
     let base = start_server();

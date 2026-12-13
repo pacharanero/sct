@@ -353,6 +353,7 @@ impl Set<'_> {
         if let Some(subject) = input.subject.as_ref().filter(|v| v.get("coding").is_some()) {
             let codings = subject["coding"].as_array().ok_or_else(invalid)?;
             let mut failures = Vec::new();
+            let mut unknown = Vec::new();
             let mut selected = None;
             for (index, coding) in codings.iter().enumerate() {
                 let candidate = Candidate {
@@ -364,6 +365,11 @@ impl Set<'_> {
                 };
                 let (parts, issues, valid) =
                     self.check(&candidate, allow_abstract, lenient, active_only)?;
+                for p in parts.iter().filter(|p| p["name"] == "x-unknown-system") {
+                    if !unknown.contains(p) {
+                        unknown.push(p.clone());
+                    }
+                }
                 // A known alternate outside the set is informational. An
                 // invalid code, version or display is still an error even if
                 // another coding establishes membership.
@@ -388,6 +394,7 @@ impl Set<'_> {
                     failures.retain(|i| i["severity"] != "information");
                 }
                 parts.push(json!({"name":"codeableConcept","valueCodeableConcept":subject}));
+                parts.extend(unknown);
                 return Ok(validation_result(parts, failures, valid));
             }
             let mut general = issue(
@@ -401,11 +408,8 @@ impl Set<'_> {
             general.as_object_mut().unwrap().remove("expression");
             general.as_object_mut().unwrap().remove("location");
             failures.insert(0, general);
-            return Ok(validation_result(
-                vec![json!({"name":"codeableConcept","valueCodeableConcept":subject})],
-                failures,
-                false,
-            ));
+            unknown.push(json!({"name":"codeableConcept","valueCodeableConcept":subject}));
+            return Ok(validation_result(unknown, failures, false));
         }
         let code = get("code").ok_or_else(|| FhirError::invalid("missing code"))?;
         let system = if infer {
@@ -445,7 +449,7 @@ impl Set<'_> {
                     ),
                     issue(
                         "error",
-                        "code-invalid",
+                        "not-found",
                         "cannot-infer",
                         "UNABLE_TO_INFER_CODESYSTEM",
                         "code",
@@ -489,26 +493,11 @@ impl Set<'_> {
         let display_input = candidate.display;
         let language = self.display_language.as_deref();
         let code_path = format!("{}code", candidate.path);
-        let cc = candidate.path.starts_with("CodeableConcept");
         let mut matching = self.systems.iter().enumerate().filter(|(_, s)| {
             s.system == candidate.system && (!s.explicit_only || candidate.version == s.version)
         });
         let Some((first, _)) = matching.next() else {
-            if cc {
-                return Ok((
-                    vec![],
-                    vec![issue(
-                        "error",
-                        "code-invalid",
-                        "invalid-code",
-                        "UNKNOWN_CODESYSTEM",
-                        &code_path,
-                        format!("Unknown CodeSystem '{}'", candidate.system),
-                    )],
-                    false,
-                ));
-            }
-            return Err(invalid());
+            return Ok(self.outside_system(candidate));
         };
         let mut idx = first;
         let rank = |i: usize| {
@@ -578,11 +567,7 @@ impl Set<'_> {
             ));
         }
         if !valid {
-            let label = display_input
-                .map(|s| format!(" ('{s}')"))
-                .unwrap_or_default();
-            issues.push(issue(if cc{"information"}else{"error"},"code-invalid",if cc{"this-code-not-in-vs"}else{"not-in-vs"},"None_of_the_provided_codes_are_in_the_value_set_one",&code_path,
-                format!("The provided code '{system}#{code}{label}' was not found in the value set '{}'",self.url)));
+            issues.push(candidate.non_member(&self.url));
         }
         if let Some(provided) = candidate.version.filter(|v| Some(*v) != source.version) {
             valid = false;
@@ -616,7 +601,16 @@ impl Set<'_> {
                 ),
                 None => ("VALUESET_VALUE_MISMATCH", format!("'{selected}'")),
             };
-            issues.push(issue("error","invalid","vs-invalid",id,&format!("{}version",candidate.path),format!("The code system '{system}' version {description} in the ValueSet include is different to the one in the value ('{provided}')")));
+            // An unpinned definition did not mandate the resolved version.
+            // The missing definition itself is still an error.
+            let severity = if id == "VALUESET_VALUE_MISMATCH_DEFAULT"
+                && issues.iter().any(|i| i["code"] == "not-found")
+            {
+                "warning"
+            } else {
+                "error"
+            };
+            issues.push(issue(severity,"invalid","vs-invalid",id,&format!("{}version",candidate.path),format!("The code system '{system}' version {description} in the ValueSet include is different to the one in the value ('{provided}')")));
         }
         if let Some(required) = &source.failed_check {
             valid = false;
@@ -720,7 +714,73 @@ impl Set<'_> {
                 issues.push(json!({"severity":"information","code":"business-rule","details":{"coding":[{"system":"http://hl7.org/fhir/tools/CodeSystem/tx-issue-type","code":"status-check"}],"text":format!("Reference to {status} {kind} {id}")}}));
             }
         }
+        // OperationOutcome.location is deprecated in R4. Keep the legacy
+        // single-definition path, but use expression alone for unresolved
+        // codes, cross-version comparisons and abstract-code restrictions.
+        if !source.concepts.contains_key(code)
+            || !allow_abstract
+            || self
+                .systems
+                .iter()
+                .any(|s| s.system == system && !s.explicit_only && s.version != source.version)
+        {
+            for i in &mut issues {
+                i.as_object_mut().unwrap().remove("location");
+            }
+        }
         Ok((parts, issues, valid))
+    }
+
+    fn outside_system(&self, candidate: &Candidate<'_>) -> (Vec<Value>, Vec<Value>, bool) {
+        let system = candidate.system;
+        let path = format!("{}system", candidate.path);
+        let mut parts = vec![
+            json!({"name":"code","valueCode":candidate.code}),
+            json!({"name":"system","valueUri":system}),
+        ];
+        let mut issues = vec![candidate.non_member(&self.url)];
+        let known = |kind: &str| {
+            self.resources
+                .iter()
+                .any(|r| r["resourceType"] == kind && r["url"] == system)
+        };
+        if !known("CodeSystem") {
+            if known("ValueSet") {
+                issues.push(issue(
+                    "error",
+                    "invalid",
+                    "invalid-data",
+                    "Terminology_TX_System_ValueSet2",
+                    &path,
+                    format!("The Coding references a value set, not a code system ('{system}')"),
+                ));
+            } else {
+                let relative = url::Url::parse(system).is_err();
+                if relative {
+                    issues.push(issue(
+                        "error",
+                        "invalid",
+                        "invalid-data",
+                        "Terminology_TX_System_Relative",
+                        &path,
+                        "Coding.system must be an absolute reference, not a local reference".into(),
+                    ));
+                }
+                let (id, text) = if let Some(v) = candidate.version {
+                    ("UNKNOWN_CODESYSTEM_VERSION_NONE",format!("A definition for CodeSystem '{system}' version '{v}' could not be found, so the code cannot be validated. No versions of this code system are known"))
+                } else {
+                    let label = if relative {
+                        format!("'{system}'")
+                    } else {
+                        system.to_string()
+                    };
+                    ("UNKNOWN_CODESYSTEM",format!("A definition for CodeSystem {label} could not be found, so the code cannot be validated"))
+                };
+                issues.push(issue("error", "not-found", "not-found", id, &path, text));
+                parts.push(json!({"name":"x-unknown-system","valueCanonical":system}));
+            }
+        }
+        (parts, issues, false)
     }
 
     pub(super) fn expand(&self, params: &[(String, String)]) -> Result<Value, FhirError> {
@@ -1086,6 +1146,32 @@ struct Candidate<'a> {
     version: Option<&'a str>,
     display: Option<&'a str>,
     path: String,
+}
+
+impl Candidate<'_> {
+    fn non_member(&self, url: &str) -> Value {
+        let cc = self.path.starts_with("CodeableConcept");
+        let label = self
+            .display
+            .map(|s| format!(" ('{s}')"))
+            .unwrap_or_default();
+        let version = self.version.map(|v| format!("|{v}")).unwrap_or_default();
+        issue(
+            if cc { "information" } else { "error" },
+            "code-invalid",
+            if cc {
+                "this-code-not-in-vs"
+            } else {
+                "not-in-vs"
+            },
+            "None_of_the_provided_codes_are_in_the_value_set_one",
+            &format!("{}code", self.path),
+            format!(
+                "The provided code '{}{version}#{}{label}' was not found in the value set '{url}'",
+                self.system, self.code
+            ),
+        )
+    }
 }
 
 fn validation_result(mut parts: Vec<Value>, issues: Vec<Value>, valid: bool) -> Value {

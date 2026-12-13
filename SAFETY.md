@@ -115,6 +115,8 @@ The multi-coding test also checks both orders of an unknown code paired with a m
 
 `transient_validation_controls_require_unambiguous_membership` checks that inference cannot choose between competing systems and that a lenient display policy cannot override an active-only restriction.
 
+`transient_unknown_system_preserves_the_failed_coding_path` checks that a valid coding cannot hide an unknown CodeSystem or a ValueSet used as a system. The response identifies the offending `CodeableConcept.coding` index.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.
