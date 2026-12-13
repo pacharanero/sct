@@ -121,6 +121,8 @@ The multi-coding test also checks both orders of an unknown code paired with a m
 
 `transient_default_language_fallback_is_explicit` checks that a valid default-language display is accepted with an information issue only when a requested translation is unavailable. It rejects unrelated designations and the default text when a requested translation exists.
 
+`transient_whole_value_filters_agree_and_reject_malformed_constraints` checks whole-value matching and conjunction across expansion and validation. It verifies the error location for a missing filter value, invalid-pattern refusal and the request-wide pattern limit.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

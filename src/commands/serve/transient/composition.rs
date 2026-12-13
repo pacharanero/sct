@@ -5,6 +5,7 @@
 use super::*;
 
 struct Resolver<'a, 'p> {
+    regex_budget: usize,
     missing: Option<unresolved::Missing>,
     definitions: Vec<&'a Value>,
     deprecated: HashSet<Member<'a>>,
@@ -202,6 +203,7 @@ impl<'a> Set<'a> {
             }
         }
         let mut resolver = Resolver {
+            regex_budget: 16,
             missing: None,
             definitions: vec![],
             deprecated: HashSet::new(),
@@ -528,8 +530,15 @@ impl<'a> Resolver<'a, '_> {
 
     fn compose(&mut self, vs: &'a Value) -> Result<Vec<Member<'a>>, FhirError> {
         self.charge()?;
-        if self.stack.len() >= 16 || self.stack.iter().any(|r| std::ptr::eq(*r, vs)) {
-            return Err(FhirError::invalid("cyclic or overly deep ValueSet import"));
+        if self.stack.iter().any(|r| std::ptr::eq(*r, vs)) {
+            let mut error =
+                FhirError::invalid(format!("cyclic ValueSet import: {}", canonical(vs)?));
+            error.code = "processing";
+            error.terminology = Some(("vs-invalid", "VALUESET_CIRCULAR_REFERENCE"));
+            return Err(error);
+        }
+        if self.stack.len() >= 16 {
+            return Err(FhirError::invalid("overly deep ValueSet import"));
         }
         let url = string(vs, "url")?;
         let compose = &vs["compose"];
@@ -547,8 +556,8 @@ impl<'a> Resolver<'a, '_> {
         self.stack.push(vs);
         let mut order = vec![];
         let mut members = HashSet::new();
-        for group in list(&compose["include"])? {
-            for member in self.group(group, false)? {
+        for (idx, group) in list(&compose["include"])?.iter().enumerate() {
+            for member in self.group(group, false, idx)? {
                 if members.insert(member) {
                     order.push(member);
                 }
@@ -556,8 +565,8 @@ impl<'a> Resolver<'a, '_> {
         }
         let mut excluded = HashSet::new();
         if let Some(groups) = compose.get("exclude") {
-            for group in list(groups)? {
-                for member in self.group(group, true)? {
+            for (idx, group) in list(groups)?.iter().enumerate() {
+                for member in self.group(group, true, idx)? {
                     members.remove(&member);
                     if merge {
                         excluded.insert(self.systems[member.0].merge_key(member.1));
@@ -607,7 +616,12 @@ impl<'a> Resolver<'a, '_> {
         Ok(order)
     }
 
-    fn group(&mut self, group: &'a Value, exclusion: bool) -> Result<Vec<Member<'a>>, FhirError> {
+    fn group(
+        &mut self,
+        group: &'a Value,
+        exclusion: bool,
+        index: usize,
+    ) -> Result<Vec<Member<'a>>, FhirError> {
         self.charge()?;
         if !only(
             group,
@@ -665,8 +679,23 @@ impl<'a> Resolver<'a, '_> {
                 source.order.clone()
             };
             if let Some(filters) = group.get("filter") {
-                for filter in list(filters)? {
+                for (position, filter) in list(filters)?.iter().enumerate() {
                     self.charge()?;
+                    if filter.get("value").is_none() {
+                        let kind = if exclusion { "exclude" } else { "include" };
+                        let property = string(filter, "property")?;
+                        let op = string(filter, "op")?;
+                        let system = self.systems[i].system;
+                        let mut error=FhirError::invalid(format!("The system {system} filter with property = {property}, op = {op} has no value")).at(format!("ValueSet.compose.{kind}[{index}].filter[{position}]"));
+                        error.terminology =
+                            Some(("vs-invalid", "UNABLE_TO_HANDLE_SYSTEM_FILTER_WITH_NO_VALUE"));
+                        return Err(error);
+                    }
+                    if filter["op"] == "regex" {
+                        self.regex_budget = self.regex_budget.checked_sub(1).ok_or_else(|| {
+                            FhirError::too_costly("too many regular expression filters")
+                        })?;
+                    }
                     let eligible = self.systems[i].filter_codes(filter)?;
                     codes.retain(|code| eligible.contains(code));
                 }
@@ -713,6 +742,12 @@ impl<'a> System<'a> {
 
     fn filter_codes(&self, filter: &Value) -> Result<HashSet<&'a str>, FhirError> {
         let property = string(filter, "property")?;
+        if only(filter, &["property", "op", "value"])
+            && matches!(filter["op"].as_str(), Some("regex" | "="))
+            && !self.boolean_properties.contains(property)
+        {
+            return self.text_filter(property, string(filter, "value")?, filter["op"] == "regex");
+        }
         if self.boolean_properties.contains(property) {
             if !only(filter, &["property", "op", "value"]) {
                 return Err(invalid());
@@ -794,5 +829,79 @@ impl<'a> System<'a> {
                 .collect());
         }
         Ok(members)
+    }
+
+    fn text_filter(
+        &self,
+        property: &str,
+        value: &str,
+        pattern: bool,
+    ) -> Result<HashSet<&'a str>, FhirError> {
+        let key = match property {
+            "code" => None,
+            _ => {
+                let declared = self.source["property"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|p| p["code"] == property)
+                    .ok_or_else(invalid)?;
+                Some(match string(declared, "type")? {
+                    "string" => "valueString",
+                    "code" => "valueCode",
+                    _ => return Err(invalid()),
+                })
+            }
+        };
+        let regex = if pattern {
+            if value.len() > 512 {
+                return Err(FhirError::too_costly(
+                    "regular expression exceeds 512 bytes",
+                ));
+            }
+            // Compile once per filter. Grouping keeps alternation inside both
+            // absolute anchors. Bound the compiled program as well as the DFA.
+            Some(
+                regex::RegexBuilder::new(&format!(r"\A(?:{value})\z"))
+                    .size_limit(256 * 1024)
+                    .dfa_size_limit(512 * 1024)
+                    .nest_limit(32)
+                    .build()
+                    .map_err(|_| FhirError::invalid("invalid or oversized regular expression"))?,
+            )
+        } else {
+            None
+        };
+        let matches = |s: &str| {
+            regex
+                .as_ref()
+                .map_or_else(|| s == value, |re| re.is_match(s))
+        };
+        let exact_code = if !pattern && key.is_none() {
+            self.canonical_code(value)
+        } else {
+            None
+        };
+        let mut result = HashSet::new();
+        for &code in &self.order {
+            if let Some(field) = key {
+                for p in self.concepts[code]["property"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| p["code"] == property)
+                {
+                    if !only(p, &["code", field]) {
+                        return Err(invalid());
+                    }
+                    if matches(string(p, field)?) {
+                        result.insert(code);
+                    }
+                }
+            } else if exact_code == Some(code) || (pattern && matches(code)) {
+                result.insert(code);
+            }
+        }
+        Ok(result)
     }
 }

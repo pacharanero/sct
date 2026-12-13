@@ -67,6 +67,8 @@ Those three builders are now corrected and covered through their live HTTP route
 
 ### Official terminology tests
 
+Request-local `regex` filters use Rust's `regex` crate (1.13.2, MIT or Apache-2.0, Rust 1.65 minimum) as an optional `serve` dependency. The project already resolves this crate transitively. Its automata avoid unbounded backtracking on caller-supplied patterns. The resolver limits patterns to 512 bytes, 32 nesting levels, 256 KiB compiled size, a 512 KiB DFA cache and 16 compilations per request. Only whole code or declared code/string property values are matched. Unsupported syntax fails the request.
+
 The pinned `general` run passed 412 tests, failed 185 and skipped three actions by mode. It retained all 388 previous passes. CI checks the minimum number of passes per [required test name](../benchmarks/fixtures/fhir-validator-ci/general-passes.json). The 412 passes have 410 distinct names: `version/coding-v10-vsbb` and `version/codeableconcept-v10-vsbb` each occur twice. Keep the duplicates when adding newly verified passes. Do not regenerate the baseline automatically from a failing run.
 
 The earlier batch-only implementation passed both `batch` tests (2 passed, 595 failed, 3 mode skips). Replaying the earlier 48 datatype rejections with the compatible wire forms moved all 48 to the `tx-resource` check. Of the remaining failures, 573 first encountered transient resources outside batch, 20 encountered other unsupported controls and two concerned metadata. Multiple blockers can apply to the same request.

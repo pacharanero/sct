@@ -1088,6 +1088,61 @@ fn transient_language_precedence_and_unsupported_extensions() {
 }
 
 #[test]
+fn transient_whole_value_filters_agree_and_reject_malformed_constraints() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:labels","status":"active","caseSensitive":true,"content":"complete","property":[{"code":"tag","type":"code","uri":"urn:tag"}],"concept":[{"code":"a1","property":[{"code":"tag","valueCode":"red"}]},{"code":"a12","property":[{"code":"tag","valueCode":"reddish"}]},{"code":"b"}]});
+    let post = |filters: Value, code: Option<&str>| {
+        let vs = json!({"resourceType":"ValueSet","url":"urn:filtered","status":"active","compose":{"include":[{"system":"urn:labels","filter":filters}]}});
+        let mut entries = vec![
+            json!({"name":"url","valueUri":"urn:filtered"}),
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"tx-resource","resource":vs}),
+        ];
+        let operation = if let Some(code) = code {
+            entries
+                .push(json!({"name":"coding","valueCoding":{"system":"urn:labels","code":code}}));
+            "validate-code"
+        } else {
+            "expand"
+        };
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/${operation}"),
+            &operation_parameters(entries),
+        )
+    };
+    let filter = json!({"property":"code","op":"regex","value":"a[0-9]|b"});
+    for op in ["=", "regex"] {
+        let filters = json!([filter,{"property":"tag","op":op,"value":"red"}]);
+        let (status, page) = post(filters.clone(), None);
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["expansion"]["total"], 1);
+        assert_eq!(page["expansion"]["contains"][0]["code"], "a1");
+        for (code, expected) in [("a1", true), ("a12", false), ("b", false)] {
+            let (_, body) = post(filters.clone(), Some(code));
+            assert!(body["parameter"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "result" && p["valueBoolean"] == expected));
+        }
+    }
+    let (_, body) = post(json!([filter,{"property":"tag","op":"="}]), None);
+    assert_eq!(
+        body["issue"][0]["expression"][0],
+        "ValueSet.compose.include[0].filter[1]"
+    );
+    assert_eq!(
+        post(json!([{"property":"code","op":"regex","value":"["}]), None).0,
+        400
+    );
+    assert_eq!(post(json!(vec![filter; 17]), None).0, 403);
+}
+
+#[test]
 fn transient_default_language_fallback_is_explicit() {
     use serde_json::json;
     let base = start_server();
