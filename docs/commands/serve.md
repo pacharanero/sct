@@ -129,7 +129,9 @@ At startup, `sct serve` checks whether the database has a usable transitive clos
 
 ## Request-local terminology
 
-POST `ValueSet/$expand` or `ValueSet/$validate-code` with a `url` and repeated `tx-resource` parameters. Each `resource` supplies a CodeSystem or ValueSet. The server resolves the selected ValueSet and its dependencies from these resources alone. It never downloads a canonical or saves the supplied data. Supply up to 64 resources within the normal body limit. ValueSets must be active. Base CodeSystems must be complete, case-sensitive and active or draft. Review status warnings for draft, experimental, deprecated or withdrawn resources.
+POST `ValueSet/$expand` or `ValueSet/$validate-code` with a `url` and repeated `tx-resource` parameters. Each `resource` supplies a CodeSystem or ValueSet. The server resolves the selected ValueSet and its dependencies from these resources alone. It never downloads a canonical or saves the supplied data. Supply up to 64 resources within the normal body limit. ValueSets and base CodeSystems may be active or draft. Review the returned status and warnings before using a result.
+
+Base CodeSystems must be complete and declare `caseSensitive`. When false, codes must be ASCII and unique after case folding. Validation preserves the submitted spelling in `code` and returns `normalized-code` when it differs. Expansion uses the CodeSystem spelling.
 
 **Composition.** Each `compose.include` adds members. Within a group, all filters and imported `valueSet` references must match. Use a whole system, an explicit list of codes or hierarchy filters on the nested `concept` tree. `is-a` includes the named concept, `descendent-of` omits it, `child-of` selects its immediate children and `is-not-a` selects everything outside its subtree. For example:
 
@@ -144,6 +146,10 @@ Results retain the first occurrence of each system, version and code. `compose.e
 With a declared `semver` algorithm the server orders stable numeric triples, including matches for `1.x.x` and `1.2.x`. Unpinned ValueSets with plain numeric triples and no algorithm or extensions also default to the highest version. Pin other ambiguous selections explicitly. When includes select several versions of one CodeSystem, expansion entries carry their versions. An exclusion must identify the version if several are in use. These controls select supplied resources only.
 
 **Selection and display.** The standard `notSelectable` property marks abstract concepts. Set `abstract=false` to reject them in validation. Boolean filters support `=`, `in` and `not-in`. An absent property does not match `false`. A `CodeableConcept` must have a matching coding. A known alternative outside the set is allowed, but an unknown code, version error or invalid display on another coding can still make the result false. Check the indexed issue expressions for the affected coding.
+
+**Validation controls.** With a primitive `code` and no `system`, use `inferSystem=true` to infer the system from membership. An ambiguous match fails the request. Set `activeOnly=true` to reject inactive members. `lenient-display-validation=true` reduces a display mismatch to a warning without relaxing membership, activity or version checks.
+
+**Expansion search.** `filter` matches a case-insensitive substring of the code, display or a designation. Supply at most 256 bytes of non-blank text. Exclusions and search apply before paging, so `count=0` returns the filtered total without entries.
 
 **Expansion shape.** `excludeNested=false` can nest children for a single whole-system or filtered include. Paging still counts individual codes. A child whose parent falls outside the page appears at the top level. Use `property` to return declared code, string, boolean, integer or decimal properties with a URI.
 
