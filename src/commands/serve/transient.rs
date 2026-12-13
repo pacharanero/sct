@@ -25,6 +25,7 @@ pub(super) fn valid_uuid(value: &Value) -> bool {
 }
 
 pub(crate) struct Set<'a> {
+    applied: Vec<(&'static str, String)>,
     resources: Vec<&'a Value>,
     url: String,
     display_language: Option<String>,
@@ -37,6 +38,8 @@ pub(crate) struct Set<'a> {
 type Member<'a> = (usize, &'a str);
 
 struct System<'a> {
+    explicit_only: bool,
+    version_origin: Option<(String, String)>,
     failed_check: Option<String>,
     system: &'a str,
     version: Option<&'a str>,
@@ -252,6 +255,8 @@ impl<'a> System<'a> {
             }
         }
         Ok(Self {
+            explicit_only: false,
+            version_origin: None,
             failed_check: None,
             source: cs,
             order,
@@ -366,11 +371,9 @@ impl Set<'_> {
         let language = self.display_language.as_deref();
         let code_path = format!("{}code", candidate.path);
         let cc = candidate.path.starts_with("CodeableConcept");
-        let mut matching = self
-            .systems
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.system == candidate.system);
+        let mut matching = self.systems.iter().enumerate().filter(|(_, s)| {
+            s.system == candidate.system && (!s.explicit_only || candidate.version == s.version)
+        });
         let Some((first, _)) = matching.next() else {
             if cc {
                 return Ok((
@@ -461,7 +464,18 @@ impl Set<'_> {
                 parts.push(json!({"name":"x-caused-by-unknown-system","valueCanonical":format!("{system}|{provided}")}));
             }
             let selected = source.version.ok_or_else(invalid)?;
-            issues.push(issue("error","invalid","vs-invalid","VALUESET_VALUE_MISMATCH",&format!("{}version",candidate.path),format!("The code system '{system}' version '{selected}' in the ValueSet include is different to the one in the value ('{provided}')")));
+            let (id, description) = match &source.version_origin {
+                Some((_, v)) if v.is_empty() => (
+                    "VALUESET_VALUE_MISMATCH_DEFAULT",
+                    format!("'{selected}' for the versionless include"),
+                ),
+                Some((original, v)) => (
+                    "VALUESET_VALUE_MISMATCH_CHANGED",
+                    format!("'{v}' resulting from the version '{original}'"),
+                ),
+                None => ("VALUESET_VALUE_MISMATCH", format!("'{selected}'")),
+            };
+            issues.push(issue("error","invalid","vs-invalid",id,&format!("{}version",candidate.path),format!("The code system '{system}' version {description} in the ValueSet include is different to the one in the value ('{provided}')")));
         }
         if let Some(required) = &source.failed_check {
             valid = false;
@@ -672,6 +686,9 @@ impl Set<'_> {
             result["compose"] = self.definition["compose"].clone();
         }
         let mut controls = vec![];
+        for (name, canonical) in &self.applied {
+            controls.push(json!({"name":name,"valueUri":canonical}));
+        }
         for source in &self.systems {
             let used = source
                 .version

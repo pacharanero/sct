@@ -99,6 +99,8 @@ For structured FHIR inputs, `structured_coding_uses_the_same_validation_and_mapp
 
 `transient_overloaded_codes_keep_versions_and_alternatives_separate` also checks that an unavailable version and a failed version check produce a negative validation result with issues indexed to the submitted coding. `transient_language_precedence_and_unsupported_extensions` checks language selection across the operation, ValueSet and request header and refusal of unsupported expansion parameters.
 
+The transient version tests check that an explicit historical coding selects its own display under a whole-system wildcard and that an applied default or check appears in expansion metadata. Explicit exclusions and forced versions take precedence.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

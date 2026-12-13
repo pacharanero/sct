@@ -5,6 +5,7 @@
 use super::*;
 
 struct Resolver<'a, 'p> {
+    applied: Vec<(&'static str, String)>,
     validating: bool,
     resources: Vec<&'a Value>,
     systems: Vec<System<'a>>,
@@ -188,6 +189,7 @@ impl<'a> Set<'a> {
             }
         }
         let mut resolver = Resolver {
+            applied: vec![],
             validating: matches!(operation, OperationKind::ValueSetValidateCode),
             resources: resources.to_vec(),
             systems: vec![],
@@ -216,7 +218,49 @@ impl<'a> Set<'a> {
         if let Some(list) = display_language {
             validate_languages(list)?;
         }
-        let order = resolver.compose(definition)?;
+        let mut order = resolver.compose(definition)?;
+        // A whole-system wildcard permits validation of an explicitly coded
+        // older release. Never bypass a list, filter, exclusion or forced pin.
+        let compose = &definition["compose"];
+        if resolver.validating && only(compose, &["include"]) {
+            if let [group] = list(&compose["include"])? {
+                if only(group, &["system", "version"])
+                    && group["version"].as_str().is_some_and(|v| v.ends_with(".x"))
+                {
+                    let uri = string(group, "system")?;
+                    let wildcard = string(group, "version")?;
+                    let pins = resolver.pins.get(uri);
+                    if pins.and_then(|p| p.force).is_none() {
+                        for &cs in resources {
+                            let version = cs["version"].as_str();
+                            if cs["resourceType"] != "CodeSystem"
+                                || cs["url"] != uri
+                                || !version_matches(version, wildcard)
+                                || !declared_semver(cs)
+                                || cs["status"] != "active"
+                                || version == resolver.systems[0].version
+                            {
+                                continue;
+                            }
+                            if cs.get("modifierExtension").is_some()
+                                || cs.get("implicitRules").is_some()
+                            {
+                                return Err(invalid());
+                            }
+                            let mut source = System::new(cs)?;
+                            source.failed_check = pins
+                                .and_then(|p| p.check)
+                                .filter(|v| !version_matches(version, v))
+                                .map(str::to_owned);
+                            source.explicit_only = true;
+                            let index = resolver.systems.len();
+                            order.extend(source.order.iter().map(|&code| (index, code)));
+                            resolver.systems.push(source);
+                        }
+                    }
+                }
+            }
+        }
         if resolver
             .pins
             .keys()
@@ -225,6 +269,7 @@ impl<'a> Set<'a> {
             return Err(invalid());
         }
         Ok(Self {
+            applied: resolver.applied,
             resources: resources.to_vec(),
             definition,
             display_language: display_language.map(str::to_owned),
@@ -333,9 +378,9 @@ impl<'a> Resolver<'a, '_> {
             return Err(invalid());
         }
         let controls = self.pins.get(uri);
-        let pin = controls
-            .and_then(|p| p.force)
-            .or(optional(group, "version")?);
+        let declared = optional(group, "version")?;
+        let forced = controls.and_then(|p| p.force);
+        let pin = forced.or(declared);
         // Unversioned exclusions share the system already selected for the
         // corresponding include, but never guess between several versions.
         if exclusion && pin.is_none() {
@@ -351,7 +396,38 @@ impl<'a> Resolver<'a, '_> {
                 return Ok(i);
             }
         }
-        let cs = self.resolve("CodeSystem", uri, pin.or(controls.and_then(|p| p.default)))?;
+        // A check may select a version for an otherwise unconstrained include,
+        // but must never override an explicit include or a request default.
+        let default = controls.and_then(|p| p.default);
+        let check = controls.and_then(|p| p.check);
+        let mut requested = pin.or(default);
+        if requested.is_none()
+            && check.is_some_and(|v| {
+                self.resources.iter().any(|r| {
+                    r["resourceType"] == "CodeSystem"
+                        && r["url"] == uri
+                        && version_matches(r["version"].as_str(), v)
+                })
+            })
+        {
+            requested = check;
+        }
+        let cs = self.resolve("CodeSystem", uri, requested)?;
+        let applied = if let Some(v) = forced {
+            Some(("force-system-version", v))
+        } else if declared.is_none() {
+            default
+                .map(|v| ("system-version", v))
+                .or_else(|| check.map(|v| ("check-system-version", v)))
+        } else {
+            None
+        };
+        if let Some((name, v)) = applied {
+            let control = (name, format!("{uri}|{v}"));
+            if !self.applied.contains(&control) {
+                self.applied.push(control);
+            }
+        }
         let failed_check = controls
             .and_then(|p| p.check)
             .filter(|v| !version_matches(cs["version"].as_str(), v));
@@ -375,6 +451,12 @@ impl<'a> Resolver<'a, '_> {
             return Err(invalid());
         }
         let mut system = System::new(cs)?;
+        system.version_origin = match (forced, declared, default) {
+            (Some(v), _, _) => Some((declared.unwrap_or_default().to_owned(), v.to_owned())),
+            (_, None, Some(v)) => Some((String::new(), v.to_owned())),
+            (_, None, None) => Some((String::new(), String::new())),
+            _ => None,
+        };
         system.failed_check = failed_check.map(str::to_owned);
         self.systems.push(system);
         Ok(self.systems.len() - 1)

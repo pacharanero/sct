@@ -886,12 +886,21 @@ fn transient_versions_are_shared_across_imports_and_batch_items() {
     }
     for (selector, control, expected) in [
         ("free", "system-version", "second"),
+        ("free", "check-system-version", "second"),
         ("fixed", "system-version", "first"),
         ("fixed", "force-system-version", "second"),
     ] {
         let (status, out) = post("expand", vec![select(selector), pin(control, "1.2.2")]);
         assert_eq!(status, 200, "{out}");
         assert_eq!(out["expansion"]["contains"][0]["code"], expected);
+        assert_eq!(
+            out["expansion"]["parameter"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == control),
+            expected == "second"
+        );
     }
     let (status, out) = post(
         "batch-validate-code",
@@ -1168,6 +1177,17 @@ fn transient_overloaded_codes_keep_versions_and_alternatives_separate() {
     assert_eq!(latest["version"], "2.0.0");
     assert_eq!(latest["expansion"]["contains"][0]["display"], "New");
     let old = json!({"system":system,"version":"1.9.0","code":"x","display":"Old"});
+    let (_, historical) = post(
+        "validate-code",
+        vec![json!({"name":"coding","valueCoding":old})],
+    );
+    let outcome = historical["parameter"].as_array().unwrap();
+    assert!(outcome
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == true));
+    assert!(outcome
+        .iter()
+        .any(|p| p["name"] == "display" && p["valueString"] == "Old"));
     let new = json!({"system":system,"version":"1.10.0","code":"x","display":"New"});
     for (codings, valid) in [
         (json!([old]), false),
