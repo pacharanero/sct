@@ -276,11 +276,16 @@ pub fn terminology_capabilities(
             "url": impl_url,
         },
         "codeSystem": [{ "uri": SNOMED_SYSTEM }],
-        "expansion": { "hierarchical": false, "paging": true, "parameter": [
+        "expansion": { "hierarchical": true, "paging": true, "parameter": [
             {"name":"activeOnly"}, {"name":"check-system-version"}, {"name":"count"},
+            {"name":"default-valueset-version", "documentation":"Default version for an unpinned request-local ValueSet."},
             {"name":"designation"}, {"name":"displayLanguage"}, {"name":"excludeNested"},
-            {"name":"filter"}, {"name":"includeDefinition"}, {"name":"includeDesignations"},
-            {"name":"offset"}, {"name":"property"}, {"name":"system-version"}
+            {"name":"filter"},
+            {"name":"force-system-version", "documentation":"Select a supplied CodeSystem version for request-local expansion only."},
+            {"name":"includeDefinition"}, {"name":"includeDesignations"},
+            {"name":"offset"}, {"name":"property"}, {"name":"system-version"},
+            {"name":"tx-resource", "documentation":"POST a CodeSystem or ValueSet for this request. A single whole-system or filtered include supports nested expansion. Installed SNOMED CT expansions are flat."},
+            {"name":"useSupplement", "documentation":"Select a supplied supplement for a request-local CodeSystem."}
         ] },
         "codeSearch": "all",
         "validateCode": { "translations": translate_available },

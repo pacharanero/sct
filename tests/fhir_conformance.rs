@@ -696,9 +696,20 @@ fn discovery_reports_real_release_and_supported_expansion_controls() {
     let terms: Value = serde_json::from_str(&body).unwrap();
     let parameters = terms["expansion"]["parameter"].as_array().unwrap();
     assert!(parameters.iter().any(|p| p["name"] == "activeOnly"));
-    assert!(!parameters
-        .iter()
-        .any(|p| p["name"] == "tx-resource" || p["name"] == "force-system-version"));
+    assert_eq!(terms["expansion"]["hierarchical"], true);
+    for name in [
+        "tx-resource",
+        "force-system-version",
+        "default-valueset-version",
+        "useSupplement",
+    ] {
+        assert!(
+            parameters
+                .iter()
+                .any(|p| p["name"] == name && p["documentation"].is_string()),
+            "{name}"
+        );
+    }
     let (status, body) = get(&format!(
         "{base}/$versions?_format=json&nocache=1797157104770"
     ));
