@@ -281,6 +281,12 @@ impl<'a> Set<'a> {
         {
             return Err(invalid());
         }
+        supplement::apply(
+            &mut resolver.systems,
+            &resolver.definitions,
+            resources,
+            params,
+        )?;
         Ok(Self {
             definitions: resolver.definitions,
             deprecated: resolver.deprecated,
@@ -563,12 +569,32 @@ impl<'a> Resolver<'a, '_> {
         self.charge()?;
         if !only(
             group,
-            &["system", "version", "concept", "filter", "valueSet"],
+            &[
+                "system",
+                "version",
+                "concept",
+                "filter",
+                "valueSet",
+                "extension",
+            ],
         ) || group.get("concept").is_some() && group.get("filter").is_some()
         {
             return Err(invalid());
         }
         let mut result: Option<Vec<Member>> = None;
+        if let Some(ext) = group.get("extension") {
+            for e in list(ext)? {
+                // Only opaque, non-modifying string annotations. Never echo
+                // arbitrary extensions in the expanded definition.
+                if !only(e, &["url", "valueString"])
+                    || !valid_fhir_uri(string(e, "url")?)
+                    || string(e, "url")?.starts_with("http://hl7.org/fhir/StructureDefinition/")
+                {
+                    return Err(invalid());
+                }
+                string(e, "valueString")?;
+            }
+        }
         if group.get("system").is_some() {
             let i = self.system(group, exclusion)?;
             let source = &self.systems[i];

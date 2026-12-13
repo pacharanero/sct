@@ -7,6 +7,7 @@ use super::*;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 mod composition;
+mod supplement;
 
 pub(super) fn valid_uuid(value: &Value) -> bool {
     value
@@ -41,6 +42,8 @@ pub(crate) struct Set<'a> {
 type Member<'a> = (usize, &'a str);
 
 struct System<'a> {
+    supplement: Option<&'a Value>,
+    additions: HashMap<&'a str, &'a Value>,
     explicit_only: bool,
     version_origin: Option<(String, String)>,
     failed_check: Option<String>,
@@ -83,7 +86,7 @@ impl<'a> System<'a> {
             if primary.is_some() && language_matches(preference, self.language) {
                 return primary;
             }
-            for d in c["designation"].as_array().into_iter().flatten() {
+            for d in self.values(c, "designation") {
                 let tag = d["language"].as_str().unwrap_or(self.language);
                 if language_matches(preference, tag) {
                     return Some((d["value"].as_str()?, tag));
@@ -110,7 +113,7 @@ impl<'a> System<'a> {
                 }}));
             }
         }
-        for d in c["designation"].as_array().into_iter().flatten() {
+        for d in self.values(c, "designation") {
             let lang = d["language"].as_str().unwrap_or(self.language);
             if tags.is_empty() {
                 if translated
@@ -201,8 +204,20 @@ impl<'a> System<'a> {
             if let Some(designations) = concept.get("designation") {
                 for d in designations.as_array().ok_or_else(invalid)? {
                     string(d, "value")?;
-                    if !only(d, &["language", "use", "value"]) {
+                    if !only(d, &["language", "use", "value", "extension"]) {
                         return Err(invalid());
+                    }
+                    if let Some(extensions) = d.get("extension") {
+                        for e in extensions.as_array().ok_or_else(invalid)? {
+                            if only(e,&["url","valueCode"]) && e["url"]=="http://hl7.org/fhir/StructureDefinition/structuredefinition-standards-status" && matches!(e["valueCode"].as_str(),Some("withdrawn"|"deprecated")) {continue;}
+                            if !only(e, &["url", "valueId"])
+                                || e["url"]
+                                    != "http://hl7.org/fhir/StructureDefinition/coding-sctdescid"
+                                || !string(e, "valueId")?.bytes().all(|b| b.is_ascii_digit())
+                            {
+                                return Err(invalid());
+                            }
+                        }
                     }
                     if d.get("language").is_some() {
                         language_tag(string(d, "language")?)?;
@@ -258,6 +273,8 @@ impl<'a> System<'a> {
             }
         }
         Ok(Self {
+            supplement: None,
+            additions: HashMap::new(),
             explicit_only: false,
             version_origin: None,
             failed_check: None,
@@ -286,6 +303,7 @@ impl Set<'_> {
                 k.as_str(),
                 "url"
                     | "abstract"
+                    | "useSupplement"
                     | "default-valueset-version"
                     | "system"
                     | "systemVersion"
@@ -511,11 +529,9 @@ impl Set<'_> {
                             .is_none_or(|l| l.split(',').any(|p| language_matches(p.trim(), tag)))
                     };
                     let primary = c["display"] == given && allowed(source.language);
-                    let synonym = c["designation"].as_array().is_some_and(|ds| {
-                        ds.iter().any(|d| {
-                            d["value"] == given
-                                && allowed(d["language"].as_str().unwrap_or(source.language))
-                        })
+                    let synonym = source.values(c, "designation").any(|d| {
+                        d["value"] == given
+                            && allowed(d["language"].as_str().unwrap_or(source.language))
                     });
                     if !primary && !synonym {
                         valid &= lenient;
@@ -610,6 +626,7 @@ impl Set<'_> {
                     | "count"
                     | "offset"
                     | "includeDefinition"
+                    | "useSupplement"
                     | "property"
                     | "includeDesignations"
             )
@@ -669,13 +686,21 @@ impl Set<'_> {
             }
             if !requested.is_empty() {
                 let mut values = Vec::new();
-                for property in c["property"].as_array().into_iter().flatten() {
+                for property in source.values(c, "property") {
                     let key = string(property, "code")?;
                     if !requested.iter().any(|r| r == key) {
                         continue;
                     }
                     let field = match properties[key].1 {
                         "boolean" if property["valueBoolean"].is_boolean() => "valueBoolean",
+                        "integer"
+                            if property["valueInteger"]
+                                .as_i64()
+                                .is_some_and(|i| i32::try_from(i).is_ok()) =>
+                        {
+                            "valueInteger"
+                        }
+                        "decimal" if property["valueDecimal"].is_number() => "valueDecimal",
                         "code" if valid_fhir_code(string(property, "valueCode")?) => "valueCode",
                         "string" => {
                             string(property, "valueString")?;
@@ -749,6 +774,9 @@ impl Set<'_> {
                 .map(|v| format!("{}|{v}", source.system))
                 .unwrap_or_else(|| source.system.to_owned());
             controls.push(json!({"name":"used-codesystem","valueUri":used}));
+            if let Some(s) = source.supplement {
+                controls.push(json!({"name":"used-supplement","valueUri":canonical(s)?}));
+            }
         }
         if let Some(language) = language {
             controls.push(json!({"name":"displayLanguage","valueCode":language}));
@@ -775,7 +803,10 @@ impl Set<'_> {
                 nested,
                 &requested,
                 self.definition,
-                self.systems.iter().map(|s| s.source).collect::<Vec<_>>(),
+                self.systems
+                    .iter()
+                    .map(|s| (s.source, s.supplement))
+                    .collect::<Vec<_>>(),
                 &self.order,
                 language,
                 tags,
@@ -852,7 +883,10 @@ impl Set<'_> {
             return Err(invalid());
         }
         for system in &self.systems {
-            for p in system.source["property"].as_array().into_iter().flatten() {
+            for p in std::iter::once(system.source)
+                .chain(system.supplement)
+                .flat_map(|s| s["property"].as_array().into_iter().flatten())
+            {
                 let key = string(p, "code")?;
                 if !requested.iter().any(|r| r == key) {
                     continue;
@@ -860,7 +894,7 @@ impl Set<'_> {
                 let uri = string(p, "uri")?;
                 let kind = string(p, "type")?;
                 if !valid_fhir_uri(uri)
-                    || !matches!(kind, "code" | "string" | "boolean")
+                    || !matches!(kind, "code" | "string" | "boolean" | "integer" | "decimal")
                     || selected
                         .insert(key, (uri, kind))
                         .is_some_and(|old| old != (uri, kind))

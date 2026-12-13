@@ -42,6 +42,7 @@ pub(super) async fn handle(
                     | "valueSet"
                     | "valueSetVersion"
                     | "default-valueset-version"
+                    | "useSupplement"
                     | "system-version"
                     | "check-system-version"
                     | "force-system-version"
@@ -76,6 +77,7 @@ pub(super) async fn handle(
                         k.as_str(),
                         "valueSetVersion"
                             | "default-valueset-version"
+                            | "useSupplement"
                             | "system-version"
                             | "check-system-version"
                             | "force-system-version"

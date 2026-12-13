@@ -2107,6 +2107,7 @@ const SUBSUMES_PARAMETERS: &[OperationParameter] = &[
 ];
 
 const EXPAND_PARAMETERS: &[OperationParameter] = &[
+    operation_parameter("useSupplement", "valueCanonical", true),
     operation_parameter("default-valueset-version", "valueCanonical", true),
     operation_parameter("url", "valueUri", false),
     operation_parameter("valueSet", "resource", false),
@@ -2134,6 +2135,7 @@ const EXPAND_PARAMETERS: &[OperationParameter] = &[
 ];
 
 const VALUE_SET_VALIDATE_CODE_PARAMETERS: &[OperationParameter] = &[
+    operation_parameter("useSupplement", "valueCanonical", true),
     operation_parameter("default-valueset-version", "valueCanonical", true),
     operation_parameter("system-version", "valueCanonical", true),
     operation_parameter("force-system-version", "valueCanonical", true),
@@ -3450,6 +3452,9 @@ fn version_pins(params: &[(String, String)]) -> Vec<(&'static str, String)> {
 /// codes, so accepting and ignoring them cannot narrow or broaden anything -
 /// see the `CannotAffectResult` dispositions in `tests/fhir_conformance.rs`.
 fn unsupported_expand_input(params: &[(String, String)]) -> Option<FhirError> {
+    if param(params, "useSupplement").is_some() {
+        return Some(FhirError::invalid("`useSupplement` requires tx-resource"));
+    }
     if param(params, "default-valueset-version").is_some() {
         return Some(FhirError::invalid(
             "`default-valueset-version` requires tx-resource",
@@ -3593,6 +3598,7 @@ fn unsupported_validate_code_input(params: &[(String, String)]) -> Option<FhirEr
 /// datatypes and historical-date validation.
 fn unsupported_vs_validate_code_input(params: &[(String, String)]) -> Option<FhirError> {
     for key in [
+        "useSupplement",
         "default-valueset-version",
         "system-version",
         "force-system-version",

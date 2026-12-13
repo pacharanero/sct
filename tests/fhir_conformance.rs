@@ -1088,6 +1088,57 @@ fn transient_language_precedence_and_unsupported_extensions() {
 }
 
 #[test]
+fn transient_supplements_are_additive_and_version_bound() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:base","version":"1","language":"en","status":"active","caseSensitive":true,"content":"complete","concept":[{"code":"x","display":"Tree"}]});
+    let vs = json!({"resourceType":"ValueSet","url":"urn:trees","status":"active","compose":{"include":[{"system":"urn:base"}]}});
+    let supplement = json!({"resourceType":"CodeSystem","status":"active","url":"urn:extra","version":"2","content":"supplement","supplements":"urn:base|1","property":[{"code":"score","type":"integer","uri":"urn:score"}],"concept":[{"code":"x","designation":[{"language":"de","value":"Baum"}],"property":[{"code":"score","valueInteger":12}]}]});
+    let post = |op: &str, s: &Value| {
+        let mut params = vec![
+            json!({"name":"url","valueUri":"urn:trees"}),
+            json!({"name":"useSupplement","valueCanonical":"urn:extra|2"}),
+            json!({"name":"displayLanguage","valueCode":"de"}),
+        ];
+        for r in [&cs, &vs, s] {
+            params.push(json!({"name":"tx-resource","resource":r}));
+        }
+        params.push(if op == "expand" {
+            json!({"name":"property","valueString":"score"})
+        } else {
+            json!({"name":"coding","valueCoding":{"system":"urn:base","code":"x","display":"Baum"}})
+        });
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/${op}"),
+            &operation_parameters(params),
+        )
+    };
+    let (status, body) = post("expand", &supplement);
+    assert_eq!(status, 200, "{body}");
+    let member = &body["expansion"]["contains"][0];
+    assert_eq!(member["display"], "Baum");
+    assert_eq!(member["property"][0]["valueInteger"], 12);
+    let (_, checked) = post("validate-code", &supplement);
+    assert!(checked["parameter"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == true));
+    for (path, value) in [
+        ("/supplements", "urn:base|0"),
+        ("/concept/0/code", "new"),
+        ("/property/0/code", "inactive"),
+    ] {
+        let mut bad = supplement.clone();
+        *bad.pointer_mut(path).unwrap() = json!(value);
+        assert_eq!(post("validate-code", &bad).0, 400);
+    }
+}
+
+#[test]
 fn transient_deprecation_warns_without_removing_membership() {
     use serde_json::json;
     let base = start_server();
