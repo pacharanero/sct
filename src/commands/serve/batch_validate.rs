@@ -98,7 +98,13 @@ pub(super) async fn handle(
                     "conflicting valueSet and tx-resource selectors",
                 ));
             }
-            Target::Transient(transient::Set::new(&shared.params, &resources, &registry)?)
+            Target::Transient(transient::Set::new(
+                &shared.params,
+                &resources,
+                &registry,
+                OperationKind::ValueSetValidateCode,
+                &headers,
+            )?)
         };
         let mut output = Vec::with_capacity(items.len());
         for item in items {

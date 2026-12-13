@@ -5,6 +5,7 @@
 use super::*;
 
 struct Resolver<'a, 'p> {
+    validating: bool,
     resources: Vec<&'a Value>,
     systems: Vec<System<'a>>,
     pins: HashMap<&'p str, Pins<'p>>,
@@ -46,6 +47,58 @@ pub(super) fn numeric_version(v: &str) -> Option<[u64; 3]> {
     fields.next().is_none().then_some(parts)
 }
 
+// A compose extension may constrain expansion. Accept only parameters for
+// which we can honour the exact meaning, including in imported definitions.
+fn expansion_language(compose: &Value) -> Result<Option<&str>, FhirError> {
+    let Some(extensions) = compose.get("extension") else {
+        return Ok(None);
+    };
+    let mut language = None;
+    let mut versioned = false;
+    for extension in list(extensions)? {
+        if !only(extension, &["url", "extension"])
+            || extension["url"]
+                != "http://hl7.org/fhir/StructureDefinition/valueset-expansion-parameter"
+        {
+            return Err(invalid());
+        }
+        let [a, b] = list(&extension["extension"])? else {
+            return Err(invalid());
+        };
+        let (name, value) = if a["url"] == "name" { (a, b) } else { (b, a) };
+        if !only(name, &["url", "valueCode"]) || name["url"] != "name" || value["url"] != "value" {
+            return Err(invalid());
+        }
+        match string(name, "valueCode")? {
+            "displayLanguage" if language.is_none() && only(value, &["url", "valueCode"]) => {
+                let tag = string(value, "valueCode")?;
+                validate_languages(tag)?;
+                language = Some(tag);
+            }
+            "versionsMatch"
+                if !versioned
+                    && only(value, &["url", "valueString"])
+                    && value["valueString"] == "false" =>
+            {
+                versioned = true
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(language)
+}
+
+fn validate_languages(list: &str) -> Result<(), FhirError> {
+    for (i, tag) in list.split(',').map(str::trim).enumerate() {
+        if i >= 16 || (tag != "*" && language_tag(tag).is_err()) {
+            return Err(FhirError::invalid(
+                "expected up to 16 unweighted language preferences",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn declared_semver(r: &Value) -> bool {
     let coding = r.get("versionAlgorithmCoding").or_else(||r["extension"].as_array()?.iter().find(|e|e["url"]=="http://hl7.org/fhir/5.0/StructureDefinition/extension-CanonicalResource.versionAlgorithm")?.get("valueCoding"));
     coding.is_some_and(|c| {
@@ -81,6 +134,8 @@ impl<'a> Set<'a> {
         params: &[(String, String)],
         resources: &[&'a Value],
         registry: &ValueSetRegistry,
+        operation: OperationKind,
+        headers: &HeaderMap,
     ) -> Result<Self, FhirError> {
         if resources.len() > 64 {
             return Err(invalid());
@@ -133,6 +188,7 @@ impl<'a> Set<'a> {
             }
         }
         let mut resolver = Resolver {
+            validating: matches!(operation, OperationKind::ValueSetValidateCode),
             resources: resources.to_vec(),
             systems: vec![],
             pins,
@@ -149,15 +205,16 @@ impl<'a> Set<'a> {
         let default_language = optional(definition, "language")?
             .map(language_tag)
             .transpose()?;
-        let display_language = param(params, "displayLanguage").or(default_language);
+        let header_language = headers
+            .get(header::ACCEPT_LANGUAGE)
+            .and_then(|h| h.to_str().ok())
+            .filter(|h| !h.contains(';') && *h != "*");
+        let display_language = param(params, "displayLanguage")
+            .or(expansion_language(&definition["compose"])?)
+            .or(header_language)
+            .or(default_language);
         if let Some(list) = display_language {
-            for (i, tag) in list.split(',').map(str::trim).enumerate() {
-                if i >= 16 || (tag != "*" && language_tag(tag).is_err()) {
-                    return Err(FhirError::invalid(
-                        "expected up to 16 unweighted language preferences",
-                    ));
-                }
-            }
+            validate_languages(list)?;
         }
         let order = resolver.compose(definition)?;
         if resolver
@@ -168,6 +225,7 @@ impl<'a> Set<'a> {
             return Err(invalid());
         }
         Ok(Self {
+            resources: resources.to_vec(),
             definition,
             display_language: display_language.map(str::to_owned),
             url: match optional(definition, "version")? {
@@ -240,7 +298,22 @@ impl<'a> Resolver<'a, '_> {
         }
         let r = selected.ok_or_else(|| {
             if kind == "ValueSet" {
-                FhirError::not_found(format!("ValueSet '{canonical}' not found in tx-resource"))
+                let id = requested.map_or_else(|| uri.to_owned(), |v| format!("{uri}|{v}"));
+                let mut err = FhirError::not_found(format!(
+                    "A definition for the value Set '{id}' could not be found"
+                ));
+                err.terminology = Some(("not-found", "Unable_to_resolve_value_Set_"));
+                err
+            } else if let Some(version) = requested {
+                let mut err = FhirError::invalid(unknown_version(
+                    &self.resources,
+                    uri,
+                    version,
+                    "the value set cannot be expanded",
+                ));
+                err.code = "not-found";
+                err.terminology = Some(("not-found", "UNKNOWN_CODESYSTEM_VERSION_EXP"));
+                err
             } else {
                 invalid()
             }
@@ -279,11 +352,17 @@ impl<'a> Resolver<'a, '_> {
             }
         }
         let cs = self.resolve("CodeSystem", uri, pin.or(controls.and_then(|p| p.default)))?;
-        if controls
+        let failed_check = controls
             .and_then(|p| p.check)
-            .is_some_and(|v| !version_matches(cs["version"].as_str(), v))
-        {
-            return Err(FhirError::invalid("check-system-version mismatch"));
+            .filter(|v| !version_matches(cs["version"].as_str(), v));
+        if let Some(required) = failed_check {
+            if !self.validating {
+                let mut err =
+                    FhirError::invalid(version_check(uri, string(cs, "version")?, required));
+                err.code = "exception";
+                err.terminology = Some(("version-error", "VALUESET_VERSION_CHECK"));
+                return Err(err);
+            }
         }
         if let Some(i) = self.systems.iter().position(|s| std::ptr::eq(cs, s.source)) {
             return Ok(i);
@@ -295,7 +374,9 @@ impl<'a> Resolver<'a, '_> {
         {
             return Err(invalid());
         }
-        self.systems.push(System::new(cs)?);
+        let mut system = System::new(cs)?;
+        system.failed_check = failed_check.map(str::to_owned);
+        self.systems.push(system);
         Ok(self.systems.len() - 1)
     }
 
@@ -309,10 +390,11 @@ impl<'a> Resolver<'a, '_> {
         if self.registry.resolve_url(url).is_some()
             || parse_implicit(url).is_some()
             || vs.get("expansion").is_some()
-            || !only(compose, &["include", "exclude", "inactive"])
+            || !only(compose, &["include", "exclude", "inactive", "extension"])
         {
             return Err(invalid());
         }
+        expansion_language(compose)?;
         self.stack.push(vs);
         let mut order = vec![];
         let mut members = HashSet::new();

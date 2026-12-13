@@ -97,6 +97,8 @@ For structured FHIR inputs, `structured_coding_uses_the_same_validation_and_mapp
 
 `transient_overloaded_codes_keep_versions_and_alternatives_separate` tests that a version-specific exclusion cannot remove another version of the same code, and that reversing the order of alternatives preserves the valid coding. `transient_abstract_flags_and_nested_property_pages` distinguishes an absent boolean from false, checks refusal of abstract codes when requested and verifies that paging a hierarchy cannot reintroduce its parent.
 
+`transient_overloaded_codes_keep_versions_and_alternatives_separate` also checks that an unavailable version and a failed version check produce a negative validation result with issues indexed to the submitted coding. `transient_language_precedence_and_unsupported_extensions` checks language selection across the operation, ValueSet and request header and refusal of unsupported expansion parameters.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

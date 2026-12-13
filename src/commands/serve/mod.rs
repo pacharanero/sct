@@ -993,7 +993,14 @@ async fn expand(
         let registry = st.registry.clone();
         return run_db(&st, move |_| {
             let resources = input.resources.iter().collect::<Vec<_>>();
-            transient::Set::new(&params, &resources, &registry)?.expand(&params)
+            transient::Set::new(
+                &params,
+                &resources,
+                &registry,
+                OperationKind::Expand,
+                &headers,
+            )?
+            .expand(&params)
         })
         .await;
     }
@@ -1354,7 +1361,14 @@ async fn vs_validate_code(
         let registry = st.registry.clone();
         return run_db(&st, move |_| {
             let resources = input.resources.iter().collect::<Vec<_>>();
-            transient::Set::new(&input.params, &resources, &registry)?.validate(&input, false)
+            transient::Set::new(
+                &input.params,
+                &resources,
+                &registry,
+                OperationKind::ValueSetValidateCode,
+                &headers,
+            )?
+            .validate(&input, false)
         })
         .await;
     }
@@ -1851,6 +1865,7 @@ fn fhir_ok(body: serde_json::Value) -> Response {
 
 fn overloaded() -> Response {
     let error = FhirError {
+        terminology: None,
         status: 503,
         code: "transient",
         diagnostics: "server is busy; retry later".to_string(),
@@ -1900,6 +1915,7 @@ fn reject_xml(headers: &HeaderMap) -> Option<Response> {
     let a = accept.to_lowercase();
     if a.contains("xml") && !a.contains("json") && !a.contains("*/*") {
         Some(fhir_err(FhirError {
+            terminology: None,
             status: 406,
             code: "not-supported",
             diagnostics: "XML is not supported; request application/fhir+json".into(),

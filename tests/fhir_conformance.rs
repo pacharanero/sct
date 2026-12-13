@@ -1036,6 +1036,49 @@ fn transient_abstract_flags_and_nested_property_pages() {
 }
 
 #[test]
+fn transient_language_precedence_and_unsupported_extensions() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:lang","caseSensitive":true,"content":"complete","status":"active","language":"en","concept":[{"code":"1","display":"Tree","designation":[{"language":"de","value":"Baum"},{"language":"fr","value":"Arbre"}]}]});
+    let post = |extension: Option<&str>, explicit: Option<&str>| {
+        let mut vs = json!({"resourceType":"ValueSet","url":"urn:trees","status":"active","language":"en","compose":{"include":[{"system":"urn:lang"}]}});
+        if let Some(name) = extension {
+            vs["compose"]["extension"] = json!([{"url":"http://hl7.org/fhir/StructureDefinition/valueset-expansion-parameter","extension":[{"url":"name","valueCode":name},{"url":"value","valueCode":"fr"}]}]);
+        }
+        let mut items = vec![
+            json!({"name":"url","valueUri":"urn:trees"}),
+            json!({"name":"tx-resource","resource":vs}),
+            json!({"name":"tx-resource","resource":cs}),
+        ];
+        if let Some(lang) = explicit {
+            items.push(json!({"name":"displayLanguage","valueCode":lang}));
+        }
+        let response = agent
+            .post(format!("{base}/ValueSet/$expand"))
+            .header("Content-Type", "application/fhir+json")
+            .header("Accept-Language", "de")
+            .send(operation_parameters(items))
+            .unwrap();
+        let body: Value =
+            serde_json::from_str(&response.into_body().read_to_string().unwrap()).unwrap();
+        body
+    };
+    for (ext, explicit, display) in [
+        (None, None, "Baum"),
+        (Some("displayLanguage"), None, "Arbre"),
+        (Some("displayLanguage"), Some("en"), "Tree"),
+    ] {
+        let out = post(ext, explicit);
+        assert_eq!(out["expansion"]["contains"][0]["display"], display, "{out}");
+    }
+    assert_eq!(
+        post(Some("unsupported"), None)["resourceType"],
+        "OperationOutcome"
+    );
+}
+
+#[test]
 fn transient_overloaded_codes_keep_versions_and_alternatives_separate() {
     use serde_json::json;
     let base = start_server();
@@ -1069,6 +1112,54 @@ fn transient_overloaded_codes_keep_versions_and_alternatives_separate() {
         )
     };
     let pin = json!({"name":"default-valueset-version","valueCanonical":"urn:versions|1.0.0"});
+    let (status, missing) = post(
+        "expand",
+        vec![json!({"name":"valueSetVersion","valueString":"3.0.0"})],
+    );
+    assert_eq!(status, 404);
+    assert_eq!(
+        missing["issue"][0]["details"]["coding"][0]["code"],
+        "not-found"
+    );
+    assert!(missing["issue"][0]["details"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("urn:versions|3.0.0"));
+    let check = json!({"name":"check-system-version","valueCanonical":"urn:overloaded|1.8.x"});
+    let (status, refused) = post("expand", vec![check.clone()]);
+    assert_eq!(status, 400);
+    assert_eq!(
+        refused["issue"][0]["details"]["coding"][0]["code"],
+        "version-error"
+    );
+    let (status, checked) = post(
+        "validate-code",
+        vec![
+            check,
+            json!({"name":"codeableConcept","valueCodeableConcept":{"coding":[{"system":system,"version":"1.8.0","code":"x"}]}}),
+        ],
+    );
+    assert_eq!(status, 200, "{checked}");
+    let parts = checked["parameter"].as_array().unwrap();
+    assert!(parts
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == false));
+    assert!(parts
+        .iter()
+        .any(|p| p["name"] == "x-caused-by-unknown-system"
+            && p["valueCanonical"] == "urn:overloaded|1.8.0"));
+    let issues = parts.iter().find(|p| p["name"] == "issues").unwrap()["resource"]["issue"]
+        .as_array()
+        .unwrap();
+    for kind in ["not-found", "vs-invalid", "version-error"] {
+        assert!(issues
+            .iter()
+            .any(|i| i["details"]["coding"][0]["code"] == kind
+                && i["expression"][0]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("CodeableConcept.coding[0].")));
+    }
     let (status, page) = post("expand", vec![pin.clone()]);
     assert_eq!(status, 200, "{page}");
     assert_eq!(page["expansion"]["total"], 1);

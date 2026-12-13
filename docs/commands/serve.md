@@ -147,7 +147,9 @@ With a declared `semver` algorithm the server orders stable numeric triples, inc
 
 **Expansion shape.** `excludeNested=false` can nest children for a single whole-system or filtered include. Paging still counts individual codes. A child whose parent falls outside the page appears at the top level. Use `property` to return declared code, string or boolean properties with a URI.
 
-**Languages.** Set `displayLanguage` to a language tag or up to 16 comma-separated preferences in order, for example `de,en`. The default is the ValueSet's `language` when present. A matching designation can replace the CodeSystem display. Expansion falls back to the primary display if no translation matches. Validation only accepts supplied text in an allowed language. Use `includeDesignations=true` for alternatives, or filter with `designation` such as `urn:ietf:bcp:47|de` or a `system|code` use.
+**Languages.** Set `displayLanguage` to a language tag or up to 16 comma-separated preferences in order, for example `de,en`. When absent, the server tries the selected ValueSet's `displayLanguage` expansion parameter, an unweighted `Accept-Language` header, then the ValueSet's `language`. A matching designation can replace the CodeSystem display. Expansion falls back to the primary display if no translation matches. Validation only accepts supplied text in an allowed language. Use `includeDesignations=true` for alternatives, or filter with `designation` such as `urn:ietf:bcp:47|de` or a `system|code` use.
+
+**Version errors.** A missing ValueSet returns HTTP 404 with the requested canonical in `OperationOutcome.issue.details.text`. A failed `check-system-version` prevents expansion. During validation the affected coding returns `result=false` with a version issue. For an unavailable coding version, `x-caused-by-unknown-system` identifies the requested system and version. The returned display and version describe the selected definition, not proof that the submitted version was valid.
 
 ## Batch validation
 

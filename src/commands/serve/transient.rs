@@ -25,6 +25,7 @@ pub(super) fn valid_uuid(value: &Value) -> bool {
 }
 
 pub(crate) struct Set<'a> {
+    resources: Vec<&'a Value>,
     url: String,
     display_language: Option<String>,
     systems: Vec<System<'a>>,
@@ -36,6 +37,7 @@ pub(crate) struct Set<'a> {
 type Member<'a> = (usize, &'a str);
 
 struct System<'a> {
+    failed_check: Option<String>,
     system: &'a str,
     version: Option<&'a str>,
     language: &'a str,
@@ -250,6 +252,7 @@ impl<'a> System<'a> {
             }
         }
         Ok(Self {
+            failed_check: None,
             source: cs,
             order,
             system,
@@ -308,9 +311,15 @@ impl Set<'_> {
                     path: format!("CodeableConcept.coding[{index}]."),
                 };
                 let (mut parts, issues, valid) = self.check(&candidate, allow_abstract, lenient)?;
-                if valid {
+                // A known member can fail display/version validation without
+                // becoming a membership miss. Preserve its resolved coding.
+                if valid
+                    || (subject["coding"].as_array().is_some_and(|a| a.len() == 1)
+                        && !parts.is_empty()
+                        && issues.iter().all(|i| i["severity"] != "information"))
+                {
                     parts.push(json!({"name":"codeableConcept","valueCodeableConcept":subject}));
-                    return Ok(validation_result(parts, issues, true));
+                    return Ok(validation_result(parts, issues, valid));
                 }
                 failures.extend(issues);
             }
@@ -433,8 +442,37 @@ impl Set<'_> {
         }
         if let Some(provided) = candidate.version.filter(|v| Some(*v) != source.version) {
             valid = false;
+            if !self.resources.iter().any(|r| {
+                r["resourceType"] == "CodeSystem" && r["url"] == system && r["version"] == provided
+            }) {
+                issues.push(issue(
+                    "error",
+                    "not-found",
+                    "not-found",
+                    "UNKNOWN_CODESYSTEM_VERSION",
+                    &format!("{}system", candidate.path),
+                    unknown_version(
+                        &self.resources,
+                        system,
+                        provided,
+                        "the code cannot be validated",
+                    ),
+                ));
+                parts.push(json!({"name":"x-caused-by-unknown-system","valueCanonical":format!("{system}|{provided}")}));
+            }
             let selected = source.version.ok_or_else(invalid)?;
             issues.push(issue("error","invalid","vs-invalid","VALUESET_VALUE_MISMATCH",&format!("{}version",candidate.path),format!("The code system '{system}' version '{selected}' in the ValueSet include is different to the one in the value ('{provided}')")));
+        }
+        if let Some(required) = &source.failed_check {
+            valid = false;
+            issues.push(issue(
+                "error",
+                "exception",
+                "version-error",
+                "VALUESET_VERSION_CHECK",
+                &format!("{}version", candidate.path),
+                version_check(system, source.version.ok_or_else(invalid)?, required),
+            ));
         }
         if let Some(c) = source.concepts.get(code) {
             if let Some((display, lang)) = source.display(c, language) {
@@ -765,6 +803,27 @@ impl Set<'_> {
         }
         Ok(selected)
     }
+}
+
+fn version_check(system: &str, selected: &str, required: &str) -> String {
+    format!("The version '{selected}' is not allowed for system '{system}': required to be '{required}' by a version-check parameter")
+}
+
+fn unknown_version(resources: &[&Value], system: &str, version: &str, reason: &str) -> String {
+    let mut versions: Vec<_> = resources
+        .iter()
+        .filter(|r| {
+            r["resourceType"] == "CodeSystem" && r["url"] == system && r["status"] == "active"
+        })
+        .filter_map(|r| r["version"].as_str())
+        .collect();
+    versions.sort_unstable();
+    let mut message=format!("A definition for CodeSystem '{system}' version '{version}' could not be found, so {reason}.");
+    if !versions.is_empty() && versions.iter().map(|s| s.len()).sum::<usize>() <= 4096 {
+        message.push_str(" Valid versions: ");
+        message.push_str(&versions.join(" or "));
+    }
+    message
 }
 
 struct Candidate<'a> {

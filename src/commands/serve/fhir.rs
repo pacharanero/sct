@@ -41,6 +41,7 @@ pub fn internal_to_system(internal: &str) -> &str {
 /// An error that maps to an HTTP status plus a FHIR `OperationOutcome`.
 #[derive(Debug)]
 pub struct FhirError {
+    pub(super) terminology: Option<(&'static str, &'static str)>,
     pub status: u16,
     pub code: &'static str,
     pub diagnostics: String,
@@ -51,6 +52,7 @@ impl FhirError {
     pub fn not_found(d: impl Into<String>) -> Self {
         Self {
             status: 404,
+            terminology: None,
             code: "not-found",
             diagnostics: d.into(),
             expression: Vec::new(),
@@ -59,6 +61,7 @@ impl FhirError {
     pub fn invalid(d: impl Into<String>) -> Self {
         Self {
             status: 400,
+            terminology: None,
             code: "invalid",
             diagnostics: d.into(),
             expression: Vec::new(),
@@ -67,6 +70,7 @@ impl FhirError {
     pub fn exception(d: impl Into<String>) -> Self {
         Self {
             status: 500,
+            terminology: None,
             code: "exception",
             diagnostics: d.into(),
             expression: Vec::new(),
@@ -75,6 +79,7 @@ impl FhirError {
     pub fn timeout(d: impl Into<String>) -> Self {
         Self {
             status: 408,
+            terminology: None,
             code: "timeout",
             diagnostics: d.into(),
             expression: Vec::new(),
@@ -89,6 +94,7 @@ impl FhirError {
     pub fn too_costly(d: impl Into<String>) -> Self {
         Self {
             status: 403,
+            terminology: None,
             code: "too-costly",
             diagnostics: d.into(),
             expression: Vec::new(),
@@ -102,6 +108,12 @@ impl FhirError {
     /// The `OperationOutcome` body for this error.
     pub fn outcome(&self) -> Value {
         let mut outcome = operation_outcome("error", self.code, &self.diagnostics);
+        if let Some((kind, id)) = self.terminology {
+            let issue = &mut outcome["issue"][0];
+            issue.as_object_mut().unwrap().remove("diagnostics");
+            issue["details"] = json!({"coding":[{"system":"http://hl7.org/fhir/tools/CodeSystem/tx-issue-type","code":kind}],"text":self.diagnostics});
+            issue["extension"] = json!([{"url":"http://hl7.org/fhir/StructureDefinition/operationoutcome-message-id","valueString":id}]);
+        }
         if !self.expression.is_empty() {
             outcome["issue"][0]["expression"] = json!(self.expression);
         }
