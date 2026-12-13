@@ -185,6 +185,7 @@ pub fn capability_statement(
         }),
         json!({
             "type": "ValueSet",
+            "interaction": [{"code":"read"}, {"code":"search-type"}],
             "operation": [
                 { "name": "expand", "definition": "http://hl7.org/fhir/OperationDefinition/ValueSet-expand" },
                 { "name": "validate-code", "definition": "http://hl7.org/fhir/OperationDefinition/ValueSet-validate-code" },
@@ -200,20 +201,35 @@ pub fn capability_statement(
         }));
     }
 
+    let mut software = json!({"name":"sct", "version":software_version});
+    // Only a matching release heading is evidence for the software date.
+    // The statement date and the SNOMED edition date are different things.
+    let heading = format!("## [{software_version}] - ");
+    if let Some(date) = include_str!("../../../CHANGELOG.md")
+        .lines()
+        .find_map(|line| line.strip_prefix(&heading))
+    {
+        software["releaseDate"] = json!(date);
+    }
     json!({
         "resourceType": "CapabilityStatement",
+        "url": format!("{impl_url}/metadata"),
+        "name": "SctCapabilityStatement",
+        "title": "sct FHIR R4 terminology server",
+        "version": software_version,
         "status": "active",
         "date": chrono::Utc::now().format("%Y-%m-%d").to_string(),
         "fhirVersion": "4.0.1",
         "kind": "instance",
         "format": ["application/fhir+json", "json"],
-        "software": { "name": "sct", "version": software_version },
+        "software": software,
         "implementation": {
             "description": "SNOMED CT FHIR R4 terminology server backed by SQLite",
             "url": impl_url,
         },
         "rest": [{
             "mode": "server",
+            "operation": [{"name":"versions", "definition":"http://hl7.org/fhir/OperationDefinition/CapabilityStatement-versions"}],
             "interaction": [{ "code": "batch" }],
             "resource": resources,
         }],
@@ -230,6 +246,9 @@ pub fn terminology_capabilities(
 ) -> Value {
     let mut tc = json!({
         "resourceType": "TerminologyCapabilities",
+        "name": "SctTerminologyCapabilities",
+        "title": "sct SNOMED CT terminology capabilities",
+        "version": software_version,
         "status": "active",
         // `date` is required in R4; use the day the statement is served.
         "date": chrono::Utc::now().format("%Y-%m-%d").to_string(),
@@ -240,7 +259,12 @@ pub fn terminology_capabilities(
             "url": impl_url,
         },
         "codeSystem": [{ "uri": SNOMED_SYSTEM }],
-        "expansion": { "hierarchical": false, "paging": true },
+        "expansion": { "hierarchical": false, "paging": true, "parameter": [
+            {"name":"activeOnly"}, {"name":"check-system-version"}, {"name":"count"},
+            {"name":"designation"}, {"name":"displayLanguage"}, {"name":"excludeNested"},
+            {"name":"filter"}, {"name":"includeDefinition"}, {"name":"includeDesignations"},
+            {"name":"offset"}, {"name":"property"}, {"name":"system-version"}
+        ] },
         "codeSearch": "all",
         "validateCode": { "translations": translate_available },
     });

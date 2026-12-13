@@ -453,6 +453,7 @@ fn build_router(state: AppState, base: &str) -> Router {
     let app = Router::new()
         .route("/", post(batch))
         .route("/metadata", get(metadata))
+        .route("/$versions", get(versions).post(versions))
         .route("/CodeSystem/$lookup", get(lookup).post(lookup))
         .route(
             "/CodeSystem/$validate-code",
@@ -619,6 +620,38 @@ fn append_vary_origin(headers: &mut HeaderMap) {
 }
 
 // --- handlers ---------------------------------------------------------------
+
+async fn versions(headers: HeaderMap, RawQuery(q): RawQuery, body: String) -> Response {
+    if let Some(r) = reject_xml(&headers) {
+        return r;
+    }
+    let params = match parse_query(q.as_deref().unwrap_or_default()) {
+        Ok(params) => params,
+        Err(e) => return fhir_err(e),
+    };
+    let empty = body.trim().is_empty()
+        || serde_json::from_str::<serde_json::Value>(&body)
+            .is_ok_and(|v| v == serde_json::json!({"resourceType":"Parameters"}));
+    if !empty
+        || params.iter().any(|(key, value)| {
+            // HL7's discovery client adds a millisecond cache buster.
+            if key == "nocache" && value.parse::<u64>().is_ok() {
+                return false;
+            }
+            key != "_format"
+                || !matches!(
+                    value.as_str(),
+                    "json" | "application/json" | "application/fhir+json"
+                )
+        })
+    {
+        return fhir_err(FhirError::invalid("$versions accepts no input parameters"));
+    }
+    fhir_ok(fhir::parameters(vec![
+        serde_json::json!({"name":"version","valueCode":"4.0"}),
+        serde_json::json!({"name":"default","valueCode":"4.0"}),
+    ]))
+}
 
 async fn metadata(
     State(st): State<AppState>,
@@ -814,7 +847,12 @@ async fn validate_code(
             "version",
             version.as_deref(),
         )?;
-        ops::validate_code(c, &code, display.as_deref())
+        validate_any(
+            &code,
+            display.as_deref(),
+            &input.alternatives,
+            |code, display| ops::validate_code(c, code, display),
+        )
     })
     .await
 }
@@ -1322,22 +1360,21 @@ async fn vs_validate_code(
                 "systemVersion",
                 system_version.as_deref(),
             )?;
-            match &value_set.target {
-                InlineValueSetTarget::Members(members) => {
-                    let members = members.iter().map(|(id, _)| id.clone()).collect();
-                    ops::validate_code_in_set(
-                        c,
-                        &members,
-                        &code,
-                        &value_set.canonical,
-                        display.as_deref(),
-                    )
-                }
-                InlineValueSetTarget::Ecl(Some(ecl)) => {
-                    ops::validate_code_in_ecl(c, ecl, &code, Some(deadline), display.as_deref())
-                }
-                InlineValueSetTarget::Ecl(None) => ops::validate_code(c, &code, display.as_deref()),
-            }
+            validate_any(
+                &code,
+                display.as_deref(),
+                &input.alternatives,
+                |code, display| match &value_set.target {
+                    InlineValueSetTarget::Members(members) => {
+                        let members = members.iter().map(|(id, _)| id.clone()).collect();
+                        ops::validate_code_in_set(c, &members, code, &value_set.canonical, display)
+                    }
+                    InlineValueSetTarget::Ecl(Some(ecl)) => {
+                        ops::validate_code_in_ecl(c, ecl, code, Some(deadline), display)
+                    }
+                    InlineValueSetTarget::Ecl(None) => ops::validate_code(c, code, display),
+                },
+            )
         })
         .await;
     }
@@ -1359,7 +1396,12 @@ async fn vs_validate_code(
                 "systemVersion",
                 system_version.as_deref(),
             )?;
-            ops::validate_code_in_set(c, &members, &code, &vs_url, display.as_deref())
+            validate_any(
+                &code,
+                display.as_deref(),
+                &input.alternatives,
+                |code, display| ops::validate_code_in_set(c, &members, code, &vs_url, display),
+            )
         })
         .await;
     }
@@ -1372,7 +1414,12 @@ async fn vs_validate_code(
                 "systemVersion",
                 system_version.as_deref(),
             )?;
-            ops::validate_code_in_ecl(c, &ecl, &code, Some(deadline), display.as_deref())
+            validate_any(
+                &code,
+                display.as_deref(),
+                &input.alternatives,
+                |code, display| ops::validate_code_in_ecl(c, &ecl, code, Some(deadline), display),
+            )
         })
         .await;
     }
@@ -2177,6 +2224,156 @@ impl OperationKind {
 struct OperationInput {
     params: Vec<(String, String)>,
     inline_value_set: Option<serde_json::Value>,
+    alternatives: Vec<(String, Option<String>)>,
+}
+
+// R4 validation succeeds if any coding validates. Keep each display with its
+// code, and propagate evaluation errors rather than converting them to misses.
+fn validate_any(
+    code: &str,
+    display: Option<&str>,
+    alternatives: &[(String, Option<String>)],
+    mut check: impl FnMut(&str, Option<&str>) -> Result<serde_json::Value, FhirError>,
+) -> Result<serde_json::Value, FhirError> {
+    let mut result = check(code, display)?;
+    for (other, label) in alternatives {
+        if result["parameter"][0]["valueBoolean"] == true {
+            break;
+        }
+        result = check(other, label.as_deref())?;
+    }
+    Ok(result)
+}
+
+// Normalise structured inputs only after merging the query and primitive body
+// inputs. This makes conflicts independent of parameter order and transport.
+fn merge_coding(
+    input: &mut OperationInput,
+    op: OperationKind,
+    name: &str,
+    value: &serde_json::Value,
+) -> Result<(), FhirError> {
+    let invalid = |reason: &str| FhirError::invalid(format!("`{name}`: {reason}"));
+    let validating = matches!(
+        op,
+        OperationKind::ValidateCode | OperationKind::ValueSetValidateCode
+    );
+    let codings = if name == "codeableConcept" {
+        let obj = value
+            .as_object()
+            .ok_or_else(|| invalid("expected a CodeableConcept object"))?;
+        if obj.keys().any(|k| !matches!(k.as_str(), "coding" | "text"))
+            || obj
+                .get("text")
+                .is_some_and(|t| !t.as_str().is_some_and(|s| valid_fhir_string(s, false)))
+        {
+            return Err(invalid(
+                "unsupported CodeableConcept element or malformed text",
+            ));
+        }
+        value["coding"]
+            .as_array()
+            .filter(|a| (1..=32).contains(&a.len()))
+            .ok_or_else(|| invalid("expected 1 to 32 codings"))?
+            .as_slice()
+    } else {
+        std::slice::from_ref(value)
+    };
+    let code_key = match name {
+        "codingA" => "codeA",
+        "codingB" => "codeB",
+        _ => "code",
+    };
+    let system_key = if matches!(op, OperationKind::ValidateCode) {
+        "url"
+    } else {
+        "system"
+    };
+    let version_key = if matches!(op, OperationKind::ValueSetValidateCode) {
+        "systemVersion"
+    } else {
+        "version"
+    };
+    if param(&input.params, code_key).is_some()
+        || (validating && param(&input.params, "display").is_some())
+    {
+        return Err(invalid("conflicting primitive or structured code/display"));
+    }
+    let mut selected = false;
+    for coding in codings {
+        let obj = coding
+            .as_object()
+            .ok_or_else(|| invalid("expected a valueCoding object"))?;
+        if obj.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "system" | "code" | "version" | "display" | "userSelected"
+            )
+        }) || obj.get("userSelected").is_some_and(|v| !v.is_boolean())
+        {
+            return Err(invalid(
+                "unsupported Coding element or malformed userSelected",
+            ));
+        }
+        let field = |key: &str, kind: &str| -> Result<Option<&str>, FhirError> {
+            obj.get(key)
+                .map(|v| {
+                    v.as_str()
+                        .filter(|s| invalid_fhir_primitive(kind, s, false).is_none())
+                        .ok_or_else(|| invalid(&format!("invalid valueCoding.{key}")))
+                })
+                .transpose()
+        };
+        let system =
+            field("system", "valueUri")?.ok_or_else(|| invalid("valueCoding.system required"))?;
+        let code =
+            field("code", "valueCode")?.ok_or_else(|| invalid("valueCoding.code required"))?;
+        let version = field("version", "valueString")?;
+        let display = field("display", "valueString")?;
+        if validating
+            && name == "codeableConcept"
+            && fhir::system_to_internal(system) != Some("snomed")
+        {
+            continue;
+        }
+        if matches!(op, OperationKind::Translate)
+            && fhir::system_to_internal(system) != Some("snomed")
+            && (version.is_some() || param(&input.params, "version").is_some())
+        {
+            return Err(invalid("cannot verify a non-SNOMED source version"));
+        }
+        for (key, val) in [(system_key, Some(system)), (version_key, version)] {
+            if let Some(val) = val {
+                match param(&input.params, key) {
+                    Some(existing) if existing != val => {
+                        return Err(invalid(&format!("conflicting `{key}`")))
+                    }
+                    None => input.params.push((key.into(), val.into())),
+                    _ => {}
+                }
+            }
+        }
+        if selected {
+            if !validating {
+                return Err(invalid(
+                    "translation requires one unambiguous source coding",
+                ));
+            }
+            input
+                .alternatives
+                .push((code.into(), display.map(str::to_owned)));
+        } else {
+            input.params.push((code_key.into(), code.into()));
+            if let (true, Some(display)) = (validating, display) {
+                input.params.push(("display".into(), display.into()));
+            }
+            selected = true;
+        }
+    }
+    if !selected {
+        return Err(invalid("no supported SNOMED CT coding"));
+    }
+    Ok(())
 }
 
 /// Parse the standard FHIR operation transport without letting body data
@@ -2200,6 +2397,7 @@ fn parse_operation_input(
         return Ok(OperationInput {
             params,
             inline_value_set: None,
+            alternatives: Vec::new(),
         });
     }
     let resource: serde_json::Value = serde_json::from_str(body)
@@ -2231,6 +2429,7 @@ fn parse_operation_input(
     };
 
     let mut body_values: Vec<(String, String, usize)> = Vec::new();
+    let mut structured = Vec::new();
     let mut inline_value_set = None;
     for (index, entry) in entries.iter().enumerate() {
         let location = format!("Parameters.parameter[{index}]");
@@ -2317,6 +2516,16 @@ fn parse_operation_input(
             continue;
         }
 
+        if matches!(kind, "valueCoding" | "valueCodeableConcept") {
+            if structured.iter().any(|(n, _, _)| *n == name) {
+                return Err(FhirError::invalid(format!(
+                    "operation parameter `{name}` must not be repeated"
+                ))
+                .at(&location));
+            }
+            structured.push((name, value, format!("{location}.{kind}")));
+            continue;
+        }
         if kind == "part" || !is_supported_primitive(kind) {
             return Err(FhirError::invalid(format!(
                 "structured datatype `{kind}` for operation parameter `{name}` is not supported"
@@ -2400,10 +2609,15 @@ fn parse_operation_input(
         }
     }
 
-    Ok(OperationInput {
+    let mut input = OperationInput {
         params,
         inline_value_set,
-    })
+        alternatives: Vec::new(),
+    };
+    for (name, value, location) in structured {
+        merge_coding(&mut input, operation, name, value).map_err(|e| e.at(location))?;
+    }
+    Ok(input)
 }
 
 fn validate_operation_query(

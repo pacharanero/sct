@@ -87,6 +87,8 @@ For SCT-H02, `membership_matches_bounded_ecl_for_simple_and_compound_sets` in `t
 
 `active_descendant_pages_preserve_totals_and_designations_across_inactive_rows` compares paged active descendants against the unrestricted synthetic expansion with the known inactive concept removed. It checks ordering, designations and exact totals, including empty pages.
 
+For structured FHIR inputs, `structured_coding_uses_the_same_validation_and_mapping_contracts` in `tests/fhir_conformance.rs` checks conflicting identities, version rejection, per-coding display validation and multiple codings on synthetic data. A successful validation of one coding does not establish equivalence between the supplied codings.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

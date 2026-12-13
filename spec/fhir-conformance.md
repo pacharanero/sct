@@ -67,7 +67,20 @@ Those three builders are now corrected and covered through their live HTTP route
 
 ### Official terminology tests
 
-On 13 December 2026 the pinned `general` rerun after `R17e` completed with runner exit 1, 0 passes, 597 failures and three expected skips. The metadata checks still require `software.releaseDate` and `TerminologyCapabilities.expansion.parameter`. 541 expected-success requests returned 400 and two returned 405. For example, `simple-expand-all` now identifies `Parameters.parameter[2].name` as invalid. See [reproduction and evidence](../docs/fhir-conformance-benchmarks.md). The remaining private `sct-ecl` tests require the exact licensed edition below.
+First rejection per executed case, before and after `R116`, with the same Validator 6.10.4, ecosystem 1.9.3 and synthetic fixture. The diagnoses come from a local count of server-side errors before the runner normalises the outcomes. The two unsupported batch routes and two metadata comparisons are counted from `report.json`. Discovery probes are excluded.
+
+| First blocker | Before | After |
+| --- | ---: | ---: |
+| `valueCoding` or `valueCodeableConcept` rejected as a datatype | 308 | 0 |
+| Transient `tx-resource` input | 223 | 525 |
+| Wrong primitive type (`systemVersion`, `property`, `system`, `url`) | 48 | 48 |
+| Other unsupported parameter names | 14 | 20 |
+| `$batch-validate` | 2 | 2 |
+| Metadata | 2 | 2 |
+
+Both runs failed all 597 executed tests. Removing a first blocker does not establish that a test will pass. The next dependency for 525 cases is a request-scoped terminology engine. Never discard `tx-resource` and answer from the installed edition. The metadata comparisons now reach the ecosystem feature extensions and the unsupported `force-system-version` parameter. The expected templates also require `CodeSystemAsParameter` and `tx-resource`; declaring these without implementation would mislead clients.
+
+The 13 December 2026 baseline after `R17e` had three expected skips. The two missing declarations, `software.releaseDate` and `TerminologyCapabilities.expansion.parameter`, were added alongside `R116`. See [reproduction and evidence](../docs/fhir-conformance-benchmarks.md). The remaining private `sct-ecl` tests require the exact licensed edition below.
 
 The released `1.9.3` `general` baseline executed 597 tests and failed all 597, but this is not a 0% terminology-semantic score:
 

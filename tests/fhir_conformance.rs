@@ -604,7 +604,7 @@ fn post_parameters_reject_malformed_and_unsupported_structured_values() {
         (
             operation_parameters(vec![serde_json::json!({
                 "name": "coding",
-                "valueCoding": {"system": "http://snomed.info/sct", "code": "22298006"}
+                "valueCoding": {"system": "http://snomed.info/sct", "code": 22298006}
             })]),
             "valueCoding",
         ),
@@ -613,6 +613,98 @@ fn post_parameters_reject_malformed_and_unsupported_structured_values() {
             fhir_request(&agent, "POST", &format!("{base}/CodeSystem/$lookup"), &body);
         assert_refusal(status, &outcome, diagnostic, diagnostic);
     }
+}
+
+#[test]
+fn structured_coding_uses_the_same_validation_and_mapping_contracts() {
+    use serde_json::json;
+    let base = start_server_all();
+    let agent = conformance_agent();
+    let post = |path: &str, items| {
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/{path}"),
+            &operation_parameters(items),
+        )
+    };
+    let system = "http://snomed.info/sct";
+    let mi = json!({"name":"coding","valueCoding":{"system":system,"code":"22298006"}});
+    let (status, out) = post("CodeSystem/$lookup", vec![mi.clone()]);
+    assert_eq!(status, 200, "{out}");
+    assert!(out["parameter"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "display" && p["valueString"] == "Myocardial infarction"));
+    let (status, out) = post(
+        "CodeSystem/$subsumes",
+        vec![
+            json!({"name":"codingA","valueCoding":{"system":system,"code":"73211009"}}),
+            json!({"name":"codingB","valueCoding":{"system":system,"code":"46635009"}}),
+        ],
+    );
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(out["parameter"][0]["valueCode"], "subsumes");
+    let concept = json!({"name":"codeableConcept","valueCodeableConcept":{"text":"Diabetes","coding":[
+        {"system":"http://example.org/codes","code":"unknown"},
+        {"system":system,"code":"99999999"}, {"system":system,"code":"46635009"}]}});
+    for path in ["CodeSystem/$validate-code", "ValueSet/$validate-code?url=http%3A%2F%2Fsnomed.info%2Fsct%3Ffhir_vs%3Decl%2F%3C%3C73211009"] {
+        let (status,out)=post(path,vec![concept.clone()]);
+        assert_eq!(status,200,"{out}");
+        assert_eq!(out["parameter"][0]["valueBoolean"],true);
+        let mut wrong=concept.clone();
+        wrong["valueCodeableConcept"]["coding"][2]["display"]=json!("Wrong display");
+        let (status,out)=post(path,vec![wrong]);
+        assert_eq!(status,200,"{out}");
+        assert_eq!(out["parameter"][0]["valueBoolean"],false);
+    }
+    let (status, out) = post(
+        "ConceptMap/$translate",
+        vec![
+            mi.clone(),
+            json!({"name":"targetsystem","valueUri":"http://hl7.org/fhir/sid/icd-10"}),
+        ],
+    );
+    assert_eq!(status, 200, "{out}");
+    assert!(out.to_string().contains("I219"), "{out}");
+    for (path, items) in [
+        ("CodeSystem/$lookup?code=46635009", vec![mi.clone()]),
+        ("CodeSystem/$lookup", vec![mi.clone(), mi.clone()]),
+        ("CodeSystem/$validate-code", vec![concept, mi.clone()]),
+        ("CodeSystem/$lookup?version=wrong", vec![mi.clone()]),
+        ("CodeSystem/$lookup?system=http://example.org", vec![mi]),
+        (
+            "CodeSystem/$validate-code",
+            vec![json!({"name":"codeableConcept","valueCodeableConcept":{"coding":[]}})],
+        ),
+    ] {
+        let (status, out) = post(path, items);
+        assert_eq!(status, 400, "{path}: {out}");
+        assert_eq!(out["resourceType"], "OperationOutcome");
+    }
+}
+
+#[test]
+fn discovery_reports_real_release_and_supported_expansion_controls() {
+    let base = start_server();
+    let (_, body) = get(&format!("{base}/metadata"));
+    let cap: Value = serde_json::from_str(&body).unwrap();
+    assert!(cap["software"]["releaseDate"].as_str().is_some());
+    assert!(declares_interaction(&cap, "ValueSet", "read"));
+    let (_, body) = get(&format!("{base}/metadata?mode=terminology"));
+    let terms: Value = serde_json::from_str(&body).unwrap();
+    let parameters = terms["expansion"]["parameter"].as_array().unwrap();
+    assert!(parameters.iter().any(|p| p["name"] == "activeOnly"));
+    assert!(!parameters
+        .iter()
+        .any(|p| p["name"] == "tx-resource" || p["name"] == "force-system-version"));
+    let (status, body) = get(&format!(
+        "{base}/$versions?_format=json&nocache=1797157104770"
+    ));
+    assert_eq!(status, 200);
+    let versions: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(versions["parameter"][0]["valueCode"], "4.0");
 }
 
 #[test]

@@ -74,7 +74,7 @@ CI also runs a blocking RustSec audit of all three lockfiles, Windows checks, a 
 
 ## Scheduled runs
 
-Follow [the nightly runbook](spec/nightly-triage.md) from the verified remote default branch. It distinguishes assigned work from suggestions for the maintainer.
+Follow [the nightly runbook](spec/nightly.md) from the verified remote default branch. It distinguishes assigned work from suggestions for the maintainer.
 
 ## Adding a New Command
 

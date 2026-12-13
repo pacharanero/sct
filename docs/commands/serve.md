@@ -93,7 +93,15 @@ The Caddy layer remains the right answer for a real deployment; reach for this f
 | `ConceptMap/$translate` | Map a code across terminologies when the loaded database has `crossmaps` data (SNOMED CT ↔ ICD-10 / OPCS-4 / CTV3 / Read v2) |
 | `POST /` (batch) | A FHIR `batch` Bundle of `$lookup`, `$validate-code`, `$subsumes`, `$expand`, or `$translate` operation calls, executed in one request |
 
-FHIR operation endpoints shown without an explicit method accept both GET query parameters and a POST FHIR `Parameters` body. The resource routes explicitly marked `GET` are GET-only. Each operation has an exact parameter schema: unknown names, wrong `value[x]` datatypes, duplicate non-repeatable parameters, malformed primitive values, and conflicting query/body values return HTTP 400 with an `OperationOutcome.issue.expression` pointing at the offending input. A parameter supplied in both the query and body is accepted only when its complete ordered value list is identical. Structured `Coding`, `CodeableConcept`, inline `CodeSystem`/`ConceptMap`, and `$translate.dependency` inputs remain unsupported and are refused rather than discarded.
+FHIR operation endpoints shown without an explicit method accept both GET query parameters and a POST FHIR `Parameters` body. The resource routes explicitly marked `GET` are GET-only. Each operation has an exact parameter schema: unknown names, wrong `value[x]` datatypes, duplicate non-repeatable parameters, malformed primitive values, and conflicting query/body values return HTTP 400 with an `OperationOutcome.issue.expression` pointing at the offending input. A parameter supplied in both the query and body is accepted only when its complete ordered value list is identical. Inline `CodeSystem`/`ConceptMap` and `$translate.dependency` remain unsupported.
+
+For POST, supply `coding` as `valueCoding` instead of a primitive code for `$lookup`, either `$validate-code` or `$translate`. `$subsumes` accepts `codingA` and `codingB`. Every coding needs a system and a code. Supply a version only if it matches the loaded release. Example:
+
+```json
+{"resourceType":"Parameters","parameter":[{"name":"coding","valueCoding":{"system":"http://snomed.info/sct","code":"22298006"}}]}
+```
+
+Both validation operations also accept `codeableConcept` as `valueCodeableConcept` with 1-32 codings. Any matching SNOMED CT coding with a valid optional display is sufficient. Other systems cannot establish membership. A concept without a supported coding is refused. `$translate` requires a single source coding. Use `GET /$versions` to discover the supported FHIR version.
 
 `ValueSet/$expand` and `ValueSet/$validate-code` accept an inline SNOMED `ValueSet` in a POST `valueSet.resource` parameter. The resource must include the mandatory R4 `status`. The supported compose forms are the whole SNOMED system, one SNOMED `constraint =` ECL filter, or extensional concept include/exclude groups; unsupported resource, compose, group, filter, and concept fields are refused. Supply either `url` or inline `valueSet`, not both. `ValueSet/{id}/$expand` accepts POST primitive controls but refuses `url` and inline `valueSet`, because the route already selects the stored ValueSet.
 
