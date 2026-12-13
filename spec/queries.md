@@ -22,10 +22,6 @@ Reply by question number. The suggestions below are proposals. Once settled, rec
 
 **Which R5 operation or parameter has a real consumer next?** (`R16`) If none, should we defer further R5 work until a client needs it?
 
-### Q6
-
-**Can we use this workstation for the private `sct-ecl` run under your SNOMED CT licence?** (`R17f`) The [matching test files and licence](fhir-conformance.md#snomed-test-data) are in HL7's repository. The edition URI identifies the snapshot. You do not need to follow it or supply a download. If another private runner is required, please identify it.
-
 ## Refsets and ECL
 
 ### Q7
