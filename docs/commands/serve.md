@@ -129,6 +129,10 @@ At startup, `sct serve` checks whether the database has a usable transitive clos
 
 ## Request-local terminology
 
+POST `CodeSystem/$lookup` with `system` and `code`, or `CodeSystem/$validate-code` with `url` and `code`. Include the CodeSystem in `tx-resource`. Both operations also accept a single `coding`. Lookup supports immediate parents and children from the nested concept tree, designations, definitions and scalar properties. A code missing from the selected system returns HTTP 404 for lookup and a negative result for validation.
+
+For ValueSet operations you can supply an inline `valueSet` instead of `url` alongside the request-local dependencies. A `#fragment` import selects a contained ValueSet by its unique ID within the owner. The same ID in a different resource does not match.
+
 POST `ValueSet/$expand` or `ValueSet/$validate-code` with a `url` and repeated `tx-resource` parameters. Each `resource` supplies a CodeSystem or ValueSet. The server resolves the selected ValueSet and its dependencies from these resources alone. It never downloads a canonical or saves the supplied data. Supply up to 64 resources within the normal body limit. ValueSets and base CodeSystems may be active or draft. Review the returned status and warnings before using a result.
 
 Base CodeSystems must be complete and declare `caseSensitive`. When false, codes must be ASCII and unique after case folding. Validation preserves the submitted spelling in `code` and returns `normalized-code` when it differs. Expansion uses the CodeSystem spelling.
