@@ -96,6 +96,8 @@ impl<'a> System<'a> {
 
     // Absence from a fragment proves neither validity nor invalidity. Keep
     // that distinction even when inferring a system or checking membership only.
+    // Clinical rationale and comparison with the HL7 test expectation:
+    // https://pacharanero.github.io/sct/commands/serve/#unknown-codes-in-fragments
     fn validation_code(&self, input: &str, path: &str) -> Result<Option<&'a str>, FhirError> {
         let code = self.canonical_code(input);
         if code.is_none() && self.source["content"] == "fragment" {

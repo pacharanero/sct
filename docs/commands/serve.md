@@ -137,7 +137,7 @@ POST `ValueSet/$expand` or `ValueSet/$validate-code` with a `url` and repeated `
 
 Base CodeSystems must declare `caseSensitive`. When false, codes must be ASCII and unique after case folding. Validation preserves the submitted spelling in `code` and returns `normalized-code` when it differs. Expansion uses the CodeSystem spelling.
 
-Supply complete CodeSystems except for a single whole-system include, which can use `content=fragment`. Its expansion lists known members, identifies the source in `used-fragment` and carries `valueset-unclosed` and its reason. The total counts known matches only. An absent code returns an HTTP 400 `OperationOutcome` because membership is unknown.
+Supply complete CodeSystems except for a single whole-system include, which can use `content=fragment`. Its expansion lists known members, identifies the source in `used-fragment` and carries `valueset-unclosed` and its reason. The total counts known matches only. See [Unknown codes in fragments](#unknown-codes-in-fragments) before using validation results in a clinical workflow.
 
 **Translation.** POST `ConceptMap/$translate` with `sourceSystem`, `targetSystem` and either `sourceCode` or `targetCode`. Supply the ConceptMap, both CodeSystems and any scope ValueSets in `tx-resource`. The server requires one matching group with explicit, unconditional mappings. Reverse lookup reports the original source, target and equivalence. It does not invert a narrower or wider relationship.
 
@@ -176,6 +176,26 @@ Use `property` to return declared code, string, boolean, integer or decimal prop
 Use `includeDesignations=true` for alternatives. Repeat `designation` to select exact language tags such as `urn:ietf:bcp:47|de` or a `system|code` use. Withdrawn terms retain their status and cannot become the preferred display. Validation reports a warning for recognised historical text.
 
 **Version errors.** A missing ValueSet returns HTTP 404 with the requested canonical in `OperationOutcome.issue.details.text`. A failed `check-system-version` prevents expansion. During validation the affected coding returns `result=false` with a version issue. For an unavailable coding version, `x-caused-by-unknown-system` identifies the requested system and version. The returned display and version describe the selected definition, not proof that the submitted version was valid.
+
+### Unknown codes in fragments
+
+**A code missing from a fragment is unverified.** A fragment of a medication dictionary, for example, might cover only the medicines stocked on one ward. A medicine absent from that list could be missing from the extract or the code could be a transcription error. The fragment cannot distinguish the two.
+
+For a ValueSet that includes the whole system, `sct serve` checks codes present in the fragment normally. For an absent code, `ValueSet/$validate-code` returns HTTP 400 with an `OperationOutcome` and no `result`. In a [batch](#batch-validation), the affected item contains the outcome. Check each item even when the batch returns HTTP 200.
+
+**Client action:** inspect `issue.diagnostics` and `issue.expression` to identify the problem and the affected coding. Keep the original code and its system and version. Retry against the complete CodeSystem for that version or refer the code for review. Do not convert an unsuccessful validation into a boolean. Other request errors also use HTTP 400.
+
+[FHIR R4](https://hl7.org/fhir/R4/valueset-operation-validate-code.html) defines a boolean `result` and allows warnings on success. A client that reads only `true` could accept an unverified code. Returning `false` could cause a client to reject a valid code solely because the extract was incomplete. This is why `sct` reports that it could not decide.
+
+Implementations differ. These examples describe the linked source revisions, not every deployment:
+
+| Implementation | Handling of an absent code in a fragment |
+| --- | --- |
+| [HL7 ecosystem test](https://github.com/HL7/fhir-tx-ecosystem-ig/blob/643b66c6539645977776c367aaf112b2e8399781/tests/fragment/fragment-code-bad-code-response-parameters.json) and [FHIR reference server](https://github.com/HealthIntersections/fhirserver/blob/ec46dff3fe631ddeeaa000a3ca9530e0dd8c9eac/library/ftx/fhir_valuesets.pas#L1023-L1036) | `true` with an `UNKNOWN_CODE_IN_FRAGMENT` warning. |
+| [HAPI FHIR in-memory validation](https://github.com/hapifhir/hapi-fhir/blob/065152d3a40e59e597f4ee8a08e02b1819030018/hapi-fhir-validation/src/main/java/org/hl7/fhir/common/hapi/validation/support/InMemoryTerminologyServerValidationSupport.java#L526-L559) | Records a warning without setting a confirmed code in the [internal result](https://github.com/hapifhir/hapi-fhir/blob/065152d3a40e59e597f4ee8a08e02b1819030018/hapi-fhir-base/src/main/java/ca/uhn/fhir/context/support/IValidationSupport.java#L1458-L1460). |
+| [Blaze local ValueSet validation](https://github.com/samply/blaze/blob/de99e281ec86806f53a6e874d17b9ee7a9afd85e/modules/terminology-service-local/src/blaze/terminology_service/local/value_set/validate_code.clj#L131-L135) | For a single coding with an explicit system, a failed lookup produces an invalid-code issue and [defaults to `false`](https://github.com/samply/blaze/blob/de99e281ec86806f53a6e874d17b9ee7a9afd85e/modules/terminology-service-local/src/blaze/terminology_service/local/validate_code.clj#L95-L103). |
+
+The [conformance results](../fhir-conformance-benchmarks.md) count the three HL7 1.9.3 cases that expect `true` as failures. If this policy causes interoperability problems, [report the client behaviour](https://github.com/pacharanero/sct/issues) using synthetic examples only.
 
 ## Batch validation
 
