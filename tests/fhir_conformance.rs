@@ -1088,6 +1088,68 @@ fn transient_language_precedence_and_unsupported_extensions() {
 }
 
 #[test]
+fn transient_validation_controls_require_unambiguous_membership() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let post = |code: &str, mut params: Vec<Value>| {
+        let vs = json!({"resourceType":"ValueSet","url":"urn:both","status":"active","compose":{"include":[{"system":"urn:a"},{"system":"urn:b"}]}});
+        params.extend([
+            json!({"name":"url","valueUri":"urn:both"}),
+            json!({"name":"tx-resource","resource":vs}),
+            json!({"name":"code","valueCode":code}),
+            json!({"name":"inferSystem","valueBoolean":true}),
+        ]);
+        for system in ["urn:a", "urn:b"] {
+            let mut concepts = vec![json!({"code":"shared"})];
+            if system == "urn:a" {
+                concepts.push(json!({"code":"old","display":"Old","property":[{"code":"inactive","valueBoolean":true}]}));
+            }
+            params.push(json!({"name":"tx-resource","resource":{"resourceType":"CodeSystem","url":system,"status":"active","caseSensitive":true,"content":"complete","concept":concepts}}));
+        }
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$validate-code"),
+            &operation_parameters(params),
+        )
+    };
+    assert_eq!(post("shared", vec![]).0, 400);
+    assert_eq!(
+        post("old", vec![json!({"name":"system","valueUri":"urn:a"})]).0,
+        400
+    );
+    for (active, lenient, expected) in [
+        (false, false, false),
+        (false, true, true),
+        (true, true, false),
+    ] {
+        let (status, body) = post(
+            "old",
+            vec![
+                json!({"name":"activeOnly","valueBoolean":active}),
+                json!({"name":"lenient-display-validation","valueBoolean":lenient}),
+                json!({"name":"display","valueString":"wrong"}),
+            ],
+        );
+        assert_eq!(status, 200, "{body}");
+        let params = body["parameter"].as_array().unwrap();
+        assert!(params
+            .iter()
+            .any(|p| p["name"] == "system" && p["valueUri"] == "urn:a"));
+        assert!(params
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == expected));
+    }
+    let (_, body) = post("missing", vec![]);
+    assert!(body["parameter"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == false));
+}
+
+#[test]
 fn transient_case_folding_is_system_scoped_and_unambiguous() {
     use serde_json::json;
     let base = start_server();

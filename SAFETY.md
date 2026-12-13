@@ -113,6 +113,8 @@ The multi-coding test also checks both orders of an unknown code paired with a m
 
 `transient_case_folding_is_system_scoped_and_unambiguous` checks that case-insensitive validation, hierarchy roots and exclusions use the same declared spelling. Ambiguous folded codes fail before evaluation.
 
+`transient_validation_controls_require_unambiguous_membership` checks that inference cannot choose between competing systems and that a lenient display policy cannot override an active-only restriction.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

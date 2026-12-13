@@ -2135,6 +2135,9 @@ const EXPAND_PARAMETERS: &[OperationParameter] = &[
 ];
 
 const VALUE_SET_VALIDATE_CODE_PARAMETERS: &[OperationParameter] = &[
+    operation_parameter("inferSystem", "valueBoolean", false),
+    operation_parameter("activeOnly", "valueBoolean", false),
+    operation_parameter("lenient-display-validation", "valueBoolean", false),
     operation_parameter("useSupplement", "valueCanonical", true),
     operation_parameter("default-valueset-version", "valueCanonical", true),
     operation_parameter("system-version", "valueCanonical", true),
@@ -3598,6 +3601,9 @@ fn unsupported_validate_code_input(params: &[(String, String)]) -> Option<FhirEr
 /// datatypes and historical-date validation.
 fn unsupported_vs_validate_code_input(params: &[(String, String)]) -> Option<FhirError> {
     for key in [
+        "inferSystem",
+        "activeOnly",
+        "lenient-display-validation",
         "useSupplement",
         "default-valueset-version",
         "system-version",

@@ -321,6 +321,9 @@ impl Set<'_> {
                 k.as_str(),
                 "url"
                     | "abstract"
+                    | "inferSystem"
+                    | "activeOnly"
+                    | "lenient-display-validation"
                     | "useSupplement"
                     | "default-valueset-version"
                     | "system"
@@ -339,6 +342,14 @@ impl Set<'_> {
             ));
         }
         let allow_abstract = get("abstract") != Some("false");
+        let active_only = flag(&input.params, "activeOnly");
+        let lenient = lenient || flag(&input.params, "lenient-display-validation");
+        let infer = flag(&input.params, "inferSystem");
+        if infer && (input.subject.is_some() || get("system").is_some()) {
+            return Err(FhirError::invalid(
+                "inferSystem requires a primitive code without a system",
+            ));
+        }
         if let Some(subject) = input.subject.as_ref().filter(|v| v.get("coding").is_some()) {
             let codings = subject["coding"].as_array().ok_or_else(invalid)?;
             let mut failures = Vec::new();
@@ -351,7 +362,8 @@ impl Set<'_> {
                     display: coding["display"].as_str(),
                     path: format!("CodeableConcept.coding[{index}]."),
                 };
-                let (parts, issues, valid) = self.check(&candidate, allow_abstract, lenient)?;
+                let (parts, issues, valid) =
+                    self.check(&candidate, allow_abstract, lenient, active_only)?;
                 // A known alternate outside the set is informational. An
                 // invalid code, version or display is still an error even if
                 // another coding establishes membership.
@@ -395,9 +407,64 @@ impl Set<'_> {
                 false,
             ));
         }
+        let code = get("code").ok_or_else(|| FhirError::invalid("missing code"))?;
+        let system = if infer {
+            let matches: HashSet<_> = self
+                .systems
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| {
+                    !s.explicit_only && get("systemVersion").is_none_or(|v| s.version == Some(v))
+                })
+                .filter_map(|(idx, s)| {
+                    let key = s.canonical_code(code)?;
+                    self.members.contains(&(idx, key)).then_some(s.system)
+                })
+                .collect();
+            if matches.len() > 1 {
+                return Err(FhirError::invalid("ambiguous CodeSystem for code"));
+            }
+            let Some(system) = matches.into_iter().next() else {
+                let systems = self
+                    .systems
+                    .iter()
+                    .map(|s| s.system)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let issues = vec![
+                    issue(
+                        "error",
+                        "code-invalid",
+                        "not-in-vs",
+                        "None_of_the_provided_codes_are_in_the_value_set_one",
+                        "code",
+                        format!(
+                            "The provided code '{code}' was not found in the value set '{}'",
+                            self.url
+                        ),
+                    ),
+                    issue(
+                        "error",
+                        "code-invalid",
+                        "cannot-infer",
+                        "UNABLE_TO_INFER_CODESYSTEM",
+                        "code",
+                        format!("Unable to infer a CodeSystem for '{code}' from {systems}"),
+                    ),
+                ];
+                return Ok(validation_result(
+                    vec![json!({"name":"code","valueCode":code})],
+                    issues,
+                    false,
+                ));
+            };
+            system
+        } else {
+            get("system").ok_or_else(invalid)?
+        };
         let candidate = Candidate {
-            system: get("system").ok_or_else(invalid)?,
-            code: get("code").ok_or_else(|| FhirError::invalid("missing code"))?,
+            system,
+            code,
             version: get("systemVersion"),
             display: get("display"),
             path: if input.subject.is_some() {
@@ -406,7 +473,8 @@ impl Set<'_> {
                 String::new()
             },
         };
-        let (parts, issues, valid) = self.check(&candidate, allow_abstract, lenient)?;
+        let (parts, issues, valid) =
+            self.check(&candidate, allow_abstract, lenient, active_only)?;
         Ok(validation_result(parts, issues, valid))
     }
 
@@ -415,6 +483,7 @@ impl Set<'_> {
         candidate: &Candidate<'_>,
         allow_abstract: bool,
         lenient: bool,
+        active_only: bool,
     ) -> Result<(Vec<Value>, Vec<Value>, bool), FhirError> {
         let code = candidate.code;
         let display_input = candidate.display;
@@ -478,6 +547,19 @@ impl Set<'_> {
             parts.push(json!({"name":"version","valueString":version}));
         }
         let mut issues = Vec::new();
+        let rejected_inactive =
+            active_only && source.concepts.get(code).is_some_and(|c| inactive(c));
+        if rejected_inactive {
+            valid = false;
+            issues.push(issue(
+                "error",
+                "business-rule",
+                "code-rule",
+                "STATUS_CODE_WARNING_CODE",
+                &code_path,
+                format!("The concept '{code}' is valid but is not active"),
+            ));
+        }
         if submitted != code {
             parts.push(json!({"name":"normalized-code","valueCode":code}));
             let id = canonical(source.source)?;
@@ -562,7 +644,12 @@ impl Set<'_> {
                     });
                     if !primary && !synonym {
                         valid &= lenient;
-                        issues.push(issue(if lenient {"warning"}else{"error"},"invalid","invalid-display","Display_Name_for__should_be_one_of__instead_of",&format!("{}display",candidate.path),
+                        let id = if given.split_whitespace().eq(display.split_whitespace()) {
+                            "Display_Name_WS_for__should_be_one_of__instead_of"
+                        } else {
+                            "Display_Name_for__should_be_one_of__instead_of"
+                        };
+                        issues.push(issue(if lenient {"warning"}else{"error"},"invalid","invalid-display",id,&format!("{}display",candidate.path),
                             format!("Wrong Display Name '{given}' for {system}#{code}. Valid display is '{display}' ({lang}) (for the language(s) '{}')",language.unwrap_or("--"))));
                     }
                 }
