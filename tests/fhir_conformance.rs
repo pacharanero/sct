@@ -1088,6 +1088,52 @@ fn transient_language_precedence_and_unsupported_extensions() {
 }
 
 #[test]
+fn transient_missing_dependency_never_uses_partial_membership() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:letters","version":"1","content":"complete","status":"active","caseSensitive":true,"concept":[{"code":"a","display":"Alpha"}]});
+    for missing in [
+        json!({"valueSet":["urn:missing"]}),
+        json!({"system":"urn:letters","version":"2"}),
+    ] {
+        let vs = json!({"resourceType":"ValueSet","url":"urn:partial","status":"active","compose":{"include":[{"system":"urn:letters"}],"exclude":[missing]}});
+        let mut entries = vec![
+            json!({"name":"url","valueUri":"urn:partial"}),
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"tx-resource","resource":vs}),
+        ];
+        let post = |op: &str, params| {
+            fhir_request(
+                &agent,
+                "POST",
+                &format!("{base}/ValueSet/${op}"),
+                &operation_parameters(params),
+            )
+        };
+        let (status, error) = post("expand", entries.clone());
+        assert!(matches!(status, 400 | 404));
+        assert_eq!(error["resourceType"], "OperationOutcome");
+        let coding = json!({"name":"coding","valueCoding":{"system":"urn:letters","version":"1","code":"a"}});
+        let mut batch = entries.clone();
+        batch.push(json!({"name":"validation","resource":{"resourceType":"Parameters","parameter":[coding]}}));
+        entries.push(coding);
+        let (status, body) = post("validate-code", entries);
+        assert_eq!(status, 200, "{body}");
+        let (status, batched) = post("batch-validate-code", batch);
+        assert_eq!(status, 200, "{batched}");
+        assert_eq!(batched["parameter"][0]["resource"], body);
+        let parts = body["parameter"].as_array().unwrap();
+        assert!(parts
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == false));
+        assert!(parts
+            .iter()
+            .any(|p| p["name"] == "issues" && p["resource"]["issue"][0]["code"] == "not-found"));
+    }
+}
+
+#[test]
 fn transient_unknown_system_preserves_the_failed_coding_path() {
     use serde_json::json;
     let base = start_server();

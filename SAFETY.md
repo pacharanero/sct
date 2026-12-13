@@ -117,6 +117,8 @@ The multi-coding test also checks both orders of an unknown code paired with a m
 
 `transient_unknown_system_preserves_the_failed_coding_path` checks that a valid coding cannot hide an unknown CodeSystem or a ValueSet used as a system. The response identifies the offending `CodeableConcept.coding` index.
 
+`transient_missing_dependency_never_uses_partial_membership` checks missing exclusions in expansion, validation and batch validation. A display from a supplied CodeSystem can accompany a negative validation result. It does not establish membership in a ValueSet whose dependencies could not be resolved.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

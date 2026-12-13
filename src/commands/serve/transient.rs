@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 mod composition;
 mod supplement;
+mod unresolved;
 
 pub(super) fn valid_uuid(value: &Value) -> bool {
     value
@@ -26,6 +27,7 @@ pub(super) fn valid_uuid(value: &Value) -> bool {
 }
 
 pub(crate) struct Set<'a> {
+    missing: Option<unresolved::Missing>,
     definitions: Vec<&'a Value>,
     deprecated: HashSet<Member<'a>>,
     versions_match: bool,
@@ -349,6 +351,9 @@ impl Set<'_> {
             return Err(FhirError::invalid(
                 "inferSystem requires a primitive code without a system",
             ));
+        }
+        if let Some(missing) = &self.missing {
+            return missing.validate(self, input);
         }
         if let Some(subject) = input.subject.as_ref().filter(|v| v.get("coding").is_some()) {
             let codings = subject["coding"].as_array().ok_or_else(invalid)?;

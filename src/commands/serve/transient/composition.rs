@@ -5,6 +5,7 @@
 use super::*;
 
 struct Resolver<'a, 'p> {
+    missing: Option<unresolved::Missing>,
     definitions: Vec<&'a Value>,
     deprecated: HashSet<Member<'a>>,
     applied: Vec<(&'static str, String)>,
@@ -200,6 +201,7 @@ impl<'a> Set<'a> {
             }
         }
         let mut resolver = Resolver {
+            missing: None,
             definitions: vec![],
             deprecated: HashSet::new(),
             applied: vec![],
@@ -231,11 +233,19 @@ impl<'a> Set<'a> {
         if let Some(list) = display_language {
             validate_languages(list)?;
         }
-        let mut order = resolver.compose(definition)?;
+        let mut order = match resolver.compose(definition) {
+            Ok(order) => order,
+            Err(_) if resolver.validating && resolver.missing.is_some() => {
+                // No membership or expansion from a partially evaluated graph.
+                resolver.systems.clear();
+                Vec::new()
+            }
+            Err(e) => return Err(e),
+        };
         // A whole-system wildcard permits validation of an explicitly coded
         // older release. Never bypass a list, filter, exclusion or forced pin.
         let compose = &definition["compose"];
-        if resolver.validating && only(compose, &["include"]) {
+        if resolver.missing.is_none() && resolver.validating && only(compose, &["include"]) {
             if let [group] = list(&compose["include"])? {
                 if only(group, &["system", "version"])
                     && group["version"].as_str().is_some_and(|v| v.ends_with(".x"))
@@ -274,20 +284,24 @@ impl<'a> Set<'a> {
                 }
             }
         }
-        if resolver
-            .pins
-            .keys()
-            .any(|uri| !resolver.systems.iter().any(|s| s.system == *uri))
+        if resolver.missing.is_none()
+            && resolver
+                .pins
+                .keys()
+                .any(|uri| !resolver.systems.iter().any(|s| s.system == *uri))
         {
             return Err(invalid());
         }
-        supplement::apply(
-            &mut resolver.systems,
-            &resolver.definitions,
-            resources,
-            params,
-        )?;
+        if resolver.missing.is_none() {
+            supplement::apply(
+                &mut resolver.systems,
+                &resolver.definitions,
+                resources,
+                params,
+            )?;
+        }
         Ok(Self {
+            missing: resolver.missing,
             definitions: resolver.definitions,
             deprecated: resolver.deprecated,
             versions_match: expansion_options(compose)?.versions_match == Some(true),
@@ -333,67 +347,78 @@ impl<'a> Resolver<'a, '_> {
                 None
             }
         });
-        let mut selected: Option<&Value> = None;
-        for &r in &self.resources {
-            if r["resourceType"] != kind || r["url"] != uri {
-                continue;
-            }
-            if requested.is_some_and(|v| !version_matches(r["version"].as_str(), v)) {
-                continue;
-            }
-            if let Some(previous) = selected {
-                let ambiguous = || FhirError::invalid("ambiguous tx-resource version");
-                let numeric_default = kind == "ValueSet"
-                    && requested.is_none()
-                    && [previous, r].iter().all(|v| {
-                        v.get("versionAlgorithmCoding").is_none() && v.get("extension").is_none()
-                    });
-                if !(numeric_default || declared_semver(previous) && declared_semver(r)) {
-                    return Err(ambiguous());
-                }
-                let number = |v: &Value| {
-                    v["version"]
-                        .as_str()
-                        .and_then(numeric_version)
-                        .ok_or_else(ambiguous)
-                };
-                if number(previous)? > number(r)? {
-                    continue;
-                }
-            }
-            selected = Some(r);
-        }
-        let r = selected.ok_or_else(|| {
-            if kind == "ValueSet" {
-                let id = requested.map_or_else(|| uri.to_owned(), |v| format!("{uri}|{v}"));
-                let mut err = FhirError::not_found(format!(
-                    "A definition for the value Set '{id}' could not be found"
-                ));
-                err.terminology = Some(("not-found", "Unable_to_resolve_value_Set_"));
-                err
-            } else if let Some(version) = requested {
-                let mut err = FhirError::invalid(unknown_version(
-                    &self.resources,
-                    uri,
-                    version,
-                    "the value set cannot be expanded",
-                ));
-                err.code = "not-found";
-                err.terminology = Some(("not-found", "UNKNOWN_CODESYSTEM_VERSION_EXP"));
-                err
-            } else {
-                invalid()
-            }
-        })?;
-        if !matches!(r["status"].as_str(), Some("active" | "draft"))
-            || r.get("modifierExtension").is_some()
-            || r.get("implicitRules").is_some()
-        {
-            return Err(invalid());
-        }
-        Ok(r)
+        resolve_resource(&self.resources, kind, uri, requested)
     }
+}
 
+pub(super) fn resolve_resource<'a>(
+    resources: &[&'a Value],
+    kind: &str,
+    uri: &str,
+    requested: Option<&str>,
+) -> Result<&'a Value, FhirError> {
+    let mut selected: Option<&Value> = None;
+    for &r in resources {
+        if r["resourceType"] != kind || r["url"] != uri {
+            continue;
+        }
+        if requested.is_some_and(|v| !version_matches(r["version"].as_str(), v)) {
+            continue;
+        }
+        if let Some(previous) = selected {
+            let ambiguous = || FhirError::invalid("ambiguous tx-resource version");
+            let numeric_default = kind == "ValueSet"
+                && requested.is_none()
+                && [previous, r].iter().all(|v| {
+                    v.get("versionAlgorithmCoding").is_none() && v.get("extension").is_none()
+                });
+            if !(numeric_default || declared_semver(previous) && declared_semver(r)) {
+                return Err(ambiguous());
+            }
+            let number = |v: &Value| {
+                v["version"]
+                    .as_str()
+                    .and_then(numeric_version)
+                    .ok_or_else(ambiguous)
+            };
+            if number(previous)? > number(r)? {
+                continue;
+            }
+        }
+        selected = Some(r);
+    }
+    let r = selected.ok_or_else(|| {
+        if kind == "ValueSet" {
+            let id = requested.map_or_else(|| uri.to_owned(), |v| format!("{uri}|{v}"));
+            let mut err = FhirError::not_found(format!(
+                "A definition for the value Set '{id}' could not be found"
+            ));
+            err.terminology = Some(("not-found", "Unable_to_resolve_value_Set_"));
+            err
+        } else if let Some(version) = requested {
+            let mut err = FhirError::invalid(unknown_version(
+                resources,
+                uri,
+                version,
+                "the value set cannot be expanded",
+            ));
+            err.code = "not-found";
+            err.terminology = Some(("not-found", "UNKNOWN_CODESYSTEM_VERSION_EXP"));
+            err
+        } else {
+            invalid()
+        }
+    })?;
+    if !matches!(r["status"].as_str(), Some("active" | "draft"))
+        || r.get("modifierExtension").is_some()
+        || r.get("implicitRules").is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(r)
+}
+
+impl<'a> Resolver<'a, '_> {
     fn system(&mut self, group: &'a Value, exclusion: bool) -> Result<usize, FhirError> {
         let uri = string(group, "system")?;
         if uri.contains('|') {
@@ -434,7 +459,22 @@ impl<'a> Resolver<'a, '_> {
         {
             requested = check;
         }
-        let cs = self.resolve("CodeSystem", uri, requested)?;
+        let cs = self
+            .resolve("CodeSystem", uri, requested)
+            .inspect_err(|err| {
+                if err.code == "not-found"
+                    || !self
+                        .resources
+                        .iter()
+                        .any(|r| r["resourceType"] == "CodeSystem" && r["url"] == uri)
+                {
+                    self.missing = Some(unresolved::Missing::System {
+                        uri: uri.to_owned(),
+                        version: requested.map(str::to_owned),
+                        default: default.or(check).map(str::to_owned),
+                    });
+                }
+            })?;
         let applied = if let Some(v) = forced {
             Some(("force-system-version", v))
         } else if declared.is_none() {
@@ -637,7 +677,16 @@ impl<'a> Resolver<'a, '_> {
         // Within one include, each imported ValueSet is an additional constraint.
         if let Some(imports) = group.get("valueSet") {
             for import in list(imports)? {
-                let vs = self.resolve("ValueSet", import.as_str().ok_or_else(invalid)?, None)?;
+                let url = import.as_str().ok_or_else(invalid)?;
+                let vs = self.resolve("ValueSet", url, None).map_err(|mut err| {
+                    if err.code == "not-found" {
+                        self.missing = Some(unresolved::Missing::Import(err.diagnostics.clone()));
+                        if self.defaults.contains_key(url) {
+                            err.terminology = Some(("not-found", "VS_EXP_IMPORT_UNK_PINNED"));
+                        }
+                    }
+                    err
+                })?;
                 let imported = self.compose(vs)?;
                 if let Some(current) = &mut result {
                     let allowed: HashSet<_> = imported.into_iter().collect();
