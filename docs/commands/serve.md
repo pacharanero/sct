@@ -149,7 +149,9 @@ With a declared `semver` algorithm the server orders stable numeric triples, inc
 
 **Validation controls.** With a primitive `code` and no `system`, use `inferSystem=true` to infer the system from membership. An ambiguous match fails the request. Set `activeOnly=true` to reject inactive members. `lenient-display-validation=true` reduces a display mismatch to a warning without relaxing membership, activity or version checks.
 
-**Expansion search.** `filter` matches a case-insensitive substring of the code, display or a designation. Supply at most 256 bytes of non-blank text. Exclusions and search apply before paging, so `count=0` returns the filtered total without entries.
+**Expansion search.** `filter` matches a case-insensitive substring of the code, display or a designation. Supply at most 256 bytes of non-blank text. Exclusions and search apply before paging, so `count=0` returns the filtered total without entries. Without `count` or `offset`, request-local expansions return up to 1,000 matches in full. Larger sets return `too-costly` and require explicit paging.
+
+**Composition filters.** Use `=` or `regex` on `code` or a declared code or string property. Patterns match the entire value using Rust regex syntax. The server accepts up to 16 patterns per request, each at most 512 bytes. Malformed filters fail the operation.
 
 **Expansion shape.** `excludeNested=false` can nest children for a single whole-system or filtered include. Paging still counts individual codes. A child whose parent falls outside the page appears at the top level. Use `property` to return declared code, string, boolean, integer or decimal properties with a URI.
 
@@ -157,7 +159,7 @@ With a declared `semver` algorithm the server orders stable numeric triples, inc
 
 **Supplements.** Request `useSupplement` as a `valueCanonical` or declare a `valueset-supplement` extension. Supply the supplement as a `tx-resource` CodeSystem with `content=supplement` and `supplements` naming a single selected base. One active supplement per base may add translated designations and scalar properties to existing codes. It cannot add members or replace base properties.
 
-**Languages.** Set `displayLanguage` to a language tag or up to 16 comma-separated preferences in order, for example `de,en`. When absent, the server tries the selected ValueSet's `displayLanguage` expansion parameter, an unweighted `Accept-Language` header, then the ValueSet's `language`. A matching designation can replace the CodeSystem display. Expansion falls back to the primary display if no translation matches. Validation only accepts supplied text in an allowed language. Use `includeDesignations=true` for alternatives, or filter with `designation` such as `urn:ietf:bcp:47|de` or a `system|code` use.
+**Languages.** Set `displayLanguage` to a language tag or up to 16 comma-separated preferences in order, for example `de,en`. When absent, the server tries the selected ValueSet's `displayLanguage` expansion parameter, an unweighted `Accept-Language` header, then the ValueSet's `language`. A matching designation can replace the CodeSystem display. If no translation matches, expansion falls back to the primary display. Validation accepts valid default-language text with an information issue in that case. Use `includeDesignations=true` for alternatives, or filter with `designation` such as `urn:ietf:bcp:47|de` or a `system|code` use.
 
 **Version errors.** A missing ValueSet returns HTTP 404 with the requested canonical in `OperationOutcome.issue.details.text`. A failed `check-system-version` prevents expansion. During validation the affected coding returns `result=false` with a version issue. For an unavailable coding version, `x-caused-by-unknown-system` identifies the requested system and version. The returned display and version describe the selected definition, not proof that the submitted version was valid.
 
