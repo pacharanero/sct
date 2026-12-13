@@ -32,7 +32,7 @@ pub(super) fn valid_uuid(value: &Value) -> bool {
 pub(crate) struct Set<'a> {
     missing: Option<unresolved::Missing>,
     definitions: Vec<&'a Value>,
-    deprecated: HashSet<Member<'a>>,
+    deprecated: HashMap<Member<'a>, &'a Value>,
     versions_match: bool,
     applied: Vec<(&'static str, String)>,
     resources: Vec<&'a Value>,
@@ -544,8 +544,8 @@ impl Set<'_> {
             parts.push(json!({"name":"version","valueString":version}));
         }
         let mut issues = Vec::new();
-        let rejected_inactive =
-            active_only && source.concepts.get(code).is_some_and(|c| inactive(c));
+        let rejected_inactive = (active_only || self.definition["compose"]["inactive"] == false)
+            && source.concepts.get(code).is_some_and(|c| inactive(c));
         if rejected_inactive {
             valid = false;
             issues.push(issue(
@@ -659,10 +659,11 @@ impl Set<'_> {
             }
             if inactive(c) {
                 parts.push(json!({"name":"inactive","valueBoolean":true}));
-                let description = status
-                    .map(|s| format!("a status of {s} and inactive"))
-                    .unwrap_or_else(|| "inactive status".into());
-                issues.push(issue(
+                let description = match status {
+                    Some(s) if s != "inactive" => format!("a status of {s} and inactive"),
+                    _ => "a status of inactive".to_owned(),
+                };
+                let warning = issue(
                     "warning",
                     "business-rule",
                     "code-comment",
@@ -671,7 +672,8 @@ impl Set<'_> {
                     format!(
                         "The concept '{code}' has {description} and its use should be reviewed"
                     ),
-                ));
+                );
+                issues.insert(0, warning);
             }
         } else if let Some(v) = source.version {
             issues.push(issue(
@@ -693,7 +695,7 @@ impl Set<'_> {
             ));
         }
         if valid
-            && (self.deprecated.contains(&(idx, code))
+            && (self.deprecated.contains_key(&(idx, code))
                 || source.concepts[code]["property"]
                     .as_array()
                     .is_some_and(|ps| {
@@ -701,7 +703,7 @@ impl Set<'_> {
                             .any(|p| p["code"] == "status" && p["valueCode"] == "deprecated")
                     }))
         {
-            issues.push(issue("warning","business-rule","code-comment","DEPRECATED_CONCEPT_FOUND",&code_path,format!("The presence of the concept '{code}' in the system '{system}' in the value set {} is marked with a status of deprecated and its use should be reviewed",self.url)));
+            issues.push(issue("warning","business-rule","code-comment","CONCEPT_DEPRECATED_IN_VALUESET",&code_path,format!("The presence of the concept '{code}' in the system '{system}' in the value set {} is marked with a status of deprecated and its use should be reviewed",self.url)));
         }
         for resource in self.definitions.iter().copied().chain([source.source]) {
             if let Some(status) = resource_status(resource) {
@@ -869,6 +871,9 @@ impl Set<'_> {
                 continue;
             }
             let mut item = json!({"system":source.system,"code":code});
+            if let Some(extensions) = self.deprecated.get(&(idx, code)) {
+                item["extension"] = (*extensions).clone();
+            }
             if self
                 .systems
                 .iter()
@@ -1211,7 +1216,8 @@ fn validation_result(mut parts: Vec<Value>, issues: Vec<Value>, valid: bool) -> 
             .iter()
             .filter(|i| {
                 let kind = &i["details"]["coding"][0]["code"];
-                (i["severity"] != "information" || *kind == "invalid-display")
+                i["extension"][0]["valueString"] != "CONCEPT_DEPRECATED_IN_VALUESET"
+                    && (i["severity"] != "information" || *kind == "invalid-display")
                     && !(i["severity"] == "warning" && *kind == "vs-invalid")
             })
             .filter_map(|i| i["details"]["text"].as_str())

@@ -1610,6 +1610,17 @@ fn transient_deprecation_warns_without_removing_membership() {
         json!({"name":"tx-resource","resource":vs}),
         json!({"name":"coding","valueCoding":{"system":"urn:status","code":"old"}}),
     ];
+    let (status, expanded) = fhir_request(
+        &agent,
+        "POST",
+        &format!("{base}/ValueSet/$expand"),
+        &operation_parameters(entries[..3].to_vec()),
+    );
+    assert_eq!(status, 200, "{expanded}");
+    assert_eq!(
+        expanded["expansion"]["contains"][0]["extension"],
+        vs["compose"]["include"][0]["concept"][0]["extension"]
+    );
     let (status, out) = fhir_request(
         &agent,
         "POST",

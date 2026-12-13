@@ -8,7 +8,7 @@ struct Resolver<'a, 'p> {
     regex_budget: usize,
     missing: Option<unresolved::Missing>,
     definitions: Vec<&'a Value>,
-    deprecated: HashSet<Member<'a>>,
+    deprecated: HashMap<Member<'a>, &'a Value>,
     applied: Vec<(&'static str, String)>,
     validating: bool,
     resources: Vec<&'a Value>,
@@ -211,7 +211,7 @@ impl<'a> Set<'a> {
             regex_budget: 16,
             missing: None,
             definitions: vec![],
-            deprecated: HashSet::new(),
+            deprecated: HashMap::new(),
             applied: vec![],
             validating: matches!(operation, OperationKind::ValueSetValidateCode),
             resources: resources.to_vec(),
@@ -723,7 +723,7 @@ impl<'a> Resolver<'a, '_> {
                             for e in list(ext)? {
                                 if !only(e,&["url","valueCode"]) || !matches!((string(e,"url")?,string(e,"valueCode")?),
                                 ("http://hl7.org/fhir/StructureDefinition/valueset-deprecated","true") | ("http://hl7.org/fhir/StructureDefinition/structuredefinition-standards-status","deprecated")) {return Err(invalid());}
-                                if !exclusion {self.deprecated.insert((i,code));}
+                                if !exclusion {self.deprecated.insert((i,code),ext);}
                             }
                         }
                         Ok(code)

@@ -105,7 +105,7 @@ The multi-coding test also checks both orders of an unknown code paired with a m
 
 `transient_merge_is_explicit_and_exclusions_stay_in_system` checks that merging versions requires an explicit instruction, orders numeric versions correctly and never removes an identically coded member of another system.
 
-`transient_deprecation_warns_without_removing_membership` distinguishes a deprecated member warning from draft resource information. A positive membership result is not an endorsement of a code for new clinical use.
+`transient_deprecation_warns_without_removing_membership` checks that expansion preserves a member's deprecation marker and distinguishes a deprecated member warning from draft resource information. A positive membership result is not an endorsement of a code for new clinical use.
 
 `transient_supplements_are_additive_and_version_bound` checks the same translated display in expansion and validation, a typed property and refusals for extra codes, mismatched versions and attempts to alter activity.
 

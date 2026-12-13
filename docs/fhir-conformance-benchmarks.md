@@ -67,7 +67,7 @@ cargo build --bin sct
 benchmarks/fhir-validator-ci.sh --tx-general
 ```
 
-With [request-local terminology](commands/serve.md#request-local-terminology), 525 of 597 executed cases passed, 72 failed and three additional actions were skipped by mode. All 412 previous passes were retained. CI checks the number of passes for each name in `benchmarks/fixtures/fhir-validator-ci/general-passes.json` because two names occur twice. This suite exercises generic terminology resources beyond the supported SNOMED subset. It does not measure SNOMED ECL accuracy.
+With [request-local terminology](commands/serve.md#request-local-terminology), 533 of 597 executed cases passed, 64 failed and three additional actions were skipped by mode. All 412 previous passes were retained. CI checks the number of passes for each name in `benchmarks/fixtures/fhir-validator-ci/general-passes.json` because two names occur twice. This suite exercises generic terminology resources beyond the supported SNOMED subset. It does not measure SNOMED ECL accuracy.
 
 CI retains the full output under `target/fhir-validator/tx-general/`. The wrapper checks execution and report integrity. A successful wrapper exit can include interoperability failures: check `summary.json` for the actual results and `run-manifest.json` for the runner exit status.
 
