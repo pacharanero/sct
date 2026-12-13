@@ -150,6 +150,8 @@ a canonical with nothing after the pipe asserts nothing to disagree with. See th
 invariant under `R17` below and
 [`check_lookup_system`/`check_lookup_version`/`check_system_versions`](../../src/commands/serve/ops.rs).
 
+For installed SNOMED ValueSet operations, accept the ecosystem runner's `system-version` `valueUri` only for `http://snomed.info/sct|<non-empty version>`. Compare the complete identifier against the release metadata. Check every inline include and exclude version before calculating membership. A shared version check precedes the batch loop. The runner may attach one well-formed correlation `uuid` to an inline resource. It cannot select a release.
+
 Ontoserver can host multiple editions and versions concurrently and route requests accordingly.
 `sct serve` is explicitly single-edition. A multi-instance deployment (one process per edition)
 behind a reverse proxy is the intended pattern for multi-edition use.

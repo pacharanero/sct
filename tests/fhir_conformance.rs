@@ -2567,6 +2567,108 @@ fn operation_boundary_rejects_unknown_and_malformed_query_parameters() {
 }
 
 #[test]
+fn installed_inline_versions_are_enforced_before_expansion_and_validation() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let system = "http://snomed.info/sct";
+    let loaded = "2026-01-01";
+    let pin = |v: &str| json!({"name":"system-version","valueUri":format!("{system}|{v}")});
+    let tree = json!({"include":[{"system":system,"version":loaded,"filter":[{"property":"constraint","op":"=","value":"<<73211009"}]}]});
+    let post = |op: &str, compose: &Value, mut controls: Vec<Value>| {
+        controls.push(json!({"name":"valueSet","resource":{"resourceType":"ValueSet","status":"active","version":"definition-2","compose":compose}}));
+        let subject = vec![
+            json!({"name":"system","valueUri":system}),
+            json!({"name":"code","valueCode":"46635009"}),
+        ];
+        match op {
+            "expand"=>controls.push(json!({"name":"includeDefinition","valueBoolean":true})),
+            "validate-code"=>controls.extend(subject),
+            "batch-validate-code"=>controls.push(json!({"name":"validation","resource":{"resourceType":"Parameters","parameter":subject}})),
+            _=>unreachable!(),
+        }
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/${op}"),
+            &operation_parameters(controls),
+        )
+    };
+    let uuid = json!({"name":"uuid","valueUuid":"urn:uuid:00000000-0000-4000-8000-000000000001"});
+    for op in ["expand", "validate-code", "batch-validate-code"] {
+        let (status, out) = post(op, &tree, vec![pin(loaded), uuid.clone()]);
+        assert_eq!(status, 200, "{op}: {out}");
+        if op == "expand" {
+            assert_eq!(out["compose"], tree);
+            assert!(codes(&out).iter().any(|code| code == "46635009"));
+        } else {
+            let result = if op == "validate-code" {
+                &out
+            } else {
+                &out["parameter"][0]["resource"]
+            };
+            assert_eq!(
+                result_parameter(result, "result").unwrap()["valueBoolean"],
+                true,
+                "{out}"
+            );
+        }
+        let mut wrong = tree.clone();
+        wrong["include"][0]["version"] = json!("2099-01-01");
+        let (status, err) = post(op, &wrong, vec![pin(loaded), uuid.clone()]);
+        assert_refusal(status, &err, "include[0].version", op);
+        assert!(err["issue"][0]["expression"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("compose.include[0].version"));
+        let (status, err) = post(op, &tree, vec![pin(loaded), pin("2099-01-01")]);
+        assert_refusal(status, &err, "system-version", op);
+        let other = json!({"include":[{"system":system,"version":loaded,"concept":[{"code":"46635009"}]}],"exclude":[{"system":system,"version":"2099-01-01","concept":[{"code":"73211009"}]}]});
+        let (status, err) = post(op, &other, vec![]);
+        assert_refusal(status, &err, "exclude[0].version", op);
+    }
+    assert_eq!(post("expand", &tree, vec![uuid.clone(), uuid]).0, 400);
+    assert_eq!(
+        post(
+            "validate-code",
+            &tree,
+            vec![json!({"name":"uuid","valueUuid":"not-a-uuid"})]
+        )
+        .0,
+        400
+    );
+    for bad in [
+        json!(null),
+        json!(123),
+        json!(""),
+        json!(" 2026-01-01"),
+        json!("2026-01-01|other"),
+    ] {
+        let mut invalid = tree.clone();
+        invalid["include"][0]["version"] = bad;
+        assert_eq!(post("expand", &invalid, vec![]).0, 400);
+    }
+    for bad in [
+        pin(""),
+        pin("2026-01-01#other"),
+        pin("2026-01-01|other"),
+        json!({"name":"system-version","valueUri":"http://example.org/other|2026-01-01"}),
+        json!({"name":"system-version","valueString":format!("{system}|{loaded}")}),
+    ] {
+        assert_eq!(post("expand", &tree, vec![bad]).0, 400);
+    }
+    let (status, err) = post(
+        "validate-code",
+        &tree,
+        vec![
+            pin(loaded),
+            json!({"name":"systemVersion","valueString":"2099-01-01"}),
+        ],
+    );
+    assert_refusal(status, &err, "systemVersion", "validate-code");
+}
+
+#[test]
 fn inline_valuesets_share_expansion_and_membership_semantics() {
     let base = start_server();
     let agent = conformance_agent();
@@ -2769,7 +2871,7 @@ fn inline_valuesets_share_expansion_and_membership_semantics() {
                 "status": "active",
                 "compose": {"include": [{
                     "system": "http://snomed.info/sct",
-                    "version": "2026-01-01"
+                    "version": "2099-01-01"
                 }]}
             }),
             ".version",

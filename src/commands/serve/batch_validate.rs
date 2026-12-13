@@ -71,14 +71,13 @@ pub(super) async fn handle(
         )?;
         validate_operation_values(OperationKind::ValueSetValidateCode, &shared.params)?;
         if shared.params.iter().any(|(k, _)| {
-            k != "url"
+            !matches!(k.as_str(), "url" | "system-version")
                 && (resources.is_empty()
                     || !matches!(
                         k.as_str(),
                         "valueSetVersion"
                             | "default-valueset-version"
                             | "useSupplement"
-                            | "system-version"
                             | "check-system-version"
                             | "force-system-version"
                             | "displayLanguage"
@@ -93,7 +92,13 @@ pub(super) async fn handle(
                     "lenient display checks require transient resources",
                 ));
             }
-            Target::resolve(&registry, url, shared.inline_value_set.take())?
+            check_installed_validation_versions(version.as_deref(), &shared.params)?;
+            Target::resolve(
+                &registry,
+                url,
+                shared.inline_value_set.take(),
+                version.as_deref(),
+            )?
         } else {
             Target::Transient(Box::new(transient::Set::new(
                 &shared.params,
@@ -224,12 +229,13 @@ impl Target<'_> {
         registry: &ValueSetRegistry,
         url: Option<&str>,
         inline: Option<Value>,
+        loaded_version: Option<&str>,
     ) -> Result<Self, FhirError> {
         if let Some(v) = inline {
             if url.is_some() {
                 return Err(FhirError::invalid("conflicting ValueSet selectors: supply either `url` or inline `valueSet`, not both"));
             }
-            let set = parse_inline_value_set(v)?;
+            let set = parse_inline_value_set(v, loaded_version)?;
             return Ok(match set.target {
                 InlineValueSetTarget::Members(m) => {
                     Self::Members(m.into_iter().map(|(id, _)| id).collect(), set.canonical)
@@ -262,11 +268,7 @@ impl Target<'_> {
     ) -> Result<Value, FhirError> {
         let params = &input.params;
         ops::check_lookup_system(param(params, "system"))?;
-        ops::check_lookup_version_against(
-            version,
-            "systemVersion",
-            param(params, "systemVersion"),
-        )?;
+        check_installed_validation_versions(version, params)?;
         let code = param(params, "code")
             .ok_or_else(|| FhirError::invalid("`code` parameter is required"))?;
         validate_any(

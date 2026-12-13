@@ -1037,7 +1037,7 @@ async fn expand(
     let include_definition = flag(&params, "includeDefinition");
 
     if let Some(value_set) = input.inline_value_set {
-        let value_set = match parse_inline_value_set(value_set) {
+        let value_set = match parse_inline_value_set(value_set, st.release_version.as_deref()) {
             Ok(value_set) => value_set,
             Err(e) => return fhir_err(e),
         };
@@ -1405,6 +1405,7 @@ async fn vs_validate_code(
         &st.registry,
         param(params, "url"),
         input.inline_value_set.take(),
+        st.release_version.as_deref(),
     ) {
         Ok(target) => target,
         Err(e) => return fhir_err(e),
@@ -1729,34 +1730,31 @@ fn run_operation(
                 return (e.status, e.outcome());
             }
             match (param(&params, "code"), param(&params, "url")) {
-                (Some(code), Some(url)) => ops::check_lookup_version_against(
-                    release_version,
-                    "systemVersion",
-                    param(&params, "systemVersion"),
-                )
-                .and_then(|()| {
-                    if let Some(vs) = registry.resolve_url(url) {
-                        let members: std::collections::HashSet<String> =
-                            vs.members.iter().map(|(id, _)| id.clone()).collect();
-                        ops::validate_code_in_set(
-                            conn,
-                            &members,
-                            code,
-                            &vs.canonical_url,
-                            param(&params, "display"),
-                        )
-                    } else if let Some(ecl) = parse_implicit_ecl(url) {
-                        ops::validate_code_in_ecl(
-                            conn,
-                            &ecl,
-                            code,
-                            Some(deadline),
-                            param(&params, "display"),
-                        )
-                    } else {
-                        Err(FhirError::not_found(format!("ValueSet '{url}' not found")))
-                    }
-                }),
+                (Some(code), Some(url)) => {
+                    check_installed_validation_versions(release_version, &params).and_then(|()| {
+                        if let Some(vs) = registry.resolve_url(url) {
+                            let members: std::collections::HashSet<String> =
+                                vs.members.iter().map(|(id, _)| id.clone()).collect();
+                            ops::validate_code_in_set(
+                                conn,
+                                &members,
+                                code,
+                                &vs.canonical_url,
+                                param(&params, "display"),
+                            )
+                        } else if let Some(ecl) = parse_implicit_ecl(url) {
+                            ops::validate_code_in_ecl(
+                                conn,
+                                &ecl,
+                                code,
+                                Some(deadline),
+                                param(&params, "display"),
+                            )
+                        } else {
+                            Err(FhirError::not_found(format!("ValueSet '{url}' not found")))
+                        }
+                    })
+                }
                 _ => Err(FhirError::invalid(
                     "missing required parameters 'code' and 'url'".to_string(),
                 )),
@@ -2574,6 +2572,13 @@ fn parse_operation_parameters(
         // Narrow wire compatibility for HL7 ecosystem R5-to-R4 requests.
         // Validate both lexical forms; never erase a canonical version or fragment.
         let compatible = match (operation, name, kind) {
+            (
+                OperationKind::Expand
+                | OperationKind::ExpandInstance
+                | OperationKind::ValueSetValidateCode,
+                "system-version",
+                "valueUri",
+            ) => value.as_str().and_then(snomed_pin_version).is_some(),
             (OperationKind::ValueSetValidateCode, "systemVersion", "valueCode") => true,
             (OperationKind::Expand | OperationKind::ExpandInstance, "property", "valueString") => {
                 true
@@ -2715,8 +2720,12 @@ fn parse_operation_parameters(
         }
     }
 
-    if uuid && resources.is_empty() {
-        return Err(FhirError::invalid("uuid requires tx-resource"));
+    // The HL7 runner also tags inline definitions with a correlation UUID.
+    // It is not a selector, cache key or alternative to checking the version.
+    if uuid && resources.is_empty() && inline_value_set.is_none() {
+        return Err(FhirError::invalid(
+            "uuid requires tx-resource or inline valueSet",
+        ));
     }
     let mut input = OperationInput {
         subject: None,
@@ -3014,7 +3023,10 @@ struct InlineValueSet {
 /// Parse the inline ValueSet forms that map exactly to existing server
 /// semantics: the whole loaded SNOMED code system, one ECL constraint, or an
 /// extensional list of SNOMED concepts with optional explicit exclusions.
-fn parse_inline_value_set(value: serde_json::Value) -> Result<InlineValueSet, FhirError> {
+fn parse_inline_value_set(
+    value: serde_json::Value,
+    loaded_version: Option<&str>,
+) -> Result<InlineValueSet, FhirError> {
     let invalid = |message: String| {
         FhirError::invalid(message).at("Parameters.parameter.where(name='valueSet').resource")
     };
@@ -3172,8 +3184,10 @@ fn parse_inline_value_set(value: serde_json::Value) -> Result<InlineValueSet, Fh
         })?,
     };
 
+    let parse_group =
+        |group, kind, index| inline_compose_group(group, kind, index, loaded_version, &invalid);
     if includes.len() == 1 && excludes.is_empty() {
-        let include = inline_compose_group(&includes[0], "include", 0, &invalid)?;
+        let include = parse_group(&includes[0], "include", 0)?;
         if let InlineComposeGroup::Ecl(ecl) = include {
             return Ok(InlineValueSet {
                 target: InlineValueSetTarget::Ecl(Some(ecl)),
@@ -3193,7 +3207,7 @@ fn parse_inline_value_set(value: serde_json::Value) -> Result<InlineValueSet, Fh
     let mut members: Vec<(String, String)> = Vec::new();
     let mut includes_all = false;
     for (index, group) in includes.iter().enumerate() {
-        match inline_compose_group(group, "include", index, &invalid)? {
+        match parse_group(group, "include", index)? {
             InlineComposeGroup::Members(group_members) => {
                 for member in group_members {
                     if !members.iter().any(|(code, _)| code == &member.0) {
@@ -3214,7 +3228,7 @@ fn parse_inline_value_set(value: serde_json::Value) -> Result<InlineValueSet, Fh
     let mut excludes_all = false;
     let mut excluded = std::collections::HashSet::new();
     for (index, group) in excludes.iter().enumerate() {
-        match inline_compose_group(group, "exclude", index, &invalid)? {
+        match parse_group(group, "exclude", index)? {
             InlineComposeGroup::Members(group_members) => {
                 excluded.extend(group_members.into_iter().map(|(code, _)| code));
             }
@@ -3259,6 +3273,7 @@ fn inline_compose_group<F>(
     value: &serde_json::Value,
     kind: &str,
     index: usize,
+    loaded_version: Option<&str>,
     invalid: &F,
 ) -> Result<InlineComposeGroup, FhirError>
 where
@@ -3271,7 +3286,7 @@ where
     })?;
     if let Some(field) = group
         .keys()
-        .find(|field| !matches!(field.as_str(), "system" | "concept" | "filter"))
+        .find(|field| !matches!(field.as_str(), "system" | "version" | "concept" | "filter"))
     {
         return Err(invalid(format!(
             "inline `valueSet.compose.{kind}[{index}].{field}` is not supported"
@@ -3283,6 +3298,25 @@ where
             "inline `valueSet.compose.{kind}[{index}].system` must be {}",
             fhir::SNOMED_SYSTEM
         )));
+    }
+    // The ValueSet's own version is unrelated. Each group selects a release
+    // of the installed CodeSystem, including groups that only exclude codes.
+    if let Some(version) = group.get("version") {
+        let field = format!("valueSet.compose.{kind}[{index}].version");
+        let path = format!(
+            "Parameters.parameter.where(name='valueSet').resource.compose.{kind}[{index}].version"
+        );
+        let requested = version
+            .as_str()
+            .filter(|v| valid_installed_version(v))
+            .ok_or_else(|| {
+                FhirError::invalid(format!(
+                    "inline `{field}` requires a non-empty release identifier"
+                ))
+                .at(&path)
+            })?;
+        ops::check_lookup_version_against(loaded_version, &field, Some(requested))
+            .map_err(|e| e.at(path))?;
     }
     let concepts = group.get("concept");
     let filters = group.get("filter");
@@ -3637,6 +3671,34 @@ fn unsupported_validate_code_input(params: &[(String, String)]) -> Option<FhirEr
     })
 }
 
+fn valid_installed_version(version: &str) -> bool {
+    !version.contains(['|', '#']) && valid_fhir_uri(version)
+}
+
+/// The ecosystem runner serialises this versioned canonical as valueUri.
+/// Never infer an edition from the date suffix of a SNOMED version URI.
+fn snomed_pin_version(pin: &str) -> Option<&str> {
+    let (system, version) = pin.split_once('|')?;
+    (system == fhir::SNOMED_SYSTEM && valid_installed_version(version)).then_some(version)
+}
+
+/// Validate both the version of the submitted Coding and every system pin.
+/// The installed database serves one release, so none may override another.
+fn check_installed_validation_versions(
+    loaded: Option<&str>,
+    params: &[(String, String)],
+) -> Result<(), FhirError> {
+    ops::check_lookup_version_against(loaded, "systemVersion", param(params, "systemVersion"))?;
+    for (name, pin) in params.iter().filter(|(name, _)| name == "system-version") {
+        let version = snomed_pin_version(pin).ok_or_else(|| {
+            FhirError::invalid("`system-version` requires http://snomed.info/sct|<version>")
+                .at(name)
+        })?;
+        ops::check_lookup_version_against(loaded, name, Some(version)).map_err(|e| e.at(name))?;
+    }
+    Ok(())
+}
+
 /// Refuse a `ValueSet/$validate-code` request this server cannot honour
 /// (roadmap `R17b-validate-code`), the same treatment
 /// [`unsupported_validate_code_input`] gives the `CodeSystem` form:
@@ -3653,7 +3715,6 @@ fn unsupported_vs_validate_code_input(params: &[(String, String)]) -> Option<Fhi
         "lenient-display-validation",
         "useSupplement",
         "default-valueset-version",
-        "system-version",
         "force-system-version",
         "check-system-version",
     ] {
@@ -3906,6 +3967,40 @@ mod tests {
             ]
         );
         assert!(version_pins(&[]).is_empty());
+    }
+
+    #[test]
+    fn installed_version_pins_require_the_exact_edition_and_release() {
+        let requested = "http://snomed.info/xsct/111111111/version/20260101";
+        let pin = vec![(
+            "system-version".into(),
+            format!("{}|{requested}", fhir::SNOMED_SYSTEM),
+        )];
+        let inline = serde_json::json!({"resourceType":"ValueSet","status":"active","compose":{
+            "include":[{"system":fhir::SNOMED_SYSTEM,"version":requested}]
+        }});
+        for (loaded, accepted) in [
+            (Some(requested), true),
+            (
+                Some("http://snomed.info/xsct/222222222/version/20260101"),
+                false,
+            ),
+            (
+                Some("http://snomed.info/sct/111111111/version/20260101"),
+                false,
+            ),
+            (Some("20260101"), false),
+            (None, false),
+        ] {
+            assert_eq!(
+                check_installed_validation_versions(loaded, &pin).is_ok(),
+                accepted
+            );
+            assert_eq!(
+                parse_inline_value_set(inline.clone(), loaded).is_ok(),
+                accepted
+            );
+        }
     }
 
     #[test]

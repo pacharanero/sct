@@ -143,6 +143,8 @@ The nested expansion, definition and supplement tests check typed properties in 
 
 `transient_full_validation_checks_alternatives_outside_the_composition` checks an alternative coding against its supplied CodeSystem even when that system is outside the ValueSet. A valid member cannot hide a second coding with an unknown code or a wrong display.
 
+`installed_version_pins_require_the_exact_edition_and_release` and `installed_inline_versions_are_enforced_before_expansion_and_validation` check that each SNOMED version supplied for an inline group or validation request agrees with the loaded release. A matching date in another edition, missing provenance, a conflicting exclusion or a contradictory second pin cannot authorise evaluation. A shared mismatch rejects the entire batch.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.
