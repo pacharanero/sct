@@ -137,9 +137,15 @@ POST `ValueSet/$expand` or `ValueSet/$validate-code` with a `url` and repeated `
 {"system":"https://example.org/tree","filter":[{"property":"concept","op":"descendent-of","value":"root"}]}
 ```
 
-Results retain the first occurrence of each system and code. `compose.exclude` removes matches before paging. Set `compose.inactive=false` to exclude inactive codes from membership or `activeOnly=true` to omit them from an expansion. Cyclic imports, more than 16 ValueSets on one import path, more than 256 evaluations of sets, groups and filters, and unsupported constraints fail the request.
+Results retain the first occurrence of each system, version and code. `compose.exclude` removes matches before paging. Set `compose.inactive=false` to exclude inactive codes from membership or `activeOnly=true` to omit them from an expansion. Cyclic imports, more than 16 ValueSets on one import path, more than 256 evaluations of sets, groups and filters, and unsupported constraints fail the request.
 
-**Versions.** Select a ValueSet with `valueSetVersion` or import a canonical such as `https://example.org/set|3`. For each CodeSystem, `force-system-version` takes precedence over the group's `version`, which takes precedence over `system-version`. An unversioned exclusion inherits the selected system version. `check-system-version` verifies the selection. Supply these three controls as `valueCanonical`, for example `https://example.org/tree|1.2.x`. A numeric patch wildcard must match exactly one version. Missing, ambiguous or conflicting selections fail. These controls select supplied resources only.
+**Versions.** Select a ValueSet with `valueSetVersion` or import a canonical such as `https://example.org/set|3`. `default-valueset-version` supplies a fallback for an unpinned URL. For each CodeSystem, `force-system-version` takes precedence over the group's `version`, which takes precedence over `system-version`. `check-system-version` verifies the selection. Supply these controls as `valueCanonical`, for example `https://example.org/tree|1.2.x`.
+
+With a declared `semver` algorithm the server orders stable numeric triples, including matches for `1.x.x` and `1.2.x`. Unpinned ValueSets with plain numeric triples and no algorithm or extensions also default to the highest version. Pin other ambiguous selections explicitly. When includes select several versions of one CodeSystem, expansion entries carry their versions. An exclusion must identify the version if several are in use. These controls select supplied resources only.
+
+**Selection and display.** The standard `notSelectable` property marks abstract concepts. Set `abstract=false` to reject them in validation. Boolean filters support `=`, `in` and `not-in`. An absent property does not match `false`. A `CodeableConcept` validates if any coding matches, with each code checked against its own system, version and display.
+
+**Expansion shape.** `excludeNested=false` can nest children for a single whole-system or filtered include. Paging still counts individual codes. A child whose parent falls outside the page appears at the top level. Use `property` to return declared code, string or boolean properties with a URI.
 
 **Languages.** Set `displayLanguage` to a language tag or up to 16 comma-separated preferences in order, for example `de,en`. The default is the ValueSet's `language` when present. A matching designation can replace the CodeSystem display. Expansion falls back to the primary display if no translation matches. Validation only accepts supplied text in an allowed language. Use `includeDesignations=true` for alternatives, or filter with `designation` such as `urn:ietf:bcp:47|de` or a `system|code` use.
 
@@ -158,7 +164,7 @@ POST `ValueSet/$batch-validate-code` (alias `ValueSet/$batch-validate`) with one
 }
 ```
 
-For self-contained validation, supply [request-local terminology](#request-local-terminology) and select the ValueSet by URL. Set version controls and `displayLanguage` on the batch. Use a `coding`, a single-system `codeableConcept` or a `code` and `system` per item. `lenient-display-validation` on a transient batch turns display mismatches into warnings unless overridden on the item.
+For self-contained validation, supply [request-local terminology](#request-local-terminology) and select the ValueSet by URL. Set version controls and `displayLanguage` on the batch. Use a `coding`, a `codeableConcept` or a `code` and `system` per item. `lenient-display-validation` on a transient batch turns display mismatches into warnings unless overridden on the item.
 
 ## Batch requests
 

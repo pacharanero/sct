@@ -8,6 +8,7 @@ struct Resolver<'a, 'p> {
     resources: Vec<&'a Value>,
     systems: Vec<System<'a>>,
     pins: HashMap<&'p str, Pins<'p>>,
+    defaults: HashMap<&'p str, &'p str>,
     registry: &'p ValueSetRegistry,
     stack: Vec<&'a Value>,
     remaining: usize,
@@ -31,7 +32,33 @@ fn list(v: &Value) -> Result<&[Value], FhirError> {
         .ok_or_else(invalid)
 }
 
+// Only the stable numeric subset is ordered. Never compare versions as text.
+pub(super) fn numeric_version(v: &str) -> Option<[u64; 3]> {
+    let mut fields = v.split('.');
+    let mut parts = [0; 3];
+    for part in &mut parts {
+        let s = fields.next()?;
+        if (s.len() > 1 && s.starts_with('0')) || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *part = s.parse().ok()?;
+    }
+    fields.next().is_none().then_some(parts)
+}
+
+fn declared_semver(r: &Value) -> bool {
+    let coding = r.get("versionAlgorithmCoding").or_else(||r["extension"].as_array()?.iter().find(|e|e["url"]=="http://hl7.org/fhir/5.0/StructureDefinition/extension-CanonicalResource.versionAlgorithm")?.get("valueCoding"));
+    coding.is_some_and(|c| {
+        c["system"] == "http://hl7.org/fhir/version-algorithm" && c["code"] == "semver"
+    })
+}
+
 fn version_matches(actual: Option<&str>, expected: &str) -> bool {
+    if let Some(major) = expected.strip_suffix(".x.x") {
+        return actual
+            .and_then(numeric_version)
+            .is_some_and(|v| v[0].to_string() == major);
+    }
     if let Some(prefix) = expected.strip_suffix(".x") {
         let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
         if !prefix
@@ -74,7 +101,20 @@ impl<'a> Set<'a> {
             }
         }
         let mut pins: HashMap<&str, Pins> = HashMap::new();
+        let mut defaults = HashMap::new();
         for (key, value) in params {
+            if key == "default-valueset-version" {
+                let (uri, version) = value.split_once('|').ok_or_else(invalid)?;
+                if version.is_empty()
+                    || defaults.insert(uri, version).is_some()
+                    || !resources
+                        .iter()
+                        .any(|r| r["resourceType"] == "ValueSet" && r["url"] == uri)
+                {
+                    return Err(invalid());
+                }
+                continue;
+            }
             if !matches!(
                 key.as_str(),
                 "system-version" | "force-system-version" | "check-system-version"
@@ -96,6 +136,7 @@ impl<'a> Set<'a> {
             resources: resources.to_vec(),
             systems: vec![],
             pins,
+            defaults,
             registry,
             stack: vec![],
             remaining: 256,
@@ -129,7 +170,10 @@ impl<'a> Set<'a> {
         Ok(Self {
             definition,
             display_language: display_language.map(str::to_owned),
-            url: string(definition, "url")?,
+            url: match optional(definition, "version")? {
+                Some(v) => format!("{}|{v}", string(definition, "url")?),
+                None => string(definition, "url")?.to_owned(),
+            },
             systems: resolver.systems,
             members: order.iter().copied().collect(),
             order,
@@ -157,22 +201,50 @@ impl<'a> Resolver<'a, '_> {
         if embedded.is_some() && pin.is_some() && embedded != pin {
             return Err(invalid());
         }
-        let mut selected = None;
+        let requested = embedded.or(pin).or_else(|| {
+            if kind == "ValueSet" {
+                self.defaults.get(uri).copied()
+            } else {
+                None
+            }
+        });
+        let mut selected: Option<&Value> = None;
         for &r in &self.resources {
             if r["resourceType"] != kind || r["url"] != uri {
                 continue;
             }
-            if embedded
-                .or(pin)
-                .is_some_and(|v| !version_matches(r["version"].as_str(), v))
-            {
+            if requested.is_some_and(|v| !version_matches(r["version"].as_str(), v)) {
                 continue;
             }
-            if selected.replace(r).is_some() {
-                return Err(FhirError::invalid("ambiguous tx-resource version"));
+            if let Some(previous) = selected {
+                let ambiguous = || FhirError::invalid("ambiguous tx-resource version");
+                let numeric_default = kind == "ValueSet"
+                    && requested.is_none()
+                    && [previous, r].iter().all(|v| {
+                        v.get("versionAlgorithmCoding").is_none() && v.get("extension").is_none()
+                    });
+                if !(numeric_default || declared_semver(previous) && declared_semver(r)) {
+                    return Err(ambiguous());
+                }
+                let number = |v: &Value| {
+                    v["version"]
+                        .as_str()
+                        .and_then(numeric_version)
+                        .ok_or_else(ambiguous)
+                };
+                if number(previous)? > number(r)? {
+                    continue;
+                }
             }
+            selected = Some(r);
         }
-        let r = selected.ok_or_else(invalid)?;
+        let r = selected.ok_or_else(|| {
+            if kind == "ValueSet" {
+                FhirError::not_found(format!("ValueSet '{canonical}' not found in tx-resource"))
+            } else {
+                invalid()
+            }
+        })?;
         if r["status"] != "active"
             || r.get("modifierExtension").is_some()
             || r.get("implicitRules").is_some()
@@ -192,9 +264,17 @@ impl<'a> Resolver<'a, '_> {
             .and_then(|p| p.force)
             .or(optional(group, "version")?);
         // Unversioned exclusions share the system already selected for the
-        // corresponding include. Explicit conflicting editions still fail.
+        // corresponding include, but never guess between several versions.
         if exclusion && pin.is_none() {
-            if let Some(i) = self.systems.iter().position(|s| s.system == uri) {
+            let mut found = self
+                .systems
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.system == uri);
+            if let Some((i, _)) = found.next() {
+                if found.next().is_some() {
+                    return Err(FhirError::invalid("ambiguous exclusion version"));
+                }
                 return Ok(i);
             }
         }
@@ -205,13 +285,15 @@ impl<'a> Resolver<'a, '_> {
         {
             return Err(FhirError::invalid("check-system-version mismatch"));
         }
-        if let Some(i) = self.systems.iter().position(|s| s.system == uri) {
-            if !std::ptr::eq(cs, self.systems[i].source) {
-                return Err(FhirError::invalid(
-                    "conflicting CodeSystem versions in ValueSet",
-                ));
-            }
+        if let Some(i) = self.systems.iter().position(|s| std::ptr::eq(cs, s.source)) {
             return Ok(i);
+        }
+        if self
+            .systems
+            .iter()
+            .any(|s| s.system == uri && (s.version.is_none() || cs.get("version").is_none()))
+        {
+            return Err(invalid());
         }
         self.systems.push(System::new(cs)?);
         Ok(self.systems.len() - 1)
@@ -295,7 +377,7 @@ impl<'a> Resolver<'a, '_> {
             if let Some(filters) = group.get("filter") {
                 for filter in list(filters)? {
                     self.charge()?;
-                    let eligible = self.systems[i].hierarchy(filter)?;
+                    let eligible = self.systems[i].filter_codes(filter)?;
                     codes.retain(|code| eligible.contains(code));
                 }
             }
@@ -321,7 +403,35 @@ impl<'a> Resolver<'a, '_> {
 }
 
 impl<'a> System<'a> {
-    fn hierarchy(&self, filter: &Value) -> Result<HashSet<&'a str>, FhirError> {
+    fn filter_codes(&self, filter: &Value) -> Result<HashSet<&'a str>, FhirError> {
+        let property = string(filter, "property")?;
+        if self.boolean_properties.contains(property) {
+            if !only(filter, &["property", "op", "value"]) {
+                return Err(invalid());
+            }
+            let op = string(filter, "op")?;
+            let value = string(filter, "value")?;
+            if !matches!(op, "=" | "in" | "not-in")
+                || (op == "=" && value.contains(','))
+                || value
+                    .split(',')
+                    .any(|v| !matches!(v.to_ascii_lowercase().as_str(), "true" | "false"))
+            {
+                return Err(invalid());
+            }
+            let yes = value.split(',').any(|v| v == "true");
+            let no = value.split(',').any(|v| v == "false");
+            return Ok(self
+                .order
+                .iter()
+                .copied()
+                .filter(|code| {
+                    let present = boolean_property(self.concepts[code], property)
+                        .is_some_and(|v| if v { yes } else { no });
+                    present != (op == "not-in")
+                })
+                .collect());
+        }
         if !only(filter, &["property", "op", "_op", "value"])
             || !matches!(string(filter, "property")?, "concept" | "code")
             || self.property_hierarchy

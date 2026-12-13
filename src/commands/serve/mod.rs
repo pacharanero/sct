@@ -2091,6 +2091,7 @@ const SUBSUMES_PARAMETERS: &[OperationParameter] = &[
 ];
 
 const EXPAND_PARAMETERS: &[OperationParameter] = &[
+    operation_parameter("default-valueset-version", "valueCanonical", true),
     operation_parameter("url", "valueUri", false),
     operation_parameter("valueSet", "resource", false),
     operation_parameter("valueSetVersion", "valueString", false),
@@ -2117,6 +2118,7 @@ const EXPAND_PARAMETERS: &[OperationParameter] = &[
 ];
 
 const VALUE_SET_VALIDATE_CODE_PARAMETERS: &[OperationParameter] = &[
+    operation_parameter("default-valueset-version", "valueCanonical", true),
     operation_parameter("system-version", "valueCanonical", true),
     operation_parameter("force-system-version", "valueCanonical", true),
     operation_parameter("check-system-version", "valueCanonical", true),
@@ -2179,6 +2181,7 @@ impl OperationKind {
 /// primitives have been merged. Inline ValueSets remain typed JSON until the
 /// operation resolves their compose definition against its existing engine.
 struct OperationInput {
+    subject: Option<serde_json::Value>,
     resources: Vec<serde_json::Value>,
     params: Vec<(String, String)>,
     inline_value_set: Option<serde_json::Value>,
@@ -2259,6 +2262,13 @@ fn merge_coding(
         return Err(invalid("conflicting primitive or structured code/display"));
     }
     let mut selected = false;
+    let transient = transient_batch || !input.resources.is_empty();
+    if transient && validating {
+        if input.subject.is_some() {
+            return Err(invalid("supply only one of coding or codeableConcept"));
+        }
+        input.subject = Some(value.clone());
+    }
     for coding in codings {
         let obj = coding
             .as_object()
@@ -2289,6 +2299,18 @@ fn merge_coding(
             field("code", "valueCode")?.ok_or_else(|| invalid("valueCoding.code required"))?;
         let version = field("version", "valueString")?;
         let display = field("display", "valueString")?;
+        if transient && name == "codeableConcept" {
+            if param(&input.params, "system").is_some()
+                || param(&input.params, "systemVersion").is_some()
+            {
+                return Err(invalid(
+                    "conflicting CodeableConcept and primitive system or version",
+                ));
+            }
+            // Keep system, version and display attached to each alternative.
+            selected = true;
+            continue;
+        }
         if validating
             && name == "codeableConcept"
             && !transient_batch
@@ -2366,6 +2388,7 @@ fn parse_operation_parameters(
     validate_operation_query(operation, &params)?;
     if body.trim().is_empty() {
         return Ok(OperationInput {
+            subject: None,
             resources: Vec::new(),
             params,
             inline_value_set: None,
@@ -2635,6 +2658,7 @@ fn parse_operation_parameters(
         return Err(FhirError::invalid("uuid requires tx-resource"));
     }
     let mut input = OperationInput {
+        subject: None,
         resources,
         params,
         inline_value_set,
@@ -3410,6 +3434,11 @@ fn version_pins(params: &[(String, String)]) -> Vec<(&'static str, String)> {
 /// codes, so accepting and ignoring them cannot narrow or broaden anything -
 /// see the `CannotAffectResult` dispositions in `tests/fhir_conformance.rs`.
 fn unsupported_expand_input(params: &[(String, String)]) -> Option<FhirError> {
+    if param(params, "default-valueset-version").is_some() {
+        return Some(FhirError::invalid(
+            "`default-valueset-version` requires tx-resource",
+        ));
+    }
     const UNSUPPORTED: [(&str, &str); 6] = [
         ("valueSet", "supply a value set by `url` instead"),
         (
@@ -3548,6 +3577,7 @@ fn unsupported_validate_code_input(params: &[(String, String)]) -> Option<FhirEr
 /// datatypes and historical-date validation.
 fn unsupported_vs_validate_code_input(params: &[(String, String)]) -> Option<FhirError> {
     for key in [
+        "default-valueset-version",
         "system-version",
         "force-system-version",
         "check-system-version",

@@ -95,6 +95,8 @@ For structured FHIR inputs, `structured_coding_uses_the_same_validation_and_mapp
 
 `transient_hierarchy_imports_languages_and_pins_agree` checks that an exclusion in one system preserves the same code in another, rejects cyclic imports and distinguishes a German designation from an English display. `transient_nested_intersections_and_work_limits` checks nested intersections and refusal at the traversal limits. `transient_versions_are_shared_across_imports_and_batch_items` checks default, forced, conflicting and ambiguous version selections and the display returned by batch validation. These synthetic fixtures exercise supplied terminology only.
 
+`transient_overloaded_codes_keep_versions_and_alternatives_separate` tests that a version-specific exclusion cannot remove another version of the same code, and that reversing the order of alternatives preserves the valid coding. `transient_abstract_flags_and_nested_property_pages` distinguishes an absent boolean from false, checks refusal of abstract codes when requested and verifies that paging a hierarchy cannot reintroduce its parent.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

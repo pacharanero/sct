@@ -41,6 +41,7 @@ pub(super) async fn handle(
                     "url"
                     | "valueSet"
                     | "valueSetVersion"
+                    | "default-valueset-version"
                     | "system-version"
                     | "check-system-version"
                     | "force-system-version"
@@ -74,6 +75,7 @@ pub(super) async fn handle(
                     || !matches!(
                         k.as_str(),
                         "valueSetVersion"
+                            | "default-valueset-version"
                             | "system-version"
                             | "check-system-version"
                             | "force-system-version"
@@ -187,6 +189,7 @@ fn parse_item(entry: &Value, transient: bool) -> Result<(OperationInput, Option<
             Some(
                 "code" | "coding" | "codeableConcept" | "display" | "system" | "systemVersion",
             ) => entries.push(p),
+            Some("abstract") if transient => entries.push(p),
             _ => return Err(FhirError::invalid("unexpected validation parameter")),
         }
     }

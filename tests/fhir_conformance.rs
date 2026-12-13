@@ -969,6 +969,156 @@ fn transient_nested_intersections_and_work_limits() {
 }
 
 #[test]
+fn transient_abstract_flags_and_nested_property_pages() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let system = "urn:selectability";
+    let cs = json!({"resourceType":"CodeSystem","url":system,"status":"active","caseSensitive":true,"content":"complete",
+        "property":[{"code":"group","type":"boolean","uri":"http://hl7.org/fhir/concept-properties#notSelectable"}],
+        "concept":[{"code":"parent","property":[{"code":"group","valueBoolean":true}],"concept":[{"code":"child","property":[{"code":"group","valueBoolean":false}]},{"code":"unknown"}]}]});
+    let post = |op: &str, group: Value, mut extra: Vec<Value>| {
+        let vs = json!({"resourceType":"ValueSet","url":"urn:test","status":"active","compose":{"include":[group]}});
+        extra.extend([
+            json!({"name":"url","valueUri":"urn:test"}),
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"tx-resource","resource":vs}),
+        ]);
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/${op}"),
+            &operation_parameters(extra),
+        )
+    };
+    let all = json!({"system":system});
+    let mut controls = vec![
+        json!({"name":"property","valueString":"group"}),
+        json!({"name":"excludeNested","valueBoolean":false}),
+    ];
+    let (status, body) = post("expand", all.clone(), controls.clone());
+    assert_eq!(status, 200, "{body}");
+    let expansion = &body["expansion"];
+    assert_eq!(expansion["total"], 3);
+    let parent = &expansion["contains"][0];
+    assert_eq!(parent["abstract"], true);
+    assert_eq!(parent["contains"][0]["property"][0]["valueBoolean"], false);
+    assert!(parent["contains"][1].get("property").is_none());
+    controls.push(json!({"name":"offset","valueInteger":1}));
+    let (_, page) = post("expand", all.clone(), controls);
+    assert_eq!(page["expansion"]["identifier"], expansion["identifier"]);
+    assert_eq!(page["expansion"]["contains"][0]["code"], "child");
+    for (op, value, total) in [("=", "false", 1), ("not-in", "true", 2)] {
+        let (_, filtered) = post(
+            "expand",
+            json!({"system":system,"filter":[{"property":"group","op":op,"value":value}]}),
+            vec![],
+        );
+        assert_eq!(filtered["expansion"]["total"], total);
+        assert_eq!(filtered["expansion"]["contains"][0]["code"], "child");
+    }
+    for allowed in [true, false] {
+        let (status, body) = post(
+            "validate-code",
+            all.clone(),
+            vec![
+                json!({"name":"coding","valueCoding":{"system":system,"code":"parent"}}),
+                json!({"name":"abstract","valueBoolean":allowed}),
+            ],
+        );
+        assert_eq!(status, 200, "{body}");
+        assert!(body["parameter"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == allowed));
+    }
+}
+
+#[test]
+fn transient_overloaded_codes_keep_versions_and_alternatives_separate() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let system = "urn:overloaded";
+    let cs = |version: &str, display: &str| json!({"resourceType":"CodeSystem","url":system,"version":version,"status":"active","caseSensitive":true,"content":"complete","versionAlgorithmCoding":{"system":"http://hl7.org/fhir/version-algorithm","code":"semver"},"concept":[{"code":"x","display":display}]});
+    let vs = |version: &str, compose: Value| json!({"resourceType":"ValueSet","url":"urn:versions","version":version,"status":"active","compose":compose});
+    let selected = vs(
+        "1.0.0",
+        json!({"include":[{"system":system,"version":"1.9.0"},{"system":system,"version":"1.10.0"}],"exclude":[{"system":system,"version":"1.9.0","concept":[{"code":"x"}]}]}),
+    );
+    let latest = vs(
+        "2.0.0",
+        json!({"include":[{"system":system,"version":"1.x.x"}]}),
+    );
+    let post = |op: &str, mut extra: Vec<Value>| {
+        extra.push(json!({"name":"url","valueUri":"urn:versions"}));
+        for resource in [
+            selected.clone(),
+            latest.clone(),
+            cs("1.10.0", "New"),
+            cs("1.9.0", "Old"),
+        ] {
+            extra.push(json!({"name":"tx-resource","resource":resource}));
+        }
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/${op}"),
+            &operation_parameters(extra),
+        )
+    };
+    let pin = json!({"name":"default-valueset-version","valueCanonical":"urn:versions|1.0.0"});
+    let (status, page) = post("expand", vec![pin.clone()]);
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["expansion"]["total"], 1);
+    assert_eq!(page["expansion"]["contains"][0]["version"], "1.10.0");
+    let (_, latest) = post("expand", vec![]);
+    assert_eq!(latest["version"], "2.0.0");
+    assert_eq!(latest["expansion"]["contains"][0]["display"], "New");
+    let old = json!({"system":system,"version":"1.9.0","code":"x","display":"Old"});
+    let new = json!({"system":system,"version":"1.10.0","code":"x","display":"New"});
+    for (codings, valid) in [
+        (json!([old]), false),
+        (json!([old, new]), true),
+        (json!([new, old]), true),
+    ] {
+        let cc = json!({"coding":codings});
+        let (status, body) = post(
+            "validate-code",
+            vec![
+                pin.clone(),
+                json!({"name":"codeableConcept","valueCodeableConcept":cc}),
+            ],
+        );
+        assert_eq!(status, 200, "{body}");
+        let parts = body["parameter"].as_array().unwrap();
+        assert!(parts
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == valid));
+        assert!(parts
+            .iter()
+            .any(|p| p["name"] == "codeableConcept" && p["valueCodeableConcept"] == cc));
+        if valid {
+            assert!(parts
+                .iter()
+                .any(|p| p["name"] == "version" && p["valueString"] == "1.10.0"));
+        }
+    }
+    assert_eq!(
+        post(
+            "validate-code",
+            vec![
+                json!({"name":"codeableConcept","valueCodeableConcept":{"coding":[new]}}),
+                json!({"name":"coding","valueCoding":old})
+            ]
+        )
+        .0,
+        400
+    );
+}
+
+#[test]
 fn batch_validation_preserves_positions_and_rejects_selector_overrides() {
     use serde_json::json;
     let base = start_server();
