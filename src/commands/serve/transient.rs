@@ -7,6 +7,7 @@ use super::*;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 mod composition;
+mod display;
 mod supplement;
 mod unresolved;
 
@@ -396,7 +397,7 @@ impl Set<'_> {
             if let Some(mut parts) = selected {
                 let valid = !failures.iter().any(|i| i["severity"] == "error");
                 if valid {
-                    failures.retain(|i| i["severity"] != "information");
+                    failures.retain(|i| i["details"]["coding"][0]["code"] != "this-code-not-in-vs");
                 }
                 parts.push(json!({"name":"codeableConcept","valueCodeableConcept":subject}));
                 parts.extend(unknown);
@@ -629,27 +630,15 @@ impl Set<'_> {
             ));
         }
         if let Some(c) = source.concepts.get(code) {
-            if let Some((display, lang)) = source.display(c, language) {
+            if let Some(chosen) = source.display(c, language) {
+                let display = chosen.0;
                 parts.push(json!({"name":"display","valueString":display}));
                 if let Some(given) = display_input {
-                    let allowed = |tag: &str| {
-                        language
-                            .is_none_or(|l| l.split(',').any(|p| language_matches(p.trim(), tag)))
-                    };
-                    let primary = c["display"] == given && allowed(source.language);
-                    let synonym = source.values(c, "designation").any(|d| {
-                        d["value"] == given
-                            && allowed(d["language"].as_str().unwrap_or(source.language))
-                    });
-                    if !primary && !synonym {
-                        valid &= lenient;
-                        let id = if given.split_whitespace().eq(display.split_whitespace()) {
-                            "Display_Name_WS_for__should_be_one_of__instead_of"
-                        } else {
-                            "Display_Name_for__should_be_one_of__instead_of"
-                        };
-                        issues.push(issue(if lenient {"warning"}else{"error"},"invalid","invalid-display",id,&format!("{}display",candidate.path),
-                            format!("Wrong Display Name '{given}' for {system}#{code}. Valid display is '{display}' ({lang}) (for the language(s) '{}')",language.unwrap_or("--"))));
+                    if let Some(problem) =
+                        source.display_issue(c, chosen, given, language, lenient, &candidate.path)
+                    {
+                        valid &= problem["severity"] != "error";
+                        issues.push(problem);
                     }
                 }
             } else if display_input.is_some() {
@@ -1183,7 +1172,11 @@ fn validation_result(mut parts: Vec<Value>, issues: Vec<Value>, valid: bool) -> 
     if !issues.is_empty() {
         let messages = issues
             .iter()
-            .filter(|i| i["severity"] != "information")
+            .filter(|i| {
+                let kind = &i["details"]["coding"][0]["code"];
+                (i["severity"] != "information" || *kind == "invalid-display")
+                    && !(i["severity"] == "warning" && *kind == "vs-invalid")
+            })
             .filter_map(|i| i["details"]["text"].as_str())
             .collect::<Vec<_>>()
             .join("; ");

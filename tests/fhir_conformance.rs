@@ -1088,6 +1088,43 @@ fn transient_language_precedence_and_unsupported_extensions() {
 }
 
 #[test]
+fn transient_default_language_fallback_is_explicit() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:lang","status":"active","content":"complete","caseSensitive":true,"language":"en","concept":[{"code":"a","display":"Tree","designation":[{"language":"en","value":"Sapling"},{"language":"fr","value":"Arbre"}]}]});
+    let vs = json!({"resourceType":"ValueSet","url":"urn:set","status":"active","compose":{"include":[{"system":"urn:lang"}]}});
+    for (language, text, result, severity) in [
+        ("de", "Tree", true, "information"),
+        ("de", "Sapling", true, "information"),
+        ("de", "Arbre", false, "error"),
+        ("fr", "Tree", false, "error"),
+    ] {
+        let entries = vec![
+            json!({"name":"url","valueUri":"urn:set"}),
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"tx-resource","resource":vs}),
+            json!({"name":"displayLanguage","valueCode":language}),
+            json!({"name":"codeableConcept","valueCodeableConcept":{"coding":[{"system":"urn:lang","code":"a","display":text}]}}),
+        ];
+        let (status, body) = fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$validate-code"),
+            &operation_parameters(entries),
+        );
+        assert_eq!(status, 200, "{body}");
+        let parts = body["parameter"].as_array().unwrap();
+        assert!(parts
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == result));
+        let issue = &parts.iter().find(|p| p["name"] == "issues").unwrap()["resource"]["issue"][0];
+        assert_eq!(issue["severity"], severity);
+        assert_eq!(issue["expression"][0], "CodeableConcept.coding[0].display");
+    }
+}
+
+#[test]
 fn transient_missing_dependency_never_uses_partial_membership() {
     use serde_json::json;
     let base = start_server();

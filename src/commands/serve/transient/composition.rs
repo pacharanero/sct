@@ -104,9 +104,10 @@ fn expansion_options(compose: &Value) -> Result<ExpansionOptions<'_>, FhirError>
 fn validate_languages(list: &str) -> Result<(), FhirError> {
     for (i, tag) in list.split(',').map(str::trim).enumerate() {
         if i >= 16 || (tag != "*" && language_tag(tag).is_err()) {
-            return Err(FhirError::invalid(
-                "expected up to 16 unweighted language preferences",
-            ));
+            let mut error = FhirError::invalid(format!("Invalid displayLanguage: '{list}'"));
+            error.code = "processing";
+            error.terminology = Some(("invalid-display", "INVALID_DISPLAY_NAME"));
+            return Err(error);
         }
     }
     Ok(())
@@ -517,7 +518,7 @@ impl<'a> Resolver<'a, '_> {
         system.version_origin = match (forced, declared, default) {
             (Some(v), _, _) => Some((declared.unwrap_or_default().to_owned(), v.to_owned())),
             (_, None, Some(v)) => Some((String::new(), v.to_owned())),
-            (_, None, None) => Some((String::new(), String::new())),
+            (_, None, None) => Some((String::new(), requested.unwrap_or_default().to_owned())),
             _ => None,
         };
         system.failed_check = failed_check.map(str::to_owned);
