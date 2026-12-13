@@ -93,6 +93,8 @@ For structured FHIR inputs, `structured_coding_uses_the_same_validation_and_mapp
 
 `transient_value_sets_agree_on_membership_paging_and_versions` checks explicit version resolution, membership, exclusions and activity filtering across request-local expansion and validation. It exercises missing, ambiguous and unsupported definitions and checks that a subsequent request cannot resolve the supplied ValueSet.
 
+`transient_hierarchy_imports_languages_and_pins_agree` checks that an exclusion in one system preserves the same code in another, rejects cyclic imports and distinguishes a German designation from an English display. `transient_nested_intersections_and_work_limits` checks nested intersections and refusal at the traversal limits. `transient_versions_are_shared_across_imports_and_batch_items` checks default, forced, conflicting and ambiguous version selections and the display returned by batch validation. These synthetic fixtures exercise supplied terminology only.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

@@ -6,6 +6,7 @@
 use super::*;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+mod composition;
 
 pub(super) fn valid_uuid(value: &Value) -> bool {
     value
@@ -25,13 +26,22 @@ pub(super) fn valid_uuid(value: &Value) -> bool {
 
 pub(crate) struct Set<'a> {
     url: &'a str,
+    display_language: Option<String>,
+    systems: Vec<System<'a>>,
+    members: HashSet<Member<'a>>,
+    order: Vec<Member<'a>>,
+    definition: &'a Value,
+}
+
+type Member<'a> = (usize, &'a str);
+
+struct System<'a> {
     system: &'a str,
     version: Option<&'a str>,
     language: &'a str,
+    property_hierarchy: bool,
     concepts: HashMap<&'a str, &'a Value>,
-    members: HashSet<&'a str>,
     order: Vec<&'a str>,
-    definition: &'a Value,
     source: &'a Value,
 }
 
@@ -51,73 +61,68 @@ fn only(v: &Value, keys: &[&str]) -> bool {
         .is_some_and(|o| o.keys().all(|k| keys.contains(&k.as_str())))
 }
 
-impl<'a> Set<'a> {
-    pub(super) fn new(
-        selector: Option<&str>,
-        resources: &[&'a Value],
-        registry: &ValueSetRegistry,
-    ) -> Result<Self, FhirError> {
-        if resources.len() > 64 {
-            return Err(invalid());
-        }
-        let mut index = HashMap::new();
-        for &resource in resources {
-            let kind = string(resource, "resourceType")?;
-            let uri = string(resource, "url")?;
-            let version = resource
-                .get("version")
-                .map(|_| string(resource, "version"))
-                .transpose()?;
-            if !matches!(kind, "ValueSet" | "CodeSystem")
-                || !valid_fhir_uri(uri)
-                || index.insert((kind, uri, version), resource).is_some()
-            {
-                return Err(invalid());
+impl<'a> System<'a> {
+    fn display(&self, c: &'a Value, language: Option<&str>) -> Option<(&'a str, &'a str)> {
+        let primary = c["display"].as_str().map(|d| (d, self.language));
+        for preference in language.unwrap_or("*").split(',').map(str::trim) {
+            if primary.is_some() && language_matches(preference, self.language) {
+                return primary;
+            }
+            for d in c["designation"].as_array().into_iter().flatten() {
+                let tag = d["language"].as_str().unwrap_or(self.language);
+                if language_matches(preference, tag) {
+                    return Some((d["value"].as_str()?, tag));
+                }
             }
         }
-        let resolve = |kind: &str, uri: &str, version: Option<&str>| {
-            let mut matches = index.iter().filter(|((k, u, v), _)| {
-                *k == kind && *u == uri && (version.is_none() || *v == version)
-            });
-            let (_, result) = matches.next().ok_or_else(invalid)?;
-            if matches.next().is_some() {
-                return Err(FhirError::invalid("ambiguous tx-resource version"));
+        primary
+    }
+
+    fn designations(
+        &self,
+        c: &Value,
+        display: Option<(&str, &str)>,
+        tags: &[String],
+    ) -> Vec<Value> {
+        let mut selected = vec![];
+        let translated = display.is_some_and(|(value, _)| c["display"] != value);
+        // With no explicit filter return the alternatives to the chosen display.
+        // An explicit selector can also ask for the chosen designation itself.
+        if translated && tags.is_empty() {
+            if let Some(original) = c["display"].as_str() {
+                selected.push(json!({"language":self.language,"value":original,"use":{
+                    "system":"http://terminology.hl7.org/CodeSystem/hl7TermMaintInfra","code":"preferredForLanguage"
+                }}));
             }
-            Ok(*result)
-        };
-        let vs = resolve("ValueSet", selector.ok_or_else(invalid)?, None)?;
-        let [group] = vs["compose"]["include"]
-            .as_array()
-            .ok_or_else(invalid)?
-            .as_slice()
-        else {
-            return Err(invalid());
-        };
-        let pin = group
-            .get("version")
-            .map(|_| string(group, "version"))
-            .transpose()?;
-        let cs = resolve("CodeSystem", string(group, "system")?, pin)?;
+        }
+        for d in c["designation"].as_array().into_iter().flatten() {
+            let lang = d["language"].as_str().unwrap_or(self.language);
+            if tags.is_empty() {
+                if translated
+                    && display.is_some_and(|(value, tag)| d["value"] == value && lang == tag)
+                {
+                    continue;
+                }
+            } else if !tags.iter().any(|tag| match tag.split_once('|') {
+                Some(("urn:ietf:bcp:47", l)) => language_matches(l, lang),
+                Some((system, usage)) => d["use"]["system"] == system && d["use"]["code"] == usage,
+                None => tag == "*" || language_matches(tag, lang),
+            }) {
+                continue;
+            }
+            selected.push(d.clone());
+        }
+        selected
+    }
+
+    fn new(cs: &'a Value) -> Result<Self, FhirError> {
         let system = string(cs, "url")?;
-        let url = string(vs, "url")?;
         if cs["resourceType"] != "CodeSystem"
-            || vs["resourceType"] != "ValueSet"
             || cs["content"] != "complete"
             || cs["caseSensitive"] != true
+            || cs.get("supplements").is_some()
             || !valid_fhir_uri(system)
-            || !valid_fhir_uri(url)
-            || selector != Some(url)
             || fhir::system_to_internal(system).is_some()
-            || registry.resolve_url(url).is_some()
-            || parse_implicit(url).is_some()
-            || [cs, vs].iter().any(|v| {
-                v.get("modifierExtension").is_some()
-                    || v.get("implicitRules").is_some()
-                    || v["status"] != "active"
-            })
-            || vs.get("expansion").is_some()
-            || !only(&vs["compose"], &["include", "exclude", "inactive"])
-            || !only(group, &["system", "version", "concept"])
         {
             return Err(invalid());
         }
@@ -130,6 +135,8 @@ impl<'a> Set<'a> {
             .map(|_| string(cs, "language"))
             .transpose()?
             .unwrap_or("und");
+        language_tag(language)?;
+        let mut property_hierarchy = false;
         let mut concepts = HashMap::new();
         let mut pending: Vec<_> = cs["concept"]
             .as_array()
@@ -152,6 +159,30 @@ impl<'a> Set<'a> {
             if concept.get("display").is_some() {
                 string(concept, "display")?;
             }
+            if let Some(designations) = concept.get("designation") {
+                for d in designations.as_array().ok_or_else(invalid)? {
+                    string(d, "value")?;
+                    if !only(d, &["language", "use", "value"]) {
+                        return Err(invalid());
+                    }
+                    if d.get("language").is_some() {
+                        language_tag(string(d, "language")?)?;
+                    }
+                    if let Some(usage) = d.get("use") {
+                        if !only(usage, &["system", "code", "display", "version"])
+                            || !valid_fhir_uri(string(usage, "system")?)
+                            || !valid_fhir_code(string(usage, "code")?)
+                        {
+                            return Err(invalid());
+                        }
+                        for key in ["display", "version"] {
+                            if usage.get(key).is_some() {
+                                string(usage, key)?;
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(properties) = concept.get("property") {
                 let mut seen = HashSet::new();
                 for property in properties.as_array().ok_or_else(invalid)? {
@@ -162,6 +193,7 @@ impl<'a> Set<'a> {
                         return Err(invalid());
                     }
                     match key {
+                        "parent" | "child" | "subsumedBy" => property_hierarchy = true,
                         "status" if !valid_fhir_code(string(property, "valueCode")?) => {
                             return Err(invalid())
                         }
@@ -182,104 +214,81 @@ impl<'a> Set<'a> {
                 );
             }
         }
-        let list = |group: &'a Value| -> Result<Vec<&'a str>, FhirError> {
-            let entries = group["concept"]
-                .as_array()
-                .filter(|a| !a.is_empty())
-                .ok_or_else(invalid)?;
-            entries
-                .iter()
-                .map(|item| {
-                    let code = string(item, "code")?;
-                    if !only(item, &["code"]) || !concepts.contains_key(code) {
-                        return Err(invalid());
-                    }
-                    Ok(code)
-                })
-                .collect()
-        };
-        if group.get("concept").is_some() {
-            order = list(group)?;
-        }
-        let mut members: HashSet<_> = order.iter().copied().collect();
-        if members.len() != order.len() {
-            return Err(invalid());
-        }
-        if let Some(excluded) = vs["compose"].get("exclude") {
-            for ex in excluded.as_array().ok_or_else(invalid)? {
-                if !only(ex, &["system", "concept"]) || ex["system"] != system {
-                    return Err(invalid());
-                }
-                for code in list(ex)? {
-                    members.remove(code);
-                }
-            }
-        }
-        if let Some(allow) = vs["compose"].get("inactive") {
-            if !allow.as_bool().ok_or_else(invalid)? {
-                members.retain(|code| !inactive(concepts[code]));
-            }
-        }
-        order.retain(|code| members.contains(code));
         Ok(Self {
             source: cs,
             order,
-            definition: vs,
-            url,
             system,
             version,
             language,
+            property_hierarchy,
             concepts,
-            members,
         })
     }
+}
 
+impl Set<'_> {
     pub(super) fn validate(
         &self,
         input: &OperationInput,
         lenient: bool,
     ) -> Result<Value, FhirError> {
         let get = |key| param(&input.params, key);
-        let system = self.system;
+        let (idx, source) = self
+            .systems
+            .iter()
+            .enumerate()
+            .find(|(_, s)| Some(s.system) == get("system"))
+            .ok_or_else(invalid)?;
         if input.params.iter().any(|(k, _)| {
             !matches!(
                 k.as_str(),
-                "url" | "system" | "systemVersion" | "code" | "display"
+                "url"
+                    | "system"
+                    | "systemVersion"
+                    | "code"
+                    | "display"
+                    | "displayLanguage"
+                    | "valueSetVersion"
+                    | "system-version"
+                    | "check-system-version"
+                    | "force-system-version"
             )
         }) {
             return Err(FhirError::invalid(
                 "unsupported transient validation control",
             ));
         }
-        if get("system") != Some(system)
-            || get("systemVersion").is_some_and(|v| Some(v) != self.version)
-        {
+        if get("systemVersion").is_some_and(|v| Some(v) != source.version) {
             return Err(FhirError::invalid(
                 "coding does not match the supplied CodeSystem and version",
             ));
         }
         let code = get("code").ok_or_else(|| FhirError::invalid("missing code"))?;
+        let language = self.display_language.as_deref();
         validate_any(
             code,
             get("display"),
             &input.alternatives,
-            |code, display| self.check(code, display, lenient),
+            |code, display| self.check(idx, code, display, lenient, language),
         )
     }
 
     fn check(
         &self,
+        idx: usize,
         code: &str,
         display_input: Option<&str>,
         lenient: bool,
+        language: Option<&str>,
     ) -> Result<Value, FhirError> {
-        let system = self.system;
-        let mut valid = self.members.contains(code);
+        let source = &self.systems[idx];
+        let system = source.system;
+        let mut valid = self.members.contains(&(idx, code));
         let mut parts = vec![
             json!({"name":"code","valueCode":code}),
             json!({"name":"system","valueUri":system}),
         ];
-        if let Some(version) = self.version {
+        if let Some(version) = source.version {
             parts.push(json!({"name":"version","valueString":version}));
         }
         let mut issues = Vec::new();
@@ -290,17 +299,25 @@ impl<'a> Set<'a> {
             issues.push(issue("error","code-invalid","not-in-vs","None_of_the_provided_codes_are_in_the_value_set_one","Coding.code",
                 format!("The provided code '{system}#{code}{label}' was not found in the value set '{}'",self.url)));
         }
-        if let Some(c) = self.concepts.get(code) {
-            if let Some(display) = c["display"].as_str() {
+        if let Some(c) = source.concepts.get(code) {
+            if let Some((display, lang)) = source.display(c, language) {
                 parts.push(json!({"name":"display","valueString":display}));
                 if let Some(given) = display_input {
-                    let synonym = c["designation"]
-                        .as_array()
-                        .is_some_and(|ds| ds.iter().any(|d| d["value"] == given));
-                    if given != display && !synonym {
+                    let allowed = |tag: &str| {
+                        language
+                            .is_none_or(|l| l.split(',').any(|p| language_matches(p.trim(), tag)))
+                    };
+                    let primary = c["display"] == given && allowed(source.language);
+                    let synonym = c["designation"].as_array().is_some_and(|ds| {
+                        ds.iter().any(|d| {
+                            d["value"] == given
+                                && allowed(d["language"].as_str().unwrap_or(source.language))
+                        })
+                    });
+                    if !primary && !synonym {
                         valid &= lenient;
                         issues.push(issue(if lenient {"warning"}else{"error"},"invalid","invalid-display","Display_Name_for__should_be_one_of__instead_of","Coding.display",
-                            format!("Wrong Display Name '{given}' for {system}#{code}. Valid display is '{display}' ({}) (for the language(s) '--')",self.language)));
+                            format!("Wrong Display Name '{given}' for {system}#{code}. Valid display is '{display}' ({lang}) (for the language(s) '{}')",language.unwrap_or("--"))));
                     }
                 }
             } else if display_input.is_some() {
@@ -352,6 +369,12 @@ impl<'a> Set<'a> {
             !matches!(
                 key.as_str(),
                 "url"
+                    | "system-version"
+                    | "check-system-version"
+                    | "force-system-version"
+                    | "valueSetVersion"
+                    | "displayLanguage"
+                    | "designation"
                     | "activeOnly"
                     | "excludeNested"
                     | "count"
@@ -365,11 +388,18 @@ impl<'a> Set<'a> {
             )));
         }
         let (count, offset, designations, _) = pagination(params)?;
+        let tags = params_all(params, "designation");
+        let designations = designations || !tags.is_empty();
+        let language = self.display_language.as_deref();
+        if tags.len() > 64 {
+            return Err(FhirError::invalid("too many designation selectors"));
+        }
         let active = flag(params, "activeOnly");
         let mut total = 0;
         let mut contains = Vec::new();
-        for code in &self.order {
-            let c = self.concepts[code];
+        for &(idx, code) in &self.order {
+            let source = &self.systems[idx];
+            let c = source.concepts[code];
             let retired = inactive(c);
             if active && retired {
                 continue;
@@ -378,9 +408,10 @@ impl<'a> Set<'a> {
             if total <= offset || contains.len() >= count {
                 continue;
             }
-            let mut item = json!({"system":self.system,"code":code});
-            if let Some(display) = c.get("display") {
-                item["display"] = display.clone();
+            let mut item = json!({"system":source.system,"code":code});
+            let chosen = source.display(c, language);
+            if let Some((display, _)) = chosen {
+                item["display"] = json!(display);
             }
             if retired {
                 item["inactive"] = json!(true);
@@ -392,8 +423,9 @@ impl<'a> Set<'a> {
                 item["abstract"] = json!(true);
             }
             if designations {
-                if let Some(ds) = c.get("designation") {
-                    item["designation"] = ds.clone();
+                let selected = source.designations(c, chosen, &tags);
+                if !selected.is_empty() {
+                    item["designation"] = Value::Array(selected);
                 }
             }
             contains.push(item);
@@ -402,6 +434,7 @@ impl<'a> Set<'a> {
         let mut result = json!({"resourceType":"ValueSet"});
         for key in [
             "id",
+            "language",
             "url",
             "version",
             "name",
@@ -423,14 +456,20 @@ impl<'a> Set<'a> {
         if flag(params, "includeDefinition") {
             result["compose"] = self.definition["compose"].clone();
         }
-        let used = self
-            .version
-            .map(|v| format!("{}|{v}", self.system))
-            .unwrap_or_else(|| self.system.to_string());
-        let mut controls = vec![
-            json!({"name":"excludeNested","valueBoolean":true}),
-            json!({"name":"used-codesystem","valueUri":used}),
-        ];
+        let mut controls = vec![json!({"name":"excludeNested","valueBoolean":true})];
+        for source in &self.systems {
+            let used = source
+                .version
+                .map(|v| format!("{}|{v}", source.system))
+                .unwrap_or_else(|| source.system.to_owned());
+            controls.push(json!({"name":"used-codesystem","valueUri":used}));
+        }
+        if let Some(language) = language {
+            controls.push(json!({"name":"displayLanguage","valueCode":language}));
+        }
+        for tag in &tags {
+            controls.push(json!({"name":"designation","valueString":tag}));
+        }
         for key in ["activeOnly", "includeDesignations"] {
             if param(params, key).is_some() {
                 controls.push(json!({"name":key,"valueBoolean":flag(params,key)}));
@@ -441,9 +480,12 @@ impl<'a> Set<'a> {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::digest(
             serde_json::to_vec(&(
-                "sct-flat-v1",
+                "sct-flat-v2",
                 self.definition,
-                self.source,
+                self.systems.iter().map(|s| s.source).collect::<Vec<_>>(),
+                &self.order,
+                language,
+                tags,
                 active,
                 designations,
             ))
@@ -469,6 +511,29 @@ impl<'a> Set<'a> {
         }
         Ok(result)
     }
+}
+
+fn language_tag(tag: &str) -> Result<&str, FhirError> {
+    if tag.len() > 64
+        || !tag.split('-').enumerate().all(|(i, part)| {
+            (1..=8).contains(&part.len())
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
+        })
+    {
+        return Err(FhirError::invalid("expected a single language tag"));
+    }
+    Ok(tag)
+}
+
+fn language_matches(requested: &str, actual: &str) -> bool {
+    requested == "*"
+        || actual.eq_ignore_ascii_case(requested)
+        || actual
+            .get(..requested.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(requested))
+            && actual.as_bytes().get(requested.len()) == Some(&b'-')
 }
 
 fn inactive(c: &Value) -> bool {

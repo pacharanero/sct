@@ -981,8 +981,10 @@ async fn expand(
         Err(e) => return fhir_err(e),
     };
     let params = input.params;
-    if let Some(e) = unsupported_expand_input(&params) {
-        return fhir_err(e);
+    if input.resources.is_empty() {
+        if let Some(e) = unsupported_expand_input(&params) {
+            return fhir_err(e);
+        }
     }
     if let Err(e) = validate_operation_values(OperationKind::Expand, &params) {
         return fhir_err(e);
@@ -991,7 +993,7 @@ async fn expand(
         let registry = st.registry.clone();
         return run_db(&st, move |_| {
             let resources = input.resources.iter().collect::<Vec<_>>();
-            transient::Set::new(param(&params, "url"), &resources, &registry)?.expand(&params)
+            transient::Set::new(&params, &resources, &registry)?.expand(&params)
         })
         .await;
     }
@@ -1340,8 +1342,10 @@ async fn vs_validate_code(
         Err(e) => return fhir_err(e),
     };
     let params = &input.params;
-    if let Some(e) = unsupported_vs_validate_code_input(params) {
-        return fhir_err(e);
+    if input.resources.is_empty() {
+        if let Some(e) = unsupported_vs_validate_code_input(params) {
+            return fhir_err(e);
+        }
     }
     if let Err(e) = validate_operation_values(OperationKind::ValueSetValidateCode, params) {
         return fhir_err(e);
@@ -1350,8 +1354,7 @@ async fn vs_validate_code(
         let registry = st.registry.clone();
         return run_db(&st, move |_| {
             let resources = input.resources.iter().collect::<Vec<_>>();
-            transient::Set::new(param(&input.params, "url"), &resources, &registry)?
-                .validate(&input, false)
+            transient::Set::new(&input.params, &resources, &registry)?.validate(&input, false)
         })
         .await;
     }
@@ -2114,6 +2117,9 @@ const EXPAND_PARAMETERS: &[OperationParameter] = &[
 ];
 
 const VALUE_SET_VALIDATE_CODE_PARAMETERS: &[OperationParameter] = &[
+    operation_parameter("system-version", "valueCanonical", true),
+    operation_parameter("force-system-version", "valueCanonical", true),
+    operation_parameter("check-system-version", "valueCanonical", true),
     operation_parameter("url", "valueUri", false),
     operation_parameter("context", "valueUri", false),
     operation_parameter("valueSet", "resource", false),
@@ -2204,6 +2210,7 @@ fn merge_coding(
     op: OperationKind,
     name: &str,
     value: &serde_json::Value,
+    transient_batch: bool,
 ) -> Result<(), FhirError> {
     let invalid = |reason: &str| FhirError::invalid(format!("`{name}`: {reason}"));
     let validating = matches!(
@@ -2284,6 +2291,7 @@ fn merge_coding(
         let display = field("display", "valueString")?;
         if validating
             && name == "codeableConcept"
+            && !transient_batch
             && input.resources.is_empty()
             && fhir::system_to_internal(system) != Some("snomed")
         {
@@ -2338,6 +2346,16 @@ fn parse_operation_input(
     method: &Method,
     raw_query: &str,
     body: &str,
+) -> Result<OperationInput, FhirError> {
+    parse_operation_parameters(operation, method, raw_query, body, false)
+}
+
+fn parse_operation_parameters(
+    operation: OperationKind,
+    method: &Method,
+    raw_query: &str,
+    body: &str,
+    transient_batch: bool,
 ) -> Result<OperationInput, FhirError> {
     let mut params = parse_query(raw_query)?;
     if !body.trim().is_empty() && method != Method::POST {
@@ -2623,7 +2641,8 @@ fn parse_operation_input(
         alternatives: Vec::new(),
     };
     for (name, value, location) in structured {
-        merge_coding(&mut input, operation, name, value).map_err(|e| e.at(location))?;
+        merge_coding(&mut input, operation, name, value, transient_batch)
+            .map_err(|e| e.at(location))?;
     }
     Ok(input)
 }
@@ -3528,6 +3547,15 @@ fn unsupported_validate_code_input(params: &[(String, String)]) -> Option<FhirEr
 /// `$lookup` and the `CodeSystem` form's refusal of structured POST-body
 /// datatypes and historical-date validation.
 fn unsupported_vs_validate_code_input(params: &[(String, String)]) -> Option<FhirError> {
+    for key in [
+        "system-version",
+        "force-system-version",
+        "check-system-version",
+    ] {
+        if param(params, key).is_some() {
+            return Some(FhirError::invalid(format!("`{key}` requires tx-resource")));
+        }
+    }
     const UNSUPPORTED: [(&str, &str); 6] = [
         ("valueSet", "supply a value set by `url` instead"),
         (

@@ -67,11 +67,11 @@ Those three builders are now corrected and covered through their live HTTP route
 
 ### Official terminology tests
 
-The pinned `general` run with request-local expansion and validation passed 40 tests, failed 557 and skipped three actions by mode. [Required test IDs](../benchmarks/fixtures/fhir-validator-ci/general-passes.json) are checked individually. Only add newly verified passes; do not regenerate this list automatically from a failing run.
+The pinned `general` run with request-local composition, language selection and version controls passed 112 tests, failed 485 and skipped three actions by mode. It retained all 40 previous passes. CI checks [required test IDs](../benchmarks/fixtures/fhir-validator-ci/general-passes.json) individually. Only add newly verified passes; do not regenerate this list automatically from a failing run.
 
 The earlier batch-only implementation passed both `batch` tests (2 passed, 595 failed, 3 mode skips). Replaying the earlier 48 datatype rejections with the compatible wire forms moved all 48 to the `tx-resource` check. Of the remaining failures, 573 first encountered transient resources outside batch, 20 encountered other unsupported controls and two concerned metadata. Multiple blockers can apply to the same request.
 
-The released runner calls `ValueSet/$batch-validate-code`. Inspecting its requests showed that the two batch cases need a self-contained pair of resources. For wider support, build a request-local index keyed by resource type, canonical URL and version, with explicit conflict checks. Resolve dependencies and detect cycles before evaluating membership or expansion. Budget both graph traversal and result sizes; reject unsupported filters, supplements, incomplete systems and unresolved versions. Never fall back to installed SNOMED content when an input cannot be interpreted. All 593 non-batch operations supplied a CodeSystem and ValueSet; two also supplied a ConceptMap. The biggest opportunity is shared transient resolution for validation and expansion, subject to the product scope decision below.
+`ValueSet/$batch-validate-code`, `$validate-code` and `$expand` share the [request-local resolver](../docs/commands/serve.md#request-local-terminology). It keys resources by type, URL and version and permits one selected version per CodeSystem. Imports within a group intersect, includes form an ordered union and exclusions remove system/code pairs. The resolver refuses cyclic or unresolved imports, unsupported filters and incomplete systems. It never falls back to installed SNOMED content. These rules are separate from inline SNOMED ValueSets and selection between installed releases.
 
 For POST compatibility the parser accepts `systemVersion` as code and `system` as an unversioned canonical on ValueSet validation, `url` as an unversioned canonical on CodeSystem validation and `url` as URL on expansion. Both R4 and R5 specify string and URI respectively. Expansion `property` accepts R5 string and the existing code form. Values must satisfy the original lexical checks as well. Other parameter types remain strict.
 
@@ -86,7 +86,7 @@ First rejection per executed case, before and after `R116`, with the same Valida
 | `$batch-validate` | 2 | 2 |
 | Metadata | 2 | 2 |
 
-Both runs failed all 597 executed tests. Removing a first blocker does not establish that a test will pass. The next dependency for 525 cases is a request-scoped terminology engine. Never discard `tx-resource` and answer from the installed edition. The metadata comparisons now reach the ecosystem feature extensions and the unsupported `force-system-version` parameter. The expected templates also require `CodeSystemAsParameter` and `tx-resource`; declaring these without implementation would mislead clients.
+Both historical runs failed all 597 executed tests. The 525 first rejections identify requests that needed transient resources, not a forecast of passes. Metadata must distinguish version controls on supplied resources from general support for installed releases.
 
 The 13 December 2026 baseline after `R17e` had three expected skips. The two missing declarations, `software.releaseDate` and `TerminologyCapabilities.expansion.parameter`, were added alongside `R116`. See [reproduction and evidence](../docs/fhir-conformance-benchmarks.md). The remaining private `sct-ecl` tests require the exact licensed edition below.
 

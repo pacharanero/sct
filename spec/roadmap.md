@@ -18,7 +18,7 @@
 - [ ] `R33` Parse and diagram MRCM domain, attribute and range constraints for authoring and post-coordination checks.
 - [ ] `R13` Design codelist v2 for native codes from multiple systems. Specify migration, validation and FHIR export while preserving v1 and `--include-maps` ([Q4](queries.md#q4)). RF2 exchange is a separate decision ([Q17](queries.md#q17)).
 - [~] `R16` Scope the next FHIR R5 addition against a consumer need ([Q5](queries.md#q5)). Defer national syndication.
-- [~] `R117` Extend ValueSet composition to combined filters, imports, multiple includes and cross-system exclusions. Bound recursion, refuse unsupported constraints and prove expansion and membership agree.
+- [~] `R117` Extend inline SNOMED ValueSets to combined filters, imports, includes and exclusions. Apply the same recursion limits and membership checks as [request-local composition](../docs/commands/serve.md#request-local-terminology).
 - [ ] `R118` Route FHIR operations across multiple local releases. Resolve edition/version pins consistently in metadata, lookup, expansion and validation. Refuse ambiguous or missing versions; coordinate historical dates with `R25`.
 - [ ] `R119` Implement `ConceptMap/$closure` with named, versioned client state separate from read-only terminology data. Test initialisation, incremental updates, replay and edition changes.
 - [ ] `R94` Distinguish unavailable inactivation reasons and associations from loaded-but-empty results across SDK, CLI, MCP and FHIR lookup. Keep lookup lenient ([Q2](queries.md#q2)).

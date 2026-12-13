@@ -1,0 +1,378 @@
+// SPDX-FileCopyrightText: 2026 Marcus Baw and Baw Medical Ltd
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! R4 ValueSet.compose over a bounded request-local resource index.
+use super::*;
+
+struct Resolver<'a, 'p> {
+    resources: Vec<&'a Value>,
+    systems: Vec<System<'a>>,
+    pins: HashMap<&'p str, Pins<'p>>,
+    registry: &'p ValueSetRegistry,
+    stack: Vec<&'a Value>,
+    remaining: usize,
+}
+
+#[derive(Default)]
+struct Pins<'p> {
+    default: Option<&'p str>,
+    force: Option<&'p str>,
+    check: Option<&'p str>,
+}
+
+fn optional<'a>(value: &'a Value, key: &str) -> Result<Option<&'a str>, FhirError> {
+    value.get(key).map(|_| string(value, key)).transpose()
+}
+
+fn list(v: &Value) -> Result<&[Value], FhirError> {
+    v.as_array()
+        .filter(|a| !a.is_empty())
+        .map(Vec::as_slice)
+        .ok_or_else(invalid)
+}
+
+fn version_matches(actual: Option<&str>, expected: &str) -> bool {
+    if let Some(prefix) = expected.strip_suffix(".x") {
+        let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        if !prefix
+            .split_once('.')
+            .is_some_and(|(major, minor)| numeric(major) && numeric(minor))
+        {
+            return false;
+        }
+        return actual.is_some_and(|v| {
+            v.strip_prefix(prefix)
+                .and_then(|s| s.strip_prefix('.'))
+                .is_some_and(numeric)
+        });
+    }
+    actual == Some(expected)
+}
+
+impl<'a> Set<'a> {
+    pub(in crate::commands::serve) fn new(
+        params: &[(String, String)],
+        resources: &[&'a Value],
+        registry: &ValueSetRegistry,
+    ) -> Result<Self, FhirError> {
+        if resources.len() > 64 {
+            return Err(invalid());
+        }
+        let mut identities = HashSet::new();
+        for &r in resources {
+            let kind = string(r, "resourceType")?;
+            let uri = string(r, "url")?;
+            let version = optional(r, "version")?;
+            if !matches!(kind, "CodeSystem" | "ValueSet")
+                || !valid_fhir_uri(uri)
+                || uri.contains(['|', '#'])
+                || version
+                    .is_some_and(|v| v.contains(['|', '#']) || v.contains(char::is_whitespace))
+                || !identities.insert((kind, uri, version))
+            {
+                return Err(invalid());
+            }
+        }
+        let mut pins: HashMap<&str, Pins> = HashMap::new();
+        for (key, value) in params {
+            if !matches!(
+                key.as_str(),
+                "system-version" | "force-system-version" | "check-system-version"
+            ) {
+                continue;
+            }
+            let (uri, version) = value.split_once('|').ok_or_else(invalid)?;
+            let controls = pins.entry(uri).or_default();
+            let slot = match key.as_str() {
+                "system-version" => &mut controls.default,
+                "force-system-version" => &mut controls.force,
+                _ => &mut controls.check,
+            };
+            if version.is_empty() || slot.replace(version).is_some() {
+                return Err(invalid());
+            }
+        }
+        let mut resolver = Resolver {
+            resources: resources.to_vec(),
+            systems: vec![],
+            pins,
+            registry,
+            stack: vec![],
+            remaining: 256,
+        };
+        let definition = resolver.resolve(
+            "ValueSet",
+            param(params, "url").ok_or_else(invalid)?,
+            param(params, "valueSetVersion"),
+        )?;
+        let default_language = optional(definition, "language")?
+            .map(language_tag)
+            .transpose()?;
+        let display_language = param(params, "displayLanguage").or(default_language);
+        if let Some(list) = display_language {
+            for (i, tag) in list.split(',').map(str::trim).enumerate() {
+                if i >= 16 || (tag != "*" && language_tag(tag).is_err()) {
+                    return Err(FhirError::invalid(
+                        "expected up to 16 unweighted language preferences",
+                    ));
+                }
+            }
+        }
+        let order = resolver.compose(definition)?;
+        if resolver
+            .pins
+            .keys()
+            .any(|uri| !resolver.systems.iter().any(|s| s.system == *uri))
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            definition,
+            display_language: display_language.map(str::to_owned),
+            url: string(definition, "url")?,
+            systems: resolver.systems,
+            members: order.iter().copied().collect(),
+            order,
+        })
+    }
+}
+
+impl<'a> Resolver<'a, '_> {
+    fn charge(&mut self) -> Result<(), FhirError> {
+        self.remaining = self.remaining.checked_sub(1).ok_or_else(|| {
+            FhirError::invalid("ValueSet composition exceeds the evaluation limit")
+        })?;
+        Ok(())
+    }
+
+    fn resolve(
+        &self,
+        kind: &str,
+        canonical: &str,
+        pin: Option<&str>,
+    ) -> Result<&'a Value, FhirError> {
+        let (uri, embedded) = canonical
+            .split_once('|')
+            .map_or((canonical, None), |(u, v)| (u, Some(v)));
+        if embedded.is_some() && pin.is_some() && embedded != pin {
+            return Err(invalid());
+        }
+        let mut selected = None;
+        for &r in &self.resources {
+            if r["resourceType"] != kind || r["url"] != uri {
+                continue;
+            }
+            if embedded
+                .or(pin)
+                .is_some_and(|v| !version_matches(r["version"].as_str(), v))
+            {
+                continue;
+            }
+            if selected.replace(r).is_some() {
+                return Err(FhirError::invalid("ambiguous tx-resource version"));
+            }
+        }
+        let r = selected.ok_or_else(invalid)?;
+        if r["status"] != "active"
+            || r.get("modifierExtension").is_some()
+            || r.get("implicitRules").is_some()
+        {
+            return Err(invalid());
+        }
+        Ok(r)
+    }
+
+    fn system(&mut self, group: &'a Value, exclusion: bool) -> Result<usize, FhirError> {
+        let uri = string(group, "system")?;
+        if uri.contains('|') {
+            return Err(invalid());
+        }
+        let controls = self.pins.get(uri);
+        let pin = controls
+            .and_then(|p| p.force)
+            .or(optional(group, "version")?);
+        // Unversioned exclusions share the system already selected for the
+        // corresponding include. Explicit conflicting editions still fail.
+        if exclusion && pin.is_none() {
+            if let Some(i) = self.systems.iter().position(|s| s.system == uri) {
+                return Ok(i);
+            }
+        }
+        let cs = self.resolve("CodeSystem", uri, pin.or(controls.and_then(|p| p.default)))?;
+        if controls
+            .and_then(|p| p.check)
+            .is_some_and(|v| !version_matches(cs["version"].as_str(), v))
+        {
+            return Err(FhirError::invalid("check-system-version mismatch"));
+        }
+        if let Some(i) = self.systems.iter().position(|s| s.system == uri) {
+            if !std::ptr::eq(cs, self.systems[i].source) {
+                return Err(FhirError::invalid(
+                    "conflicting CodeSystem versions in ValueSet",
+                ));
+            }
+            return Ok(i);
+        }
+        self.systems.push(System::new(cs)?);
+        Ok(self.systems.len() - 1)
+    }
+
+    fn compose(&mut self, vs: &'a Value) -> Result<Vec<Member<'a>>, FhirError> {
+        self.charge()?;
+        if self.stack.len() >= 16 || self.stack.iter().any(|r| std::ptr::eq(*r, vs)) {
+            return Err(FhirError::invalid("cyclic or overly deep ValueSet import"));
+        }
+        let url = string(vs, "url")?;
+        let compose = &vs["compose"];
+        if self.registry.resolve_url(url).is_some()
+            || parse_implicit(url).is_some()
+            || vs.get("expansion").is_some()
+            || !only(compose, &["include", "exclude", "inactive"])
+        {
+            return Err(invalid());
+        }
+        self.stack.push(vs);
+        let mut order = vec![];
+        let mut members = HashSet::new();
+        for group in list(&compose["include"])? {
+            for member in self.group(group, false)? {
+                if members.insert(member) {
+                    order.push(member);
+                }
+            }
+        }
+        if let Some(groups) = compose.get("exclude") {
+            for group in list(groups)? {
+                for member in self.group(group, true)? {
+                    members.remove(&member);
+                }
+            }
+        }
+        let allow_inactive = compose
+            .get("inactive")
+            .map(|v| v.as_bool().ok_or_else(invalid))
+            .transpose()?
+            .unwrap_or(true);
+        order.retain(|&(i, code)| {
+            members.contains(&(i, code))
+                && (allow_inactive || !inactive(self.systems[i].concepts[code]))
+        });
+        self.stack.pop();
+        Ok(order)
+    }
+
+    fn group(&mut self, group: &'a Value, exclusion: bool) -> Result<Vec<Member<'a>>, FhirError> {
+        self.charge()?;
+        if !only(
+            group,
+            &["system", "version", "concept", "filter", "valueSet"],
+        ) || group.get("concept").is_some() && group.get("filter").is_some()
+        {
+            return Err(invalid());
+        }
+        let mut result: Option<Vec<Member>> = None;
+        if group.get("system").is_some() {
+            let i = self.system(group, exclusion)?;
+            let source = &self.systems[i];
+            let mut codes = if let Some(entries) = group.get("concept") {
+                let mut unique = HashSet::new();
+                list(entries)?
+                    .iter()
+                    .map(|item| {
+                        let code = string(item, "code")?;
+                        if !only(item, &["code"])
+                            || !source.concepts.contains_key(code)
+                            || !unique.insert(code)
+                        {
+                            return Err(invalid());
+                        }
+                        Ok(code)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            } else {
+                source.order.clone()
+            };
+            if let Some(filters) = group.get("filter") {
+                for filter in list(filters)? {
+                    self.charge()?;
+                    let eligible = self.systems[i].hierarchy(filter)?;
+                    codes.retain(|code| eligible.contains(code));
+                }
+            }
+            result = Some(codes.into_iter().map(|code| (i, code)).collect());
+        } else if !only(group, &["valueSet"]) {
+            return Err(invalid());
+        }
+        // Within one include, each imported ValueSet is an additional constraint.
+        if let Some(imports) = group.get("valueSet") {
+            for import in list(imports)? {
+                let vs = self.resolve("ValueSet", import.as_str().ok_or_else(invalid)?, None)?;
+                let imported = self.compose(vs)?;
+                if let Some(current) = &mut result {
+                    let allowed: HashSet<_> = imported.into_iter().collect();
+                    current.retain(|m| allowed.contains(m));
+                } else {
+                    result = Some(imported);
+                }
+            }
+        }
+        result.ok_or_else(invalid)
+    }
+}
+
+impl<'a> System<'a> {
+    fn hierarchy(&self, filter: &Value) -> Result<HashSet<&'a str>, FhirError> {
+        if !only(filter, &["property", "op", "_op", "value"])
+            || !matches!(string(filter, "property")?, "concept" | "code")
+            || self.property_hierarchy
+            || self
+                .source
+                .get("hierarchyMeaning")
+                .is_some_and(|v| v != "is-a")
+        {
+            return Err(invalid());
+        }
+        let root = string(filter, "value")?;
+        let concept = self.concepts.get(root).ok_or_else(invalid)?;
+        // The R4 wire format carries the later child-of operator on the primitive.
+        let op = if let Some(encoded) = filter.get("_op") {
+            let [extension] = list(&encoded["extension"])? else {
+                return Err(invalid());
+            };
+            if filter.get("op").is_some() || !only(encoded,&["extension"])
+                || !only(extension,&["url","valueCode"])
+                || extension["url"] != "http://hl7.org/fhir/5.0/StructureDefinition/extension-ValueSet.compose.include.filter.op"
+                || extension["valueCode"] != "child-of" { return Err(invalid()); }
+            "child-of"
+        } else {
+            string(filter, "op")?
+        };
+        if !matches!(op, "is-a" | "descendent-of" | "is-not-a" | "child-of") {
+            return Err(FhirError::invalid("unsupported hierarchy operator"));
+        }
+        let mut members = HashSet::new();
+        if matches!(op, "is-a" | "is-not-a") {
+            members.insert(string(concept, "code")?);
+        }
+        let mut pending = vec![*concept];
+        while let Some(parent) = pending.pop() {
+            if let Some(children) = parent.get("concept") {
+                for child in list(children)? {
+                    members.insert(string(child, "code")?);
+                    if op != "child-of" {
+                        pending.push(child);
+                    }
+                }
+            }
+        }
+        if op == "is-not-a" {
+            return Ok(self
+                .order
+                .iter()
+                .copied()
+                .filter(|code| !members.contains(code))
+                .collect());
+        }
+        Ok(members)
+    }
+}

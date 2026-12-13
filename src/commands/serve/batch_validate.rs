@@ -37,7 +37,15 @@ pub(super) async fn handle(
             match entry["name"].as_str() {
                 Some("validation") => items.push(entry),
                 Some("tx-resource") => resources.push(payload(entry, "resource")?),
-                Some("url" | "valueSet") => selector.push(entry),
+                Some(
+                    "url"
+                    | "valueSet"
+                    | "valueSetVersion"
+                    | "system-version"
+                    | "check-system-version"
+                    | "force-system-version"
+                    | "displayLanguage",
+                ) => selector.push(entry),
                 Some("lenient-display-validation") => set_lenient(&mut lenient, entry)?,
                 Some("uuid") if !uuid => {
                     if !transient::valid_uuid(payload(entry, "valueUuid")?) {
@@ -60,10 +68,19 @@ pub(super) async fn handle(
             &json!({"resourceType":"Parameters","parameter":selector}).to_string(),
         )?;
         validate_operation_values(OperationKind::ValueSetValidateCode, &shared.params)?;
-        if shared.params.iter().any(|(k, _)| k != "url") {
-            return Err(FhirError::invalid(
-                "only url can be supplied in the batch query",
-            ));
+        if shared.params.iter().any(|(k, _)| {
+            k != "url"
+                && (resources.is_empty()
+                    || !matches!(
+                        k.as_str(),
+                        "valueSetVersion"
+                            | "system-version"
+                            | "check-system-version"
+                            | "force-system-version"
+                            | "displayLanguage"
+                    ))
+        }) {
+            return Err(FhirError::invalid("unsupported shared batch parameter"));
         }
         let url = param(&shared.params, "url");
         let target = if resources.is_empty() {
@@ -79,14 +96,14 @@ pub(super) async fn handle(
                     "conflicting valueSet and tx-resource selectors",
                 ));
             }
-            Target::Transient(transient::Set::new(url, &resources, &registry)?)
+            Target::Transient(transient::Set::new(&shared.params, &resources, &registry)?)
         };
         let mut output = Vec::with_capacity(items.len());
         for item in items {
             if Instant::now() >= deadline {
                 return Err(FhirError::timeout("batch deadline exceeded"));
             }
-            let result = parse_item(item).and_then(|(input, mode)| {
+            let result = parse_item(item, !resources.is_empty()).and_then(|(input, mode)| {
                 if let Target::Transient(set) = &target {
                     set.validate(&input, mode.or(lenient).unwrap_or(false))
                 } else {
@@ -151,7 +168,7 @@ fn set_lenient(flag: &mut Option<bool>, entry: &Value) -> Result<(), FhirError> 
     Ok(())
 }
 
-fn parse_item(entry: &Value) -> Result<(OperationInput, Option<bool>), FhirError> {
+fn parse_item(entry: &Value, transient: bool) -> Result<(OperationInput, Option<bool>), FhirError> {
     let mut entries = Vec::new();
     let mut mode = None;
     let params = parameters(payload(entry, "resource")?)?;
@@ -174,11 +191,12 @@ fn parse_item(entry: &Value) -> Result<(OperationInput, Option<bool>), FhirError
         }
     }
     let op = OperationKind::ValueSetValidateCode;
-    let input = parse_operation_input(
+    let input = parse_operation_parameters(
         op,
         &Method::POST,
         "",
         &json!({"resourceType":"Parameters","parameter":entries}).to_string(),
+        transient,
     )?;
     validate_operation_values(op, &input.params)?;
     Ok((input, mode))
