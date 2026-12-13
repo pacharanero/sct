@@ -141,6 +141,8 @@ The nested expansion, definition and supplement tests check typed properties in 
 
 `transient_historical_designations_cannot_become_the_preferred_display` checks that withdrawn terms retain their status in requested designations and never replace the current display. A matching historical term produces a warning. A supplement cannot identify a coding system.
 
+`transient_full_validation_checks_alternatives_outside_the_composition` checks an alternative coding against its supplied CodeSystem even when that system is outside the ValueSet. A valid member cannot hide a second coding with an unknown code or a wrong display.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

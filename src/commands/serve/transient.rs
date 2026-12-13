@@ -39,6 +39,9 @@ pub(crate) struct Set<'a> {
     versions_match: bool,
     applied: Vec<(&'static str, String)>,
     resources: Vec<&'a Value>,
+    // An alternate Coding may use a supplied system outside the composition.
+    // Index it at most once per batch, without adding it to the membership set.
+    alternatives: Vec<std::cell::OnceCell<Option<System<'a>>>>,
     url: String,
     display_language: Option<String>,
     systems: Vec<System<'a>>,
@@ -421,8 +424,14 @@ impl Set<'_> {
                 // A known alternate outside the set is informational. An
                 // invalid code, version or display is still an error even if
                 // another coding establishes membership.
+                // A wrong display does not erase a known member's identity.
+                let display_only = !issues.is_empty()
+                    && issues
+                        .iter()
+                        .all(|i| i["details"]["coding"][0]["code"] == "invalid-display");
                 if selected.is_none()
                     && (valid
+                        || display_only
                         || (codings.len() == 1
                             && !parts.is_empty()
                             && issues.iter().all(|i| i["severity"] != "information")))
@@ -580,6 +589,54 @@ impl Set<'_> {
             .is_some_and(|groups| groups.iter().any(|g| g.get("filter").is_some()))
     }
 
+    fn check_alternate(
+        &self,
+        candidate: &Candidate<'_>,
+        lenient: bool,
+    ) -> Result<Vec<Value>, FhirError> {
+        let system = candidate.system;
+        let resource = composition::resolve_resource(
+            &self.resources,
+            "CodeSystem",
+            system,
+            candidate.version,
+        )?;
+        let index = self
+            .resources
+            .iter()
+            .position(|r| std::ptr::eq(*r, resource))
+            .ok_or_else(invalid)?;
+        let source = self.alternatives[index]
+            .get_or_init(|| System::new(resource).ok())
+            .as_ref()
+            .ok_or_else(invalid)?;
+        let code = candidate.code;
+        let Some(key) = source.canonical_code(code) else {
+            let (id, suffix) = match source.version {
+                Some(v) => ("Unknown_Code_in_Version", format!(" version '{v}'")),
+                None => ("Unknown_Code_in_System", String::new()),
+            };
+            return Ok(vec![issue(
+                "error",
+                "code-invalid",
+                "invalid-code",
+                id,
+                &format!("{}code", candidate.path),
+                format!("Unknown code '{code}' in the CodeSystem '{system}'{suffix}"),
+            )]);
+        };
+        let Some(given) = candidate.display else {
+            return Ok(vec![]);
+        };
+        let concept = source.concepts[key];
+        let lang = self.display_language.as_deref();
+        let chosen = source.display(concept, lang).ok_or_else(invalid)?;
+        Ok(source
+            .display_issue(concept, chosen, given, lang, lenient, &candidate.path)
+            .into_iter()
+            .collect())
+    }
+
     fn check(
         &self,
         candidate: &Candidate<'_>,
@@ -595,7 +652,16 @@ impl Set<'_> {
             s.system == candidate.system && (!s.explicit_only || candidate.version == s.version)
         });
         let Some((first, _)) = matching.next() else {
-            return Ok(self.outside_system(candidate));
+            let (parts, mut issues, valid) = self.outside_system(candidate);
+            if candidate.path.starts_with("CodeableConcept.")
+                && self
+                    .resources
+                    .iter()
+                    .any(|r| r["resourceType"] == "CodeSystem" && r["url"] == candidate.system)
+            {
+                issues.extend(self.check_alternate(candidate, lenient)?);
+            }
+            return Ok((parts, issues, valid));
         };
         let mut idx = first;
         let rank = |i: usize| {

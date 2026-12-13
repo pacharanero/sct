@@ -350,6 +350,9 @@ impl<'a> Set<'a> {
             versions_match: expansion_options(compose)?.versions_match == Some(true),
             applied: resolver.applied,
             resources: resources.to_vec(),
+            alternatives: (0..resources.len())
+                .map(|_| std::cell::OnceCell::new())
+                .collect(),
             definition,
             display_language,
             url: if definition.get("url").is_some() {

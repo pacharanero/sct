@@ -1603,6 +1603,50 @@ fn transient_unknown_system_preserves_the_failed_coding_path() {
 }
 
 #[test]
+fn transient_full_validation_checks_alternatives_outside_the_composition() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = |system: &str| json!({"resourceType":"CodeSystem","url":system,"version":"1","status":"active","content":"complete","caseSensitive":true,"concept":[{"code":"ok","display":"Valid"}]});
+    let vs = json!({"resourceType":"ValueSet","url":"urn:one","status":"active","compose":{"include":[{"system":"urn:a"}]}});
+    for (code, display, bad_field) in [
+        ("ok", "Valid", None),
+        ("unknown", "Valid", Some("code")),
+        ("ok", "Wrong", Some("display")),
+    ] {
+        let cc = json!({"coding":[{"system":"urn:a","code":"ok"},{"system":"urn:b","code":code,"display":display}]});
+        let params = vec![
+            json!({"name":"url","valueUri":"urn:one"}),
+            json!({"name":"tx-resource","resource":vs}),
+            json!({"name":"tx-resource","resource":cs("urn:a")}),
+            json!({"name":"tx-resource","resource":cs("urn:b")}),
+            json!({"name":"codeableConcept","valueCodeableConcept":cc}),
+        ];
+        let (http, out) = fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$validate-code"),
+            &operation_parameters(params),
+        );
+        assert_eq!(http, 200, "{out}");
+        let parts = out["parameter"].as_array().unwrap();
+        assert!(
+            parts
+                .iter()
+                .any(|p| p["name"] == "result" && p["valueBoolean"] == bad_field.is_none()),
+            "{out}"
+        );
+        if let Some(field) = bad_field {
+            let errors = parts.iter().find(|p| p["name"] == "issues").unwrap()["resource"]["issue"]
+                .as_array()
+                .unwrap();
+            assert!(errors.iter().any(|i| i["severity"] == "error"
+                && i["expression"][0] == format!("CodeableConcept.coding[1].{field}")));
+        }
+    }
+}
+
+#[test]
 fn transient_membership_only_keeps_coding_identity_and_version() {
     use serde_json::json;
     let base = start_server();
