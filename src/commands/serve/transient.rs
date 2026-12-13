@@ -713,7 +713,8 @@ impl Set<'_> {
         // OperationOutcome.location is deprecated in R4. Keep the legacy
         // single-definition path, but use expression alone for unresolved
         // codes, cross-version comparisons and abstract-code restrictions.
-        if !source.concepts.contains_key(code)
+        if self.definition.get("contained").is_some()
+            || !source.concepts.contains_key(code)
             || !allow_abstract
             || self
                 .systems
@@ -825,7 +826,12 @@ impl Set<'_> {
         let needle = filter.map(str::to_lowercase);
         let requested = params_all(params, "property");
         let properties = self.expansion_properties(&requested)?;
-        let nested = param(params, "excludeNested") == Some("false")
+        let inline = !self
+            .resources
+            .iter()
+            .any(|r| std::ptr::eq(*r, self.definition));
+        let nested = (param(params, "excludeNested") == Some("false")
+            || (inline && param(params, "excludeNested").is_none()))
             && self.definition["compose"]["include"]
                 .as_array()
                 .is_some_and(|groups| {
@@ -954,12 +960,19 @@ impl Set<'_> {
         if let Some(text) = filter {
             controls.push(json!({"name":"filter","valueString":text}));
         }
-        for (name, value) in [("count", count), ("offset", offset)] {
+        // Report the requested page size separately from the server-side cap.
+        for (name, value) in [
+            ("count", pagination_usize(params, "count", count)?),
+            ("offset", offset),
+        ] {
             if param(params, name).is_some() {
                 controls.push(json!({"name":name,"valueInteger":value}));
             }
         }
         for imported in self.definitions.iter().skip(1) {
+            if !self.resources.iter().any(|r| std::ptr::eq(*r, *imported)) {
+                continue;
+            }
             controls.push(json!({"name":"used-valueset","valueUri":canonical(imported)?}));
         }
         for r in self

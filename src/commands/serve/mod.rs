@@ -1011,6 +1011,7 @@ async fn expand(
                 &registry,
                 OperationKind::Expand,
                 &headers,
+                input.inline_value_set.as_ref(),
             )?
             .expand(&params)
         })
@@ -1379,6 +1380,7 @@ async fn vs_validate_code(
                 &registry,
                 OperationKind::ValueSetValidateCode,
                 &headers,
+                input.inline_value_set.as_ref(),
             )?
             .validate(&input, false)
         })
@@ -2687,11 +2689,6 @@ fn parse_operation_parameters(
         }
     }
 
-    if !resources.is_empty() && inline_value_set.is_some() {
-        return Err(FhirError::invalid(
-            "conflicting valueSet and tx-resource selectors",
-        ));
-    }
     if uuid && resources.is_empty() {
         return Err(FhirError::invalid("uuid requires tx-resource"));
     }

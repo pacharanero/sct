@@ -172,6 +172,7 @@ impl<'a> Set<'a> {
         registry: &ValueSetRegistry,
         operation: OperationKind,
         headers: &HeaderMap,
+        inline: Option<&'a Value>,
     ) -> Result<Self, FhirError> {
         check_resources(resources)?;
         let mut pins: HashMap<&str, Pins> = HashMap::new();
@@ -221,11 +222,29 @@ impl<'a> Set<'a> {
             stack: vec![],
             remaining: 256,
         };
-        let definition = resolver.resolve(
-            "ValueSet",
-            param(params, "url").ok_or_else(invalid)?,
-            param(params, "valueSetVersion"),
-        )?;
+        let definition = if let Some(vs) = inline {
+            if param(params, "url").is_some()
+                || param(params, "valueSetVersion").is_some()
+                || resources.len() >= 64
+            {
+                return Err(invalid());
+            }
+            if let Some(url) = optional(vs, "url")? {
+                if resources
+                    .iter()
+                    .any(|r| r["resourceType"] == "ValueSet" && r["url"] == url)
+                {
+                    return Err(FhirError::invalid("ambiguous inline ValueSet identity"));
+                }
+            }
+            vs
+        } else {
+            resolver.resolve(
+                "ValueSet",
+                param(params, "url").ok_or_else(invalid)?,
+                param(params, "valueSetVersion"),
+            )?
+        };
         let default_language = optional(definition, "language")?
             .map(language_tag)
             .transpose()?;
@@ -316,9 +335,10 @@ impl<'a> Set<'a> {
             resources: resources.to_vec(),
             definition,
             display_language: display_language.map(str::to_owned),
-            url: match optional(definition, "version")? {
-                Some(v) => format!("{}|{v}", string(definition, "url")?),
-                None => string(definition, "url")?.to_owned(),
+            url: if definition.get("url").is_some() {
+                canonical(definition)?
+            } else {
+                "(unidentified)".into()
             },
             systems: resolver.systems,
             members: order.iter().copied().collect(),
@@ -544,14 +564,44 @@ impl<'a> Resolver<'a, '_> {
         if self.stack.len() >= 16 {
             return Err(FhirError::invalid("overly deep ValueSet import"));
         }
-        let url = string(vs, "url")?;
+        let url = optional(vs, "url")?;
         let compose = &vs["compose"];
-        if self.registry.resolve_url(url).is_some()
-            || parse_implicit(url).is_some()
+        if vs["resourceType"] != "ValueSet"
+            || !matches!(vs["status"].as_str(), Some("active" | "draft"))
+            || vs.get("implicitRules").is_some()
+            || vs.get("modifierExtension").is_some()
+            || url.is_some_and(|u| {
+                !valid_fhir_uri(u)
+                    || u.contains(['|', '#'])
+                    || self.registry.resolve_url(u).is_some()
+                    || parse_implicit(u).is_some()
+            })
+            || optional(vs, "version")?
+                .is_some_and(|v| v.contains(['|', '#']) || v.contains(char::is_whitespace))
             || vs.get("expansion").is_some()
             || !only(compose, &["include", "exclude", "inactive", "extension"])
         {
             return Err(invalid());
+        }
+        if let Some(contained) = vs.get("contained") {
+            let children = list(contained)?;
+            if children.len() + self.resources.len() + 1 > 64 {
+                return Err(invalid());
+            }
+            let mut ids = HashSet::new();
+            for child in children {
+                let id = string(child, "id")?;
+                if id.len() > 64
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+                    || !ids.insert(id)
+                    || child["resourceType"] != "ValueSet"
+                    || child.get("contained").is_some()
+                {
+                    return Err(invalid());
+                }
+            }
         }
         let merge = expansion_options(compose)?.versions_match == Some(true);
         if !self.definitions.iter().any(|r| std::ptr::eq(*r, vs)) {
@@ -718,15 +768,26 @@ impl<'a> Resolver<'a, '_> {
                         self.applied.push(entry);
                     }
                 }
-                let vs = self.resolve("ValueSet", url, None).map_err(|mut err| {
-                    if err.code == "not-found" {
-                        self.missing = Some(unresolved::Missing::Import(err.diagnostics.clone()));
-                        if self.defaults.contains_key(url) {
-                            err.terminology = Some(("not-found", "VS_EXP_IMPORT_UNK_PINNED"));
+                // A fragment is private to the containing resource. It must
+                // never resolve against a sibling's id or the canonical index.
+                let vs = if let Some(id) = url.strip_prefix('#') {
+                    let owner = self.stack.last().ok_or_else(invalid)?;
+                    list(&owner["contained"])?
+                        .iter()
+                        .find(|v| v["id"] == id)
+                        .ok_or_else(invalid)?
+                } else {
+                    self.resolve("ValueSet", url, None).map_err(|mut err| {
+                        if err.code == "not-found" {
+                            self.missing =
+                                Some(unresolved::Missing::Import(err.diagnostics.clone()));
+                            if self.defaults.contains_key(url) {
+                                err.terminology = Some(("not-found", "VS_EXP_IMPORT_UNK_PINNED"));
+                            }
                         }
-                    }
-                    err
-                })?;
+                        err
+                    })?
+                };
                 let imported = self.compose(vs)?;
                 if let Some(current) = &mut result {
                     let allowed: HashSet<_> = imported.into_iter().collect();

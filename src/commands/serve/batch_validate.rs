@@ -95,17 +95,13 @@ pub(super) async fn handle(
             }
             Target::resolve(&registry, url, shared.inline_value_set.take())?
         } else {
-            if shared.inline_value_set.is_some() {
-                return Err(FhirError::invalid(
-                    "conflicting valueSet and tx-resource selectors",
-                ));
-            }
             Target::Transient(Box::new(transient::Set::new(
                 &shared.params,
                 &resources,
                 &registry,
                 OperationKind::ValueSetValidateCode,
                 &headers,
+                shared.inline_value_set.as_ref(),
             )?))
         };
         let mut output = Vec::with_capacity(items.len());

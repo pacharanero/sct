@@ -127,6 +127,8 @@ The multi-coding test also checks both orders of an unknown code paired with a m
 
 `transient_code_system_operations_use_only_the_selected_definition` checks direct CodeSystem lookup and validation, including parent identity, version mismatch and the distinction between unknown codes and ValueSet membership errors.
 
+`transient_inline_fragments_are_private_to_the_owner` checks that a contained ValueSet resolves by local ID, duplicate IDs fail and removing the contained definition cannot reuse it from a previous request.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.
