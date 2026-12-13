@@ -465,11 +465,12 @@ impl<'a> Resolver<'a, '_> {
         if let Some(i) = self.systems.iter().position(|s| std::ptr::eq(cs, s.source)) {
             return Ok(i);
         }
-        if self
-            .systems
-            .iter()
-            .any(|s| s.system == uri && (s.version.is_none() || cs.get("version").is_none()))
-        {
+        if self.systems.iter().any(|s| {
+            s.system == uri
+                && (s.version.is_none()
+                    || cs.get("version").is_none()
+                    || s.source["caseSensitive"] != cs["caseSensitive"])
+        }) {
             return Err(invalid());
         }
         let mut system = System::new(cs)?;
@@ -518,7 +519,7 @@ impl<'a> Resolver<'a, '_> {
                 for member in self.group(group, true)? {
                     members.remove(&member);
                     if merge {
-                        excluded.insert((self.systems[member.0].system, member.1));
+                        excluded.insert(self.systems[member.0].merge_key(member.1));
                     }
                 }
             }
@@ -530,7 +531,7 @@ impl<'a> Resolver<'a, '_> {
             .unwrap_or(true);
         order.retain(|&(i, code)| {
             members.contains(&(i, code))
-                && !excluded.contains(&(self.systems[i].system, code))
+                && (excluded.is_empty() || !excluded.contains(&self.systems[i].merge_key(code)))
                 && (allow_inactive || !inactive(self.systems[i].concepts[code]))
         });
         // Keep the first position of each system/code. For explicitly merged
@@ -541,7 +542,7 @@ impl<'a> Resolver<'a, '_> {
             for (idx, code) in order {
                 let source = &self.systems[idx];
                 let pos = *positions
-                    .entry((source.system, code))
+                    .entry(source.merge_key(code))
                     .or_insert(merged.len());
                 if pos == merged.len() {
                     merged.push((idx, code));
@@ -603,9 +604,8 @@ impl<'a> Resolver<'a, '_> {
                 list(entries)?
                     .iter()
                     .map(|item| {
-                        let code = string(item, "code")?;
+                        let code = source.canonical_code(string(item, "code")?).ok_or_else(invalid)?;
                         if !only(item, &["code","extension"])
-                            || !source.concepts.contains_key(code)
                             || !unique.insert(code)
                         {
                             return Err(invalid());
@@ -652,6 +652,15 @@ impl<'a> Resolver<'a, '_> {
 }
 
 impl<'a> System<'a> {
+    fn merge_key(&self, code: &'a str) -> (&'a str, std::borrow::Cow<'a, str>) {
+        let key = if self.folded.is_some() {
+            std::borrow::Cow::Owned(code.to_ascii_lowercase())
+        } else {
+            std::borrow::Cow::Borrowed(code)
+        };
+        (self.system, key)
+    }
+
     fn filter_codes(&self, filter: &Value) -> Result<HashSet<&'a str>, FhirError> {
         let property = string(filter, "property")?;
         if self.boolean_properties.contains(property) {
@@ -691,7 +700,9 @@ impl<'a> System<'a> {
         {
             return Err(invalid());
         }
-        let root = string(filter, "value")?;
+        let root = self
+            .canonical_code(string(filter, "value")?)
+            .ok_or_else(invalid)?;
         let concept = self.concepts.get(root).ok_or_else(invalid)?;
         // The R4 wire format carries the later child-of operator on the primitive.
         let op = if let Some(encoded) = filter.get("_op") {

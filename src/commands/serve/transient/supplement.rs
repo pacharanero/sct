@@ -40,7 +40,6 @@ pub(super) fn apply<'a>(
             || s["status"] != "active"
             || s.get("implicitRules").is_some()
             || s.get("modifierExtension").is_some()
-            || s.get("caseSensitive").is_some_and(|v| v != true)
         {
             return Err(invalid());
         }
@@ -49,7 +48,10 @@ pub(super) fn apply<'a>(
             base.system == target || canonical(base.source).is_ok_and(|c| c == target)
         });
         let base = bases.next().ok_or_else(invalid)?;
-        if bases.next().is_some() {
+        if bases.next().is_some()
+            || s.get("caseSensitive")
+                .is_some_and(|v| *v != base.source["caseSensitive"])
+        {
             return Err(invalid());
         }
         if let Some(previous) = base.supplement {
@@ -101,7 +103,9 @@ impl<'a> System<'a> {
             return Err(invalid());
         }
         for concept in entries(s, "concept")? {
-            let code = string(concept, "code")?;
+            let code = self
+                .canonical_code(string(concept, "code")?)
+                .ok_or_else(invalid)?;
             if !only(concept, &["code", "designation", "property", "extension"])
                 || !self.concepts.contains_key(code)
                 || self.additions.insert(code, concept).is_some()

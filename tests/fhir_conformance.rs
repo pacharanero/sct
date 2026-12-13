@@ -1088,6 +1088,64 @@ fn transient_language_precedence_and_unsupported_extensions() {
 }
 
 #[test]
+fn transient_case_folding_is_system_scoped_and_unambiguous() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let system = "urn:case";
+    let cs = json!({"resourceType":"CodeSystem","url":system,"status":"active","content":"complete","caseSensitive":false,
+        "concept":[{"code":"Root","concept":[{"code":"Child"},{"code":"Sibling"}]}]});
+    let vs = json!({"resourceType":"ValueSet","url":"urn:letters","status":"active","compose":{
+        "include":[{"system":system,"filter":[{"property":"concept","op":"descendent-of","value":"ROOT"}]}],
+        "exclude":[{"system":system,"concept":[{"code":"sibling"}]}]}});
+    let post = |cs: &Value, code: Option<&str>| {
+        let mut params = vec![
+            json!({"name":"url","valueUri":"urn:letters"}),
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"tx-resource","resource":vs}),
+        ];
+        let op = if let Some(code) = code {
+            params.push(json!({"name":"coding","valueCoding":{"system":system,"code":code}}));
+            "validate-code"
+        } else {
+            "expand"
+        };
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/${op}"),
+            &operation_parameters(params),
+        )
+    };
+    let (status, page) = post(&cs, None);
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["expansion"]["total"], 1);
+    assert_eq!(page["expansion"]["contains"][0]["code"], "Child");
+    for (code, canonical, expected) in [("cHILD", "Child", true), ("SIBLING", "Sibling", false)] {
+        let (_, body) = post(&cs, Some(code));
+        let params = body["parameter"].as_array().unwrap();
+        assert!(params
+            .iter()
+            .any(|p| p["name"] == "code" && p["valueCode"] == code));
+        assert!(params
+            .iter()
+            .any(|p| p["name"] == "normalized-code" && p["valueCode"] == canonical));
+        assert!(params
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == expected));
+    }
+    let mut ambiguous = cs.clone();
+    ambiguous["concept"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"code":"child"}));
+    assert_eq!(post(&ambiguous, None).0, 400);
+    let mut exact = cs;
+    exact["caseSensitive"] = json!(true);
+    assert_eq!(post(&exact, None).0, 400);
+}
+
+#[test]
 fn transient_search_filters_members_before_paging() {
     use serde_json::json;
     let base = start_server();

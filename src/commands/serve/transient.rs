@@ -54,12 +54,13 @@ struct System<'a> {
     boolean_properties: HashSet<&'a str>,
     abstract_property: Option<&'a str>,
     concepts: HashMap<&'a str, &'a Value>,
+    folded: Option<HashMap<String, &'a str>>,
     order: Vec<&'a str>,
     source: &'a Value,
 }
 
 fn invalid() -> FhirError {
-    FhirError::invalid("tx-resource requires an unambiguous ValueSet and a complete case-sensitive CodeSystem with supported composition")
+    FhirError::invalid("tx-resource requires an unambiguous ValueSet and a complete CodeSystem with explicit case sensitivity and supported composition")
 }
 
 fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, FhirError> {
@@ -75,6 +76,13 @@ fn only(v: &Value, keys: &[&str]) -> bool {
 }
 
 impl<'a> System<'a> {
+    fn canonical_code(&self, input: &str) -> Option<&'a str> {
+        match &self.folded {
+            Some(index) => index.get(&input.to_ascii_lowercase()).copied(),
+            None => self.concepts.get_key_value(input).map(|(&code, _)| code),
+        }
+    }
+
     fn is_abstract(&self, concept: &Value) -> bool {
         self.abstract_property
             .and_then(|key| boolean_property(concept, key))
@@ -137,7 +145,7 @@ impl<'a> System<'a> {
         let system = string(cs, "url")?;
         if cs["resourceType"] != "CodeSystem"
             || cs["content"] != "complete"
-            || cs["caseSensitive"] != true
+            || !cs["caseSensitive"].is_boolean()
             || cs.get("supplements").is_some()
             || !valid_fhir_uri(system)
             || fhir::system_to_internal(system).is_some()
@@ -180,6 +188,7 @@ impl<'a> System<'a> {
             boolean_properties.insert("notSelectable");
         }
         let mut concepts = HashMap::new();
+        let mut folded = (cs["caseSensitive"] == false).then(HashMap::new);
         let mut pending: Vec<_> = cs["concept"]
             .as_array()
             .ok_or_else(invalid)?
@@ -189,6 +198,14 @@ impl<'a> System<'a> {
         let mut order = Vec::new();
         while let Some(concept) = pending.pop() {
             let code = string(concept, "code")?;
+            if let Some(index) = &mut folded {
+                // Avoid guessing a locale or merging two distinct concepts.
+                if !code.is_ascii() || index.insert(code.to_ascii_lowercase(), code).is_some() {
+                    return Err(FhirError::invalid(
+                        "case-insensitive systems require unique ASCII codes after case folding",
+                    ));
+                }
+            }
             order.push(code);
             if !valid_fhir_code(code)
                 || concept.get("modifierExtension").is_some()
@@ -286,6 +303,7 @@ impl<'a> System<'a> {
             property_hierarchy,
             boolean_properties,
             abstract_property,
+            folded,
             concepts,
         })
     }
@@ -426,6 +444,7 @@ impl Set<'_> {
         let mut idx = first;
         let rank = |i: usize| {
             let s = &self.systems[i];
+            let code = s.canonical_code(code).unwrap_or(code);
             let known = s.concepts.get(code);
             (
                 candidate.version.is_some() && s.version == candidate.version,
@@ -448,15 +467,23 @@ impl Set<'_> {
         }
         let source = &self.systems[idx];
         let system = source.system;
+        let submitted = code;
+        let code = source.canonical_code(submitted).unwrap_or(submitted);
         let mut valid = self.members.contains(&(idx, code));
         let mut parts = vec![
-            json!({"name":"code","valueCode":code}),
+            json!({"name":"code","valueCode":submitted}),
             json!({"name":"system","valueUri":system}),
         ];
         if let Some(version) = source.version {
             parts.push(json!({"name":"version","valueString":version}));
         }
         let mut issues = Vec::new();
+        if submitted != code {
+            parts.push(json!({"name":"normalized-code","valueCode":code}));
+            let id = canonical(source.source)?;
+            issues.push(issue("information","business-rule","code-rule","CODE_CASE_DIFFERENCE",&code_path,
+                format!("The code '{submitted}' differs from the correct code '{code}' by case. Although the code system '{id}' is case insensitive, implementers are strongly encouraged to use the correct case anyway")));
+        }
         if valid && !allow_abstract && source.is_abstract(source.concepts[code]) {
             valid = false;
             issues.push(issue(
