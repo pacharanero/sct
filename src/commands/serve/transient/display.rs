@@ -68,6 +68,17 @@ impl System<'_> {
         }
         let system = self.system;
         let code = concept["code"].as_str()?;
+        if !valid && allowed(tag) {
+            if let Some(status) = self
+                .all_values(concept, "designation")
+                .filter(|d| {
+                    d["value"] == given && allowed(d["language"].as_str().unwrap_or(self.language))
+                })
+                .find_map(resource_status)
+            {
+                return Some(issue("warning","invalid","display-comment","INACTIVE_DISPLAY_FOUND",&format!("{path}display"),format!("'{given}' is no longer considered a correct display for code '{code}' (status = {status}). The correct display is one of \"{display}\".")));
+            }
+        }
         let requested = language.unwrap_or("--");
         let prefix = format!("Wrong Display Name '{given}' for {system}#{code}.");
         let (id, text) = if valid {

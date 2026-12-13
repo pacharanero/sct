@@ -133,7 +133,9 @@ impl<'a> System<'a> {
                 }}));
             }
         }
-        for d in self.values(c, "designation") {
+        // Preserve historical designations with their status when explicitly
+        // requested. Only current text can become a preferred display.
+        for d in self.all_values(c, "designation") {
             let lang = d["language"].as_str().unwrap_or(self.language);
             if tags.is_empty() {
                 if translated
@@ -1351,6 +1353,7 @@ fn validation_result(mut parts: Vec<Value>, issues: Vec<Value>, valid: bool) -> 
             .filter(|i| {
                 let kind = &i["details"]["coding"][0]["code"];
                 i["extension"][0]["valueString"] != "CONCEPT_DEPRECATED_IN_VALUESET"
+                    && i["extension"][0]["valueString"] != "INACTIVE_DISPLAY_FOUND"
                     && (i["severity"] != "information" || *kind == "invalid-display")
                     && !(i["severity"] == "warning" && *kind == "vs-invalid")
             })

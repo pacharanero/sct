@@ -139,6 +139,8 @@ The nested expansion, definition and supplement tests check typed properties in 
 
 `transient_validation_controls_require_unambiguous_membership` and `transient_membership_only_keeps_coding_identity_and_version` check that an ambiguous or absent system cannot yield a positive validation. Explicit membership-only validation checks the submitted system, version and code. It does not validate display text or certify every alternative coding.
 
+`transient_historical_designations_cannot_become_the_preferred_display` checks that withdrawn terms retain their status in requested designations and never replace the current display. A matching historical term produces a warning. A supplement cannot identify a coding system.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

@@ -1268,6 +1268,65 @@ fn transient_inline_fragments_are_private_to_the_owner() {
 }
 
 #[test]
+fn transient_historical_designations_cannot_become_the_preferred_display() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let status = |s: &str| json!([{"url":"http://hl7.org/fhir/StructureDefinition/structuredefinition-standards-status","valueCode":s}]);
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:terms","status":"active","content":"complete","language":"en","caseSensitive":true,"concept":[{"code":"x","display":"Current","extension":status("deprecated"),"designation":[{"language":"es","value":"Anterior","extension":status("withdrawn")}]}]});
+    let post = |path: &str, mut entries: Vec<Value>| {
+        entries.push(json!({"name":"tx-resource","resource":cs}));
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/{path}"),
+            &operation_parameters(entries),
+        )
+    };
+    let (http, result) = post(
+        "CodeSystem/$validate-code",
+        vec![
+            json!({"name":"coding","valueCoding":{"system":"urn:terms","code":"x","display":"Anterior"}}),
+        ],
+    );
+    assert_eq!(http, 200, "{result}");
+    let parts = result["parameter"].as_array().unwrap();
+    assert!(parts
+        .iter()
+        .any(|p| p["name"] == "display" && p["valueString"] == "Current"));
+    assert!(parts
+        .iter()
+        .any(|p| p["name"] == "status" && p["valueCode"] == "deprecated"));
+    assert!(result.to_string().contains("INACTIVE_DISPLAY_FOUND"));
+    let (_, exp) = post(
+        "ValueSet/$expand",
+        vec![
+            json!({"name":"url","valueUri":"urn:set"}),
+            json!({"name":"tx-resource","resource":{"resourceType":"ValueSet","status":"active","url":"urn:set","compose":{"include":[{"system":"urn:terms"}]}}}),
+            json!({"name":"includeDesignations","valueBoolean":true}),
+            json!({"name":"displayLanguage","valueCode":"es"}),
+        ],
+    );
+    let item = &exp["expansion"]["contains"][0];
+    assert_eq!(item["display"], "Current");
+    assert_eq!(item["designation"][0]["extension"], status("withdrawn"));
+    let (http, bad) = post(
+        "CodeSystem/$validate-code",
+        vec![
+            json!({"name":"coding","valueCoding":{"system":"urn:extra","code":"x"}}),
+            json!({"name":"tx-resource","resource":{"resourceType":"CodeSystem","status":"active","url":"urn:extra","content":"supplement","supplements":"urn:terms"}}),
+        ],
+    );
+    assert_eq!(http, 200, "{bad}");
+    assert!(bad["parameter"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == false));
+    assert!(bad.to_string().contains("CODESYSTEM_CS_NO_SUPPLEMENT"));
+}
+
+#[test]
 fn transient_code_system_operations_use_only_the_selected_definition() {
     use serde_json::json;
     let base = start_server();

@@ -154,6 +154,18 @@ impl<'a> System<'a> {
     where
         'a: 'b,
     {
+        self.all_values(concept, key)
+            .filter(move |v| key != "designation" || resource_status(v).is_none())
+    }
+
+    pub(super) fn all_values<'b>(
+        &self,
+        concept: &'b Value,
+        key: &'static str,
+    ) -> impl Iterator<Item = &'b Value>
+    where
+        'a: 'b,
+    {
         let extra = concept["code"]
             .as_str()
             .and_then(|code| self.additions.get(code))
@@ -161,6 +173,5 @@ impl<'a> System<'a> {
         std::iter::once(concept)
             .chain(extra)
             .flat_map(move |c| c[key].as_array().into_iter().flatten())
-            .filter(move |v| key != "designation" || resource_status(v).is_none())
     }
 }

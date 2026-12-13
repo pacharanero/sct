@@ -26,6 +26,28 @@ pub(in crate::commands::serve) fn code_system(
     let resources = input.resources.iter().collect::<Vec<_>>();
     composition::check_resources(&resources)?;
     let definition = composition::resolve_resource(&resources, "CodeSystem", uri, get("version"))?;
+    if !lookup && definition["content"] == "supplement" && input.subject.is_some() {
+        let id = canonical(definition)?;
+        let problem = issue(
+            "error",
+            "invalid",
+            "invalid-data",
+            "CODESYSTEM_CS_NO_SUPPLEMENT",
+            "Coding.system",
+            format!(
+                "CodeSystem {id} is a supplement, so can't be used as a value in Coding.system"
+            ),
+        );
+        return Ok(validation_result(
+            vec![
+                json!({"name":"code","valueCode":submitted}),
+                json!({"name":"system","valueUri":uri}),
+                json!({"name":"x-caused-by-unknown-system","valueCanonical":uri}),
+            ],
+            vec![problem],
+            false,
+        ));
+    }
     let mut source = System::new(definition)?;
     supplement::apply(std::slice::from_mut(&mut source), &[], &resources, params)?;
     let code = source.canonical_code(submitted);
@@ -77,6 +99,17 @@ pub(in crate::commands::serve) fn code_system(
         }
         if inactive(c) {
             parts.push(json!({"name":"inactive","valueBoolean":true}));
+        }
+        if resource_status(c) == Some("deprecated") {
+            parts.push(json!({"name":"status","valueCode":"deprecated"}));
+            issues.push(issue(
+                "warning",
+                "business-rule",
+                "code-comment",
+                "DEPRECATED_CONCEPT_FOUND",
+                &path,
+                format!("The concept '{code}' is deprecated and its use should be reviewed"),
+            ));
         }
     } else {
         let (id, suffix) = match source.version {
