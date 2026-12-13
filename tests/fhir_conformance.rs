@@ -1096,6 +1096,62 @@ fn transient_language_precedence_and_unsupported_extensions() {
 }
 
 #[test]
+fn transient_fragment_never_confirms_an_absent_code() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let post = |compose: Value, code: Option<&str>| {
+        let cs = json!({"resourceType":"CodeSystem","url":"urn:partial","content":"fragment","status":"active","caseSensitive":true,"concept":[{"code":"x"}]});
+        let vs = json!({"resourceType":"ValueSet","url":"urn:visible","status":"active","compose":compose});
+        let mut entries = vec![
+            json!({"name":"url","valueUri":"urn:visible"}),
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"tx-resource","resource":vs}),
+        ];
+        let op = if let Some(c) = code {
+            entries.push(json!({"name":"coding","valueCoding":{"system":"urn:partial","code":c}}));
+            "validate-code"
+        } else {
+            "expand"
+        };
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/${op}"),
+            &operation_parameters(entries),
+        )
+    };
+    let all = json!({"include":[{"system":"urn:partial"}]});
+    let (status, body) = post(all.clone(), None);
+    assert_eq!(status, 200, "{body}");
+    assert!(body["expansion"]["parameter"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "used-fragment" && p["valueUri"] == "urn:partial"));
+    let (_, known) = post(all.clone(), Some("x"));
+    assert!(known["parameter"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == true));
+    let (status, unknown) = post(all, Some("y"));
+    assert_eq!(status, 400);
+    assert!(unknown["issue"][0]["diagnostics"]
+        .as_str()
+        .unwrap()
+        .contains("fragment"));
+    assert_eq!(
+        post(
+            json!({"include":[{"system":"urn:partial"}],"exclude":[{"system":"urn:partial"}]}),
+            None
+        )
+        .0,
+        400
+    );
+}
+
+#[test]
 fn transient_translation_preserves_direction_and_rejects_unsafe_edges() {
     use serde_json::json;
     let base = start_server();

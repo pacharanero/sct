@@ -581,7 +581,14 @@ impl<'a> Resolver<'a, '_> {
         }) {
             return Err(invalid());
         }
-        let mut system = System::new(cs)?;
+        // A fragment can enumerate its own known members, but never prove a
+        // negative or serve as the exclusion side of a larger composition.
+        let simple_fragment =
+            self.stack.len() == 1 && !exclusion && only(group, &["system", "version"]) && {
+                let compose = &self.stack[0]["compose"];
+                only(compose, &["include"]) && list(&compose["include"])?.len() == 1
+            };
+        let mut system = System::index(cs, simple_fragment)?;
         system.version_origin = match (forced, declared, default) {
             (Some(v), _, _) => Some((declared.unwrap_or_default().to_owned(), v.to_owned())),
             (_, None, Some(v)) => Some((String::new(), v.to_owned())),

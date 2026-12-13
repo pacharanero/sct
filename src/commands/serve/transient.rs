@@ -150,9 +150,13 @@ impl<'a> System<'a> {
     }
 
     fn new(cs: &'a Value) -> Result<Self, FhirError> {
+        Self::index(cs, false)
+    }
+
+    fn index(cs: &'a Value, allow_fragment: bool) -> Result<Self, FhirError> {
         let system = string(cs, "url")?;
         if cs["resourceType"] != "CodeSystem"
-            || cs["content"] != "complete"
+            || !(cs["content"] == "complete" || (allow_fragment && cs["content"] == "fragment"))
             || !cs["caseSensitive"].is_boolean()
             || cs.get("supplements").is_some()
             || !valid_fhir_uri(system)
@@ -536,6 +540,13 @@ impl Set<'_> {
         }
         let source = &self.systems[idx];
         let system = source.system;
+        if source.source["content"] == "fragment" && source.canonical_code(code).is_none() {
+            return Err(FhirError::invalid(format!(
+                "Membership of '{code}' is unknown: '{}' is a CodeSystem fragment",
+                canonical(source.source)?
+            ))
+            .at(code_path));
+        }
         let submitted = code;
         let code = source.canonical_code(submitted).unwrap_or(submitted);
         let mut valid = self.members.contains(&(idx, code));
@@ -1022,6 +1033,9 @@ impl Set<'_> {
                 .map(|v| format!("{}|{v}", source.system))
                 .unwrap_or_else(|| source.system.to_owned());
             controls.push(json!({"name":"used-codesystem","valueUri":used}));
+            if source.source["content"] == "fragment" {
+                controls.push(json!({"name":"used-fragment","valueUri":used}));
+            }
             if let Some(s) = source.supplement {
                 controls.push(json!({"name":"used-supplement","valueUri":canonical(s)?}));
             }
