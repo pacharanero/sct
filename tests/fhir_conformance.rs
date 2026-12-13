@@ -1011,8 +1011,16 @@ fn transient_abstract_flags_and_nested_property_pages() {
     assert_eq!(expansion["total"], 3);
     let parent = &expansion["contains"][0];
     assert_eq!(parent["abstract"], true);
-    assert_eq!(parent["contains"][0]["property"][0]["valueBoolean"], false);
-    assert!(parent["contains"][1].get("property").is_none());
+    assert!(expansion.get("property").is_none());
+    assert_eq!(
+        expansion["extension"][0]["url"],
+        "http://hl7.org/fhir/5.0/StructureDefinition/extension-ValueSet.expansion.property"
+    );
+    let property = &parent["contains"][0]["extension"][0];
+    assert_eq!(property["url"],"http://hl7.org/fhir/5.0/StructureDefinition/extension-ValueSet.expansion.contains.property");
+    assert_eq!(property["extension"][0]["valueCode"], "group");
+    assert_eq!(property["extension"][1]["valueBoolean"], false);
+    assert!(parent["contains"][1].get("extension").is_none());
     controls.push(json!({"name":"offset","valueInteger":1}));
     let (_, page) = post("expand", all.clone(), controls);
     assert_eq!(page["expansion"]["identifier"], expansion["identifier"]);
@@ -1196,7 +1204,7 @@ fn transient_unpaged_expansion_never_returns_a_partial_set() {
     assert_eq!(status, 200);
     assert_eq!(last["expansion"]["total"], 1001);
     assert_eq!(
-        last["expansion"]["contains"][0]["property"][0]["valueString"],
+        last["expansion"]["contains"][0]["extension"][0]["extension"][1]["valueString"],
         "Definition 1000"
     );
 }
@@ -1579,7 +1587,7 @@ fn transient_supplements_are_additive_and_version_bound() {
     assert_eq!(status, 200, "{body}");
     let member = &body["expansion"]["contains"][0];
     assert_eq!(member["display"], "Baum");
-    assert_eq!(member["property"][0]["valueInteger"], 12);
+    assert_eq!(member["extension"][0]["extension"][1]["valueInteger"], 12);
     let (_, checked) = post("validate-code", &supplement);
     assert!(checked["parameter"]
         .as_array()

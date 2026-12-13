@@ -10,6 +10,7 @@ mod code_system;
 mod composition;
 pub(super) use code_system::code_system;
 mod display;
+mod properties;
 mod supplement;
 mod unresolved;
 
@@ -826,7 +827,9 @@ impl Set<'_> {
             ));
         }
         let needle = filter.map(str::to_lowercase);
-        let requested = params_all(params, "property");
+        let mut requested = params_all(params, "property");
+        let status_requested = requested.iter().any(|r| r == "status");
+        self.add_intrinsic_properties(&mut requested, active)?;
         let properties = self.expansion_properties(&requested)?;
         let inline = !self
             .resources
@@ -871,9 +874,12 @@ impl Set<'_> {
                 continue;
             }
             let mut item = json!({"system":source.system,"code":code});
-            if let Some(extensions) = self.deprecated.get(&(idx, code)) {
-                item["extension"] = (*extensions).clone();
-            }
+            let mut extensions = self
+                .deprecated
+                .get(&(idx, code))
+                .and_then(|e| e.as_array())
+                .cloned()
+                .unwrap_or_default();
             if self
                 .systems
                 .iter()
@@ -892,12 +898,20 @@ impl Set<'_> {
                 item["abstract"] = json!(true);
             }
             if !requested.is_empty() {
-                let mut values = Vec::new();
                 if properties.contains_key("definition") && c.get("definition").is_some() {
-                    values.push(json!({"code":"definition","valueString":string(c,"definition")?}));
+                    extensions.push(properties::value(
+                        "definition",
+                        "valueString",
+                        &json!(string(c, "definition")?),
+                    ));
                 }
+                source.extension_properties(c, &mut extensions)?;
                 for property in source.values(c, "property") {
                     let key = string(property, "code")?;
+                    if key == "status" && !status_requested && !properties::report_status(property)
+                    {
+                        continue;
+                    }
                     if !requested.iter().any(|r| r == key) {
                         continue;
                     }
@@ -921,11 +935,11 @@ impl Set<'_> {
                     if !only(property, &["code", field]) {
                         return Err(invalid());
                     }
-                    values.push(property.clone());
+                    extensions.push(properties::value(key, field, &property[field]));
                 }
-                if !values.is_empty() {
-                    item["property"] = Value::Array(values);
-                }
+            }
+            if !extensions.is_empty() {
+                item["extension"] = Value::Array(extensions);
             }
             if designations {
                 let selected = source.designations(c, chosen, &tags);
@@ -1031,7 +1045,7 @@ impl Set<'_> {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::digest(
             serde_json::to_vec(&(
-                "sct-expansion-v4",
+                "sct-expansion-v5",
                 &needle,
                 nested,
                 &requested,
@@ -1067,10 +1081,10 @@ impl Set<'_> {
             result["expansion"]["offset"] = json!(offset);
         }
         if !requested.is_empty() {
-            result["expansion"]["property"] = Value::Array(
+            result["expansion"]["extension"] = Value::Array(
                 requested
                     .iter()
-                    .map(|k| json!({"code":k,"uri":properties[k.as_str()].0}))
+                    .map(|k| properties::declaration(k, properties[k.as_str()].0))
                     .collect(),
             );
         }
@@ -1115,17 +1129,10 @@ impl Set<'_> {
         requested: &[String],
     ) -> Result<HashMap<&str, (&str, &str)>, FhirError> {
         let mut selected = HashMap::new();
-        if requested.iter().any(|key| key == "definition") {
-            selected.insert(
-                "definition",
-                (
-                    "http://hl7.org/fhir/concept-properties#definition",
-                    "string",
-                ),
-            );
-        }
-        if requested.len() > 64 {
-            return Err(invalid());
+        for key in requested {
+            if let Some((code, uri, kind)) = properties::standard(key) {
+                selected.insert(code, (uri, kind));
+            }
         }
         for system in &self.systems {
             for p in std::iter::once(system.source)
