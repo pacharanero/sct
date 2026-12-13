@@ -25,6 +25,7 @@ pub(super) fn valid_uuid(value: &Value) -> bool {
 }
 
 pub(crate) struct Set<'a> {
+    versions_match: bool,
     applied: Vec<(&'static str, String)>,
     resources: Vec<&'a Value>,
     url: String,
@@ -706,6 +707,9 @@ impl Set<'_> {
             result["compose"] = self.definition["compose"].clone();
         }
         let mut controls = vec![];
+        if self.versions_match {
+            controls.push(json!({"name":"versionsMatch","valueBoolean":true}));
+        }
         for (name, canonical) in &self.applied {
             controls.push(json!({"name":name,"valueUri":canonical}));
         }

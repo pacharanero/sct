@@ -50,12 +50,17 @@ pub(super) fn numeric_version(v: &str) -> Option<[u64; 3]> {
 
 // A compose extension may constrain expansion. Accept only parameters for
 // which we can honour the exact meaning, including in imported definitions.
-fn expansion_language(compose: &Value) -> Result<Option<&str>, FhirError> {
+#[derive(Default)]
+struct ExpansionOptions<'a> {
+    language: Option<&'a str>,
+    versions_match: Option<bool>,
+}
+
+fn expansion_options(compose: &Value) -> Result<ExpansionOptions<'_>, FhirError> {
+    let mut options = ExpansionOptions::default();
     let Some(extensions) = compose.get("extension") else {
-        return Ok(None);
+        return Ok(options);
     };
-    let mut language = None;
-    let mut versioned = false;
     for extension in list(extensions)? {
         if !only(extension, &["url", "extension"])
             || extension["url"]
@@ -71,22 +76,26 @@ fn expansion_language(compose: &Value) -> Result<Option<&str>, FhirError> {
             return Err(invalid());
         }
         match string(name, "valueCode")? {
-            "displayLanguage" if language.is_none() && only(value, &["url", "valueCode"]) => {
+            "displayLanguage"
+                if options.language.is_none() && only(value, &["url", "valueCode"]) =>
+            {
                 let tag = string(value, "valueCode")?;
                 validate_languages(tag)?;
-                language = Some(tag);
+                options.language = Some(tag);
             }
             "versionsMatch"
-                if !versioned
-                    && only(value, &["url", "valueString"])
-                    && value["valueString"] == "false" =>
+                if options.versions_match.is_none() && only(value, &["url", "valueString"]) =>
             {
-                versioned = true
+                options.versions_match = Some(
+                    string(value, "valueString")?
+                        .parse()
+                        .map_err(|_| invalid())?,
+                );
             }
             _ => return Err(invalid()),
         }
     }
-    Ok(language)
+    Ok(options)
 }
 
 fn validate_languages(list: &str) -> Result<(), FhirError> {
@@ -212,7 +221,7 @@ impl<'a> Set<'a> {
             .and_then(|h| h.to_str().ok())
             .filter(|h| !h.contains(';') && *h != "*");
         let display_language = param(params, "displayLanguage")
-            .or(expansion_language(&definition["compose"])?)
+            .or(expansion_options(&definition["compose"])?.language)
             .or(header_language)
             .or(default_language);
         if let Some(list) = display_language {
@@ -269,6 +278,7 @@ impl<'a> Set<'a> {
             return Err(invalid());
         }
         Ok(Self {
+            versions_match: expansion_options(compose)?.versions_match == Some(true),
             applied: resolver.applied,
             resources: resources.to_vec(),
             definition,
@@ -476,7 +486,7 @@ impl<'a> Resolver<'a, '_> {
         {
             return Err(invalid());
         }
-        expansion_language(compose)?;
+        let merge = expansion_options(compose)?.versions_match == Some(true);
         self.stack.push(vs);
         let mut order = vec![];
         let mut members = HashSet::new();
@@ -487,10 +497,14 @@ impl<'a> Resolver<'a, '_> {
                 }
             }
         }
+        let mut excluded = HashSet::new();
         if let Some(groups) = compose.get("exclude") {
             for group in list(groups)? {
                 for member in self.group(group, true)? {
                     members.remove(&member);
+                    if merge {
+                        excluded.insert((self.systems[member.0].system, member.1));
+                    }
                 }
             }
         }
@@ -501,8 +515,37 @@ impl<'a> Resolver<'a, '_> {
             .unwrap_or(true);
         order.retain(|&(i, code)| {
             members.contains(&(i, code))
+                && !excluded.contains(&(self.systems[i].system, code))
                 && (allow_inactive || !inactive(self.systems[i].concepts[code]))
         });
+        // Keep the first position of each system/code. For explicitly merged
+        // versions choose the highest stable numeric release, never input order.
+        if merge {
+            let mut positions = HashMap::new();
+            let mut merged: Vec<Member> = Vec::new();
+            for (idx, code) in order {
+                let source = &self.systems[idx];
+                let pos = *positions
+                    .entry((source.system, code))
+                    .or_insert(merged.len());
+                if pos == merged.len() {
+                    merged.push((idx, code));
+                    continue;
+                }
+                let rank = |i: usize| {
+                    self.systems[i]
+                        .version
+                        .and_then(numeric_version)
+                        .ok_or_else(|| {
+                            FhirError::invalid("cannot order merged CodeSystem versions")
+                        })
+                };
+                if rank(idx)? > rank(merged[pos].0)? {
+                    merged[pos] = (idx, code);
+                }
+            }
+            order = merged;
+        }
         self.stack.pop();
         Ok(order)
     }

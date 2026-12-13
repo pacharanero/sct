@@ -1088,6 +1088,44 @@ fn transient_language_precedence_and_unsupported_extensions() {
 }
 
 #[test]
+fn transient_merge_is_explicit_and_exclusions_stay_in_system() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = |system: &str, v: &str| json!({"resourceType":"CodeSystem","url":system,"status":"active","caseSensitive":true,"content":"complete","version":v,"concept":[{"code":"x","display":v}]});
+    for (merge, exclude, count) in [(false, true, 2), (true, true, 1), (true, false, 2)] {
+        let mut vs = json!({"resourceType":"ValueSet","url":"urn:merged","status":"active","compose":{
+            "extension":[{"url":"http://hl7.org/fhir/StructureDefinition/valueset-expansion-parameter","extension":[{"url":"name","valueCode":"versionsMatch"},{"url":"value","valueString":merge.to_string()}]}],
+            "include":[{"system":"urn:a","version":"1.9.0"},{"system":"urn:a","version":"1.10.0"},{"system":"urn:b"}]}});
+        if exclude {
+            vs["compose"]["exclude"] = json!([{"system":"urn:a","version":"1.9.0"}]);
+        }
+        let mut params = vec![json!({"name":"url","valueUri":"urn:merged"})];
+        for r in [
+            vs,
+            cs("urn:a", "1.10.0"),
+            cs("urn:a", "1.9.0"),
+            cs("urn:b", "1.0.0"),
+        ] {
+            params.push(json!({"name":"tx-resource","resource":r}));
+        }
+        let (status, body) = fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$expand"),
+            &operation_parameters(params),
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["expansion"]["total"], count);
+        let entries = body["expansion"]["contains"].as_array().unwrap();
+        assert_eq!(entries.last().unwrap()["system"], "urn:b");
+        if count == 2 {
+            assert_eq!(entries[0]["version"], "1.10.0");
+        }
+    }
+}
+
+#[test]
 fn transient_overloaded_codes_keep_versions_and_alternatives_separate() {
     use serde_json::json;
     let base = start_server();
