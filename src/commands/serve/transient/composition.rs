@@ -144,6 +144,27 @@ fn version_matches(actual: Option<&str>, expected: &str) -> bool {
     actual == Some(expected)
 }
 
+pub(super) fn check_resources(resources: &[&Value]) -> Result<(), FhirError> {
+    if resources.len() > 64 {
+        return Err(invalid());
+    }
+    let mut identities = HashSet::new();
+    for &r in resources {
+        let kind = string(r, "resourceType")?;
+        let uri = string(r, "url")?;
+        let version = optional(r, "version")?;
+        if !matches!(kind, "CodeSystem" | "ValueSet")
+            || !valid_fhir_uri(uri)
+            || uri.contains(['|', '#'])
+            || version.is_some_and(|v| v.contains(['|', '#']) || v.contains(char::is_whitespace))
+            || !identities.insert((kind, uri, version))
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 impl<'a> Set<'a> {
     pub(in crate::commands::serve) fn new(
         params: &[(String, String)],
@@ -152,24 +173,7 @@ impl<'a> Set<'a> {
         operation: OperationKind,
         headers: &HeaderMap,
     ) -> Result<Self, FhirError> {
-        if resources.len() > 64 {
-            return Err(invalid());
-        }
-        let mut identities = HashSet::new();
-        for &r in resources {
-            let kind = string(r, "resourceType")?;
-            let uri = string(r, "url")?;
-            let version = optional(r, "version")?;
-            if !matches!(kind, "CodeSystem" | "ValueSet")
-                || !valid_fhir_uri(uri)
-                || uri.contains(['|', '#'])
-                || version
-                    .is_some_and(|v| v.contains(['|', '#']) || v.contains(char::is_whitespace))
-                || !identities.insert((kind, uri, version))
-            {
-                return Err(invalid());
-            }
-        }
+        check_resources(resources)?;
         let mut pins: HashMap<&str, Pins> = HashMap::new();
         let mut defaults = HashMap::new();
         for (key, value) in params {

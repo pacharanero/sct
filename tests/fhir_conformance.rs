@@ -1088,6 +1088,47 @@ fn transient_language_precedence_and_unsupported_extensions() {
 }
 
 #[test]
+fn transient_code_system_operations_use_only_the_selected_definition() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:tree","version":"1","name":"Tree","status":"active","content":"complete","caseSensitive":true,"language":"en","concept":[{"code":"root","concept":[{"code":"leaf","display":"Leaf","definition":"Terminal node"}]}]});
+    let post = |op: &str, code: &str, version: &str| {
+        let entries = vec![
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"coding","valueCoding":{"system":"urn:tree","code":code,"version":version}}),
+        ];
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/CodeSystem/${op}"),
+            &operation_parameters(entries),
+        )
+    };
+    let (status, body) = post("lookup", "leaf", "1");
+    assert_eq!(status, 200, "{body}");
+    let parts = body["parameter"].as_array().unwrap();
+    assert!(parts
+        .iter()
+        .any(|p| p["name"] == "definition" && p["valueString"] == "Terminal node"));
+    assert!(parts.iter().any(|p| p["name"] == "property"
+        && p["part"][0]["valueCode"] == "parent"
+        && p["part"][1]["valueCode"] == "root"));
+    assert_eq!(post("lookup", "leaf", "2").0, 400);
+    assert_eq!(post("lookup", "unknown", "1").0, 404);
+    for (code, expected) in [("leaf", true), ("unknown", false)] {
+        let (status, body) = post("validate-code", code, "1");
+        assert_eq!(status, 200, "{body}");
+        assert!(body["parameter"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == expected));
+        assert!(!body.to_string().contains("not-in-vs"));
+    }
+}
+
+#[test]
 fn transient_unpaged_expansion_never_returns_a_partial_set() {
     use serde_json::json;
     let base = start_server();

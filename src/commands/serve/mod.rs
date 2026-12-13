@@ -786,6 +786,12 @@ async fn lookup(
         Ok(input) => input,
         Err(e) => return fhir_err(e),
     };
+    if !input.resources.is_empty() {
+        return run_db(&st, move |_| {
+            transient::code_system(&input, OperationKind::Lookup)
+        })
+        .await;
+    }
     let params = input.params;
     if let Some(e) = unsupported_lookup_input(&params) {
         return fhir_err(e);
@@ -832,6 +838,12 @@ async fn validate_code(
         Ok(input) => input,
         Err(e) => return fhir_err(e),
     };
+    if !input.resources.is_empty() {
+        return run_db(&st, move |_| {
+            transient::code_system(&input, OperationKind::ValidateCode)
+        })
+        .await;
+    }
     let params = input.params;
     if let Some(e) = unsupported_validate_code_input(&params) {
         return fhir_err(e);
@@ -2075,6 +2087,7 @@ const fn operation_parameter(
 }
 
 const LOOKUP_PARAMETERS: &[OperationParameter] = &[
+    operation_parameter("useSupplement", "valueCanonical", true),
     operation_parameter("code", "valueCode", false),
     operation_parameter("system", "valueUri", false),
     operation_parameter("version", "valueString", false),
@@ -2085,6 +2098,7 @@ const LOOKUP_PARAMETERS: &[OperationParameter] = &[
 ];
 
 const VALIDATE_CODE_PARAMETERS: &[OperationParameter] = &[
+    operation_parameter("useSupplement", "valueCanonical", true),
     operation_parameter("url", "valueUri", false),
     operation_parameter("codeSystem", "resource", false),
     operation_parameter("code", "valueCode", false),
@@ -2466,7 +2480,10 @@ fn parse_operation_parameters(
         }
         if matches!(
             operation,
-            OperationKind::Expand | OperationKind::ValueSetValidateCode
+            OperationKind::Expand
+                | OperationKind::ValueSetValidateCode
+                | OperationKind::Lookup
+                | OperationKind::ValidateCode
         ) {
             match name {
                 "tx-resource" => {
@@ -3505,6 +3522,9 @@ fn unsupported_expand_input(params: &[(String, String)]) -> Option<FhirError> {
 /// which this single-release server cannot serve, matching `$expand`'s
 /// `date` handling.
 fn unsupported_lookup_input(params: &[(String, String)]) -> Option<FhirError> {
+    if param(params, "useSupplement").is_some() {
+        return Some(FhirError::invalid("`useSupplement` requires tx-resource"));
+    }
     const UNSUPPORTED: [(&str, &str); 2] = [
         (
             "coding",
@@ -3562,6 +3582,9 @@ fn unsupported_subsumes_input(params: &[(String, String)]) -> Option<FhirError> 
 /// `$lookup` and `$expand`'s handling: a single-release server cannot
 /// validate as of a past point in time.
 fn unsupported_validate_code_input(params: &[(String, String)]) -> Option<FhirError> {
+    if param(params, "useSupplement").is_some() {
+        return Some(FhirError::invalid("`useSupplement` requires tx-resource"));
+    }
     const UNSUPPORTED: [(&str, &str); 4] = [
         (
             "codeSystem",

@@ -6,7 +6,9 @@
 use super::*;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+mod code_system;
 mod composition;
+pub(super) use code_system::code_system;
 mod display;
 mod supplement;
 mod unresolved;
