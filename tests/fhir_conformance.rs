@@ -1088,6 +1088,40 @@ fn transient_language_precedence_and_unsupported_extensions() {
 }
 
 #[test]
+fn transient_deprecation_warns_without_removing_membership() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:status","status":"draft","caseSensitive":true,"content":"complete","concept":[{"code":"old"}]});
+    let vs = json!({"resourceType":"ValueSet","url":"urn:old","status":"active","compose":{"include":[{"system":"urn:status","concept":[{"code":"old","extension":[{"url":"http://hl7.org/fhir/StructureDefinition/valueset-deprecated","valueCode":"true"}]}]}]}});
+    let entries = vec![
+        json!({"name":"url","valueUri":"urn:old"}),
+        json!({"name":"tx-resource","resource":cs}),
+        json!({"name":"tx-resource","resource":vs}),
+        json!({"name":"coding","valueCoding":{"system":"urn:status","code":"old"}}),
+    ];
+    let (status, out) = fhir_request(
+        &agent,
+        "POST",
+        &format!("{base}/ValueSet/$validate-code"),
+        &operation_parameters(entries),
+    );
+    assert_eq!(status, 200, "{out}");
+    let parts = out["parameter"].as_array().unwrap();
+    assert!(parts
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == true));
+    let issues = parts.iter().find(|p| p["name"] == "issues").unwrap()["resource"]["issue"]
+        .as_array()
+        .unwrap();
+    for (level, word) in [("warning", "deprecated"), ("information", "draft")] {
+        assert!(issues.iter().any(
+            |i| i["severity"] == level && i["details"]["text"].as_str().unwrap().contains(word)
+        ));
+    }
+}
+
+#[test]
 fn transient_merge_is_explicit_and_exclusions_stay_in_system() {
     use serde_json::json;
     let base = start_server();

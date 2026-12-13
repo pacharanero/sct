@@ -98,13 +98,13 @@ pub(super) async fn handle(
                     "conflicting valueSet and tx-resource selectors",
                 ));
             }
-            Target::Transient(transient::Set::new(
+            Target::Transient(Box::new(transient::Set::new(
                 &shared.params,
                 &resources,
                 &registry,
                 OperationKind::ValueSetValidateCode,
                 &headers,
-            )?)
+            )?))
         };
         let mut output = Vec::with_capacity(items.len());
         for item in items {
@@ -214,7 +214,7 @@ fn parse_item(entry: &Value, transient: bool) -> Result<(OperationInput, Option<
 pub(super) enum Target<'a> {
     Members(HashSet<String>, String),
     Ecl(Option<String>),
-    Transient(transient::Set<'a>),
+    Transient(Box<transient::Set<'a>>),
 }
 
 impl Target<'_> {

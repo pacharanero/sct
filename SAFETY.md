@@ -105,6 +105,8 @@ The multi-coding test also checks both orders of an unknown code paired with a m
 
 `transient_merge_is_explicit_and_exclusions_stay_in_system` checks that merging versions requires an explicit instruction, orders numeric versions correctly and never removes an identically coded member of another system.
 
+`transient_deprecation_warns_without_removing_membership` distinguishes a deprecated member warning from draft resource information. A positive membership result is not an endorsement of a code for new clinical use.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

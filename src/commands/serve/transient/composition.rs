@@ -5,6 +5,8 @@
 use super::*;
 
 struct Resolver<'a, 'p> {
+    definitions: Vec<&'a Value>,
+    deprecated: HashSet<Member<'a>>,
     applied: Vec<(&'static str, String)>,
     validating: bool,
     resources: Vec<&'a Value>,
@@ -198,6 +200,8 @@ impl<'a> Set<'a> {
             }
         }
         let mut resolver = Resolver {
+            definitions: vec![],
+            deprecated: HashSet::new(),
             applied: vec![],
             validating: matches!(operation, OperationKind::ValueSetValidateCode),
             resources: resources.to_vec(),
@@ -278,6 +282,8 @@ impl<'a> Set<'a> {
             return Err(invalid());
         }
         Ok(Self {
+            definitions: resolver.definitions,
+            deprecated: resolver.deprecated,
             versions_match: expansion_options(compose)?.versions_match == Some(true),
             applied: resolver.applied,
             resources: resources.to_vec(),
@@ -373,7 +379,7 @@ impl<'a> Resolver<'a, '_> {
                 invalid()
             }
         })?;
-        if r["status"] != "active"
+        if !(r["status"] == "active" || (kind == "CodeSystem" && r["status"] == "draft"))
             || r.get("modifierExtension").is_some()
             || r.get("implicitRules").is_some()
         {
@@ -487,6 +493,9 @@ impl<'a> Resolver<'a, '_> {
             return Err(invalid());
         }
         let merge = expansion_options(compose)?.versions_match == Some(true);
+        if !self.definitions.iter().any(|r| std::ptr::eq(*r, vs)) {
+            self.definitions.push(vs);
+        }
         self.stack.push(vs);
         let mut order = vec![];
         let mut members = HashSet::new();
@@ -569,11 +578,18 @@ impl<'a> Resolver<'a, '_> {
                     .iter()
                     .map(|item| {
                         let code = string(item, "code")?;
-                        if !only(item, &["code"])
+                        if !only(item, &["code","extension"])
                             || !source.concepts.contains_key(code)
                             || !unique.insert(code)
                         {
                             return Err(invalid());
+                        }
+                        if let Some(ext)=item.get("extension") {
+                            for e in list(ext)? {
+                                if !only(e,&["url","valueCode"]) || !matches!((string(e,"url")?,string(e,"valueCode")?),
+                                ("http://hl7.org/fhir/StructureDefinition/valueset-deprecated","true") | ("http://hl7.org/fhir/StructureDefinition/structuredefinition-standards-status","deprecated")) {return Err(invalid());}
+                                if !exclusion {self.deprecated.insert((i,code));}
+                            }
                         }
                         Ok(code)
                     })

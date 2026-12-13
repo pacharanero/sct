@@ -25,6 +25,8 @@ pub(super) fn valid_uuid(value: &Value) -> bool {
 }
 
 pub(crate) struct Set<'a> {
+    definitions: Vec<&'a Value>,
+    deprecated: HashSet<Member<'a>>,
     versions_match: bool,
     applied: Vec<(&'static str, String)>,
     resources: Vec<&'a Value>,
@@ -570,6 +572,24 @@ impl Set<'_> {
                 format!("Unknown code '{code}' in the CodeSystem '{system}'"),
             ));
         }
+        if valid
+            && (self.deprecated.contains(&(idx, code))
+                || source.concepts[code]["property"]
+                    .as_array()
+                    .is_some_and(|ps| {
+                        ps.iter()
+                            .any(|p| p["code"] == "status" && p["valueCode"] == "deprecated")
+                    }))
+        {
+            issues.push(issue("warning","business-rule","code-comment","DEPRECATED_CONCEPT_FOUND",&code_path,format!("The presence of the concept '{code}' in the system '{system}' in the value set {} is marked with a status of deprecated and its use should be reviewed",self.url)));
+        }
+        for resource in self.definitions.iter().copied().chain([source.source]) {
+            if let Some(status) = resource_status(resource) {
+                let kind = string(resource, "resourceType")?;
+                let id = canonical(resource)?;
+                issues.push(json!({"severity":"information","code":"business-rule","details":{"coding":[{"system":"http://hl7.org/fhir/tools/CodeSystem/tx-issue-type","code":"status-check"}],"text":format!("Reference to {status} {kind} {id}")}}));
+            }
+        }
         Ok((parts, issues, valid))
     }
 
@@ -707,6 +727,16 @@ impl Set<'_> {
             result["compose"] = self.definition["compose"].clone();
         }
         let mut controls = vec![];
+        for r in self
+            .definitions
+            .iter()
+            .copied()
+            .chain(self.systems.iter().map(|s| s.source))
+        {
+            if let Some(status) = resource_status(r) {
+                controls.push(json!({"name":format!("warning-{status}"),"valueUri":canonical(r)?}));
+            }
+        }
         if self.versions_match {
             controls.push(json!({"name":"versionsMatch","valueBoolean":true}));
         }
@@ -883,7 +913,9 @@ fn validation_result(mut parts: Vec<Value>, issues: Vec<Value>, valid: bool) -> 
             .filter_map(|i| i["details"]["text"].as_str())
             .collect::<Vec<_>>()
             .join("; ");
-        parts.push(json!({"name":"message","valueString":messages}));
+        if !messages.is_empty() {
+            parts.push(json!({"name":"message","valueString":messages}));
+        }
         parts.push(
             json!({"name":"issues","resource":{"resourceType":"OperationOutcome","issue":issues}}),
         );
@@ -898,6 +930,34 @@ fn boolean_property(c: &Value, key: &str) -> Option<bool> {
         .iter()
         .find(|p| p["code"] == key)?["valueBoolean"]
         .as_bool()
+}
+
+fn canonical(r: &Value) -> Result<String, FhirError> {
+    let url = string(r, "url")?;
+    Ok(r["version"]
+        .as_str()
+        .map_or_else(|| url.to_owned(), |v| format!("{url}|{v}")))
+}
+
+fn resource_status(r: &Value) -> Option<&'static str> {
+    for ext in r["extension"].as_array().into_iter().flatten() {
+        if ext["url"]
+            == "http://hl7.org/fhir/StructureDefinition/structuredefinition-standards-status"
+        {
+            match ext["valueCode"].as_str() {
+                Some("withdrawn") => return Some("withdrawn"),
+                Some("deprecated") => return Some("deprecated"),
+                _ => (),
+            }
+        }
+    }
+    if r["status"] == "draft" {
+        Some("draft")
+    } else if r["experimental"] == true {
+        Some("experimental")
+    } else {
+        None
+    }
 }
 
 fn language_tag(tag: &str) -> Result<&str, FhirError> {
