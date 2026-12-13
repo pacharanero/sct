@@ -193,7 +193,11 @@ fn parse_item(entry: &Value, transient: bool) -> Result<(OperationInput, Option<
             Some(
                 "code" | "coding" | "codeableConcept" | "display" | "system" | "systemVersion",
             ) => entries.push(p),
-            Some("abstract" | "activeOnly" | "inferSystem") if transient => entries.push(p),
+            Some("abstract" | "activeOnly" | "inferSystem" | "valueset-membership-only")
+                if transient =>
+            {
+                entries.push(p)
+            }
             _ => return Err(FhirError::invalid("unexpected validation parameter")),
         }
     }

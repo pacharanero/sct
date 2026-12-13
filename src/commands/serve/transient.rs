@@ -340,6 +340,7 @@ impl Set<'_> {
                 "url"
                     | "abstract"
                     | "inferSystem"
+                    | "valueset-membership-only"
                     | "activeOnly"
                     | "lenient-display-validation"
                     | "useSupplement"
@@ -363,10 +364,31 @@ impl Set<'_> {
         let active_only = flag(&input.params, "activeOnly");
         let lenient = lenient || flag(&input.params, "lenient-display-validation");
         let infer = flag(&input.params, "inferSystem");
+        let membership_only = flag(&input.params, "valueset-membership-only");
+        if membership_only
+            && (input
+                .subject
+                .as_ref()
+                .is_none_or(|v| v.get("coding").is_none())
+                || !allow_abstract
+                || active_only
+                || lenient)
+        {
+            return Err(FhirError::invalid("valueset-membership-only requires a CodeableConcept without additional validation controls"));
+        }
         if infer && (input.subject.is_some() || get("system").is_some()) {
             return Err(FhirError::invalid(
                 "inferSystem requires a primitive code without a system",
             ));
+        }
+        if input
+            .subject
+            .as_ref()
+            .is_some_and(|s| s.get("coding").is_none() && s.get("system").is_none())
+        {
+            let code = get("code").ok_or_else(invalid)?;
+            let problem=issue("warning","invalid","invalid-data","Coding_has_no_system__cannot_validate","Coding","Coding has no system. A code with no system has no defined meaning, and it cannot be validated. A system should be provided".into());
+            return Ok(self.unidentified(code, "Coding.", problem));
         }
         if let Some(missing) = &self.missing {
             return missing.validate(self, input);
@@ -384,8 +406,11 @@ impl Set<'_> {
                     display: coding["display"].as_str(),
                     path: format!("CodeableConcept.coding[{index}]."),
                 };
-                let (parts, issues, valid) =
-                    self.check(&candidate, allow_abstract, lenient, active_only)?;
+                let (parts, issues, valid) = if membership_only {
+                    self.membership(&candidate)?
+                } else {
+                    self.check(&candidate, allow_abstract, lenient, active_only)?
+                };
                 for p in parts.iter().filter(|p| p["name"] == "x-unknown-system") {
                     if !unknown.contains(p) {
                         unknown.push(p.clone());
@@ -434,7 +459,7 @@ impl Set<'_> {
         }
         let code = get("code").ok_or_else(|| FhirError::invalid("missing code"))?;
         let system = if infer {
-            let matches: HashSet<_> = self
+            let matches: std::collections::BTreeSet<_> = self
                 .systems
                 .iter()
                 .enumerate()
@@ -447,7 +472,9 @@ impl Set<'_> {
                 })
                 .collect();
             if matches.len() > 1 {
-                return Err(FhirError::invalid("ambiguous CodeSystem for code"));
+                let systems = matches.into_iter().collect::<Vec<_>>().join(", ");
+                let problem=issue("error","not-found","cannot-infer","Unable_to_resolve_system__value_set_has_multiple_matches","code",format!("The System URI could not be determined for the code '{code}' in the ValueSet '{}': value set expansion has multiple matches: [{systems}]",self.url));
+                return Ok(self.unidentified(code, "", problem));
             }
             let Some(system) = matches.into_iter().next() else {
                 let systems = self
@@ -501,6 +528,54 @@ impl Set<'_> {
         let (parts, issues, valid) =
             self.check(&candidate, allow_abstract, lenient, active_only)?;
         Ok(validation_result(parts, issues, valid))
+    }
+
+    fn unidentified(&self, code: &str, path: &str, problem: Value) -> Value {
+        let subject = Candidate {
+            system: "",
+            version: None,
+            display: None,
+            code,
+            path: path.into(),
+        };
+        validation_result(
+            vec![json!({"name":"code","valueCode":code})],
+            vec![problem, subject.non_member(&self.url)],
+            false,
+        )
+    }
+
+    // Explicit membership-only checks do not certify the supplied display or
+    // the validity of other codings. Match the exact system and any stated version.
+    fn membership(
+        &self,
+        candidate: &Candidate<'_>,
+    ) -> Result<(Vec<Value>, Vec<Value>, bool), FhirError> {
+        for (idx, source) in self.systems.iter().enumerate() {
+            if source.system != candidate.system
+                || candidate.version.is_some_and(|v| Some(v) != source.version)
+                || (source.explicit_only && candidate.version.is_none())
+            {
+                continue;
+            }
+            if let Some(code) = source.canonical_code(candidate.code) {
+                if self.members.contains(&(idx, code)) {
+                    return Ok((vec![], vec![], true));
+                }
+            } else if source.source["content"] == "fragment" {
+                return Err(
+                    FhirError::invalid("membership unknown in a CodeSystem fragment")
+                        .at(format!("{}code", candidate.path)),
+                );
+            }
+        }
+        Ok((vec![], vec![candidate.non_member(&self.url)], false))
+    }
+
+    fn filtered(&self) -> bool {
+        self.definition["compose"]["include"]
+            .as_array()
+            .is_some_and(|groups| groups.iter().any(|g| g.get("filter").is_some()))
     }
 
     fn check(
@@ -736,6 +811,7 @@ impl Set<'_> {
         // single-definition path, but use expression alone for unresolved
         // codes, cross-version comparisons and abstract-code restrictions.
         if self.definition.get("contained").is_some()
+            || self.filtered() && !self.members.contains(&(idx, code))
             || !source.concepts.contains_key(code)
             || !allow_abstract
             || self
@@ -797,6 +873,11 @@ impl Set<'_> {
                 };
                 issues.push(issue("error", "not-found", "not-found", id, &path, text));
                 parts.push(json!({"name":"x-unknown-system","valueCanonical":system}));
+            }
+        }
+        if self.filtered() {
+            for i in &mut issues {
+                i.as_object_mut().unwrap().remove("location");
             }
         }
         (parts, issues, false)

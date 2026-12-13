@@ -2159,6 +2159,7 @@ const EXPAND_PARAMETERS: &[OperationParameter] = &[
 
 const VALUE_SET_VALIDATE_CODE_PARAMETERS: &[OperationParameter] = &[
     operation_parameter("inferSystem", "valueBoolean", false),
+    operation_parameter("valueset-membership-only", "valueBoolean", false),
     operation_parameter("activeOnly", "valueBoolean", false),
     operation_parameter("lenient-display-validation", "valueBoolean", false),
     operation_parameter("useSupplement", "valueCanonical", true),
@@ -2341,12 +2342,25 @@ fn merge_coding(
                 })
                 .transpose()
         };
-        let system =
-            field("system", "valueUri")?.ok_or_else(|| invalid("valueCoding.system required"))?;
         let code =
             field("code", "valueCode")?.ok_or_else(|| invalid("valueCoding.code required"))?;
         let version = field("version", "valueString")?;
         let display = field("display", "valueString")?;
+        let Some(system) = field("system", "valueUri")? else {
+            // A Coding may omit system in R4. Report it as unverifiable on
+            // request-local ValueSet validation, never infer a meaning for it.
+            if transient
+                && name == "coding"
+                && matches!(op, OperationKind::ValueSetValidateCode)
+                && param(&input.params, system_key).is_none()
+                && param(&input.params, version_key).is_none()
+            {
+                input.params.push((code_key.into(), code.into()));
+                selected = true;
+                continue;
+            }
+            return Err(invalid("valueCoding.system required"));
+        };
         if transient && name == "codeableConcept" {
             if param(&input.params, "system").is_some()
                 || param(&input.params, "systemVersion").is_some()
@@ -3634,6 +3648,7 @@ fn unsupported_validate_code_input(params: &[(String, String)]) -> Option<FhirEr
 fn unsupported_vs_validate_code_input(params: &[(String, String)]) -> Option<FhirError> {
     for key in [
         "inferSystem",
+        "valueset-membership-only",
         "activeOnly",
         "lenient-display-validation",
         "useSupplement",

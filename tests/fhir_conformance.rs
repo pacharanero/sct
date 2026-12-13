@@ -1533,6 +1533,59 @@ fn transient_unknown_system_preserves_the_failed_coding_path() {
 }
 
 #[test]
+fn transient_membership_only_keeps_coding_identity_and_version() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let post = |subject: Value, membership: bool| {
+        let cs = json!({"resourceType":"CodeSystem","url":"urn:a","version":"1","status":"active","caseSensitive":true,"content":"complete","concept":[{"code":"x","display":"Correct"}]});
+        let vs = json!({"resourceType":"ValueSet","url":"urn:test","status":"active","compose":{"include":[{"system":"urn:a","version":"1"}]}});
+        let params = vec![
+            json!({"name":"url","valueUri":"urn:test"}),
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"tx-resource","resource":vs}),
+            json!({"name":"valueset-membership-only","valueBoolean":membership}),
+            subject,
+        ];
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$validate-code"),
+            &operation_parameters(params),
+        )
+    };
+    let single = json!({"name":"coding","valueCoding":{"code":"x"}});
+    let (status, missing) = post(single.clone(), false);
+    assert_eq!(status, 200, "{missing}");
+    assert!(missing.to_string().contains("Coding.code"));
+    assert!(missing["parameter"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == false));
+    assert_eq!(post(single, true).0, 400);
+    for (version, only, expected) in [("1", false, false), ("1", true, true), ("2", true, false)] {
+        let cc = json!({"coding":[{"system":"urn:b","code":"x"},{"system":"urn:a","version":version,"code":"x","display":"Incorrect"}]});
+        let (status, out) = post(
+            json!({"name":"codeableConcept","valueCodeableConcept":cc}),
+            only,
+        );
+        assert_eq!(status, 200, "{out}");
+        let parts = out["parameter"].as_array().unwrap();
+        assert!(
+            parts
+                .iter()
+                .any(|p| p["name"] == "result" && p["valueBoolean"] == expected),
+            "{out}"
+        );
+        assert!(parts.iter().any(|p| p["valueCodeableConcept"] == cc));
+        if only && !expected {
+            assert!(out.to_string().contains("CodeableConcept.coding[1].code"));
+        }
+    }
+}
+
+#[test]
 fn transient_validation_controls_require_unambiguous_membership() {
     use serde_json::json;
     let base = start_server();
@@ -1559,7 +1612,14 @@ fn transient_validation_controls_require_unambiguous_membership() {
             &operation_parameters(params),
         )
     };
-    assert_eq!(post("shared", vec![]).0, 400);
+    let (status, ambiguous) = post("shared", vec![]);
+    assert_eq!(status, 200, "{ambiguous}");
+    let parts = ambiguous["parameter"].as_array().unwrap();
+    assert!(parts.iter().all(|p| p["name"] != "system"));
+    assert!(parts
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == false));
+    assert!(ambiguous.to_string().contains("cannot-infer"));
     assert_eq!(
         post("old", vec![json!({"name":"system","valueUri":"urn:a"})]).0,
         400

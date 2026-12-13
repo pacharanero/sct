@@ -137,6 +137,8 @@ The nested expansion, definition and supplement tests check typed properties in 
 
 `transient_language_precedence_and_unsupported_extensions` checks that a strict display language preference with no matching text leaves the display absent. The original text remains available as a labelled designation.
 
+`transient_validation_controls_require_unambiguous_membership` and `transient_membership_only_keeps_coding_identity_and_version` check that an ambiguous or absent system cannot yield a positive validation. Explicit membership-only validation checks the submitted system, version and code. It does not validate display text or certify every alternative coding.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.
