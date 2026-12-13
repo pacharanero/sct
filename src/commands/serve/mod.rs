@@ -1305,6 +1305,13 @@ async fn translate(
         Ok(input) => input,
         Err(e) => return fhir_err(e),
     };
+    if !input.resources.is_empty() {
+        let registry = st.registry.clone();
+        return run_db(&st, move |_| {
+            transient::translate(&input, &registry, &headers)
+        })
+        .await;
+    }
     let params = input.params;
     if let Some(e) = unsupported_translate_input(&params) {
         return fhir_err(e);
@@ -2175,6 +2182,10 @@ const VALUE_SET_VALIDATE_CODE_PARAMETERS: &[OperationParameter] = &[
 ];
 
 const TRANSLATE_PARAMETERS: &[OperationParameter] = &[
+    operation_parameter("sourceSystem", "valueUri", false),
+    operation_parameter("targetSystem", "valueUri", false),
+    operation_parameter("sourceCode", "valueCode", false),
+    operation_parameter("targetCode", "valueCode", false),
     operation_parameter("url", "valueUri", false),
     operation_parameter("conceptMap", "resource", false),
     operation_parameter("conceptMapVersion", "valueString", false),
@@ -2486,6 +2497,7 @@ fn parse_operation_parameters(
                 | OperationKind::ValueSetValidateCode
                 | OperationKind::Lookup
                 | OperationKind::ValidateCode
+                | OperationKind::Translate
         ) {
             match name {
                 "tx-resource" => {
@@ -3681,6 +3693,11 @@ fn unsupported_vs_validate_code_input(params: &[(String, String)]) -> Option<Fhi
 /// swapping which side of the mapping is authoritative, which is not
 /// implemented.
 fn unsupported_translate_input(params: &[(String, String)]) -> Option<FhirError> {
+    for key in ["sourceSystem", "targetSystem", "sourceCode", "targetCode"] {
+        if param(params, key).is_some() {
+            return Some(FhirError::invalid(format!("`{key}` requires tx-resource")));
+        }
+    }
     const UNSUPPORTED: [(&str, &str); 8] = [
         (
             "url",

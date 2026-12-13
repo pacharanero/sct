@@ -131,6 +131,8 @@ The multi-coding test also checks both orders of an unknown code paired with a m
 
 The nested expansion, definition and supplement tests check typed properties in the R4 cross-version extensions. These include an explicit false value, which must not be serialised as a missing property.
 
+`transient_translation_preserves_direction_and_rejects_unsafe_edges` checks that reverse lookup preserves the declared direction of a narrower mapping. Ambiguous groups, conditional mappings and mappings outside a supplied source ValueSet fail the request.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

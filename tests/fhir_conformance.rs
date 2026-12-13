@@ -1096,6 +1096,62 @@ fn transient_language_precedence_and_unsupported_extensions() {
 }
 
 #[test]
+fn transient_translation_preserves_direction_and_rejects_unsafe_edges() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = |url: &str, code: &str| json!({"resourceType":"CodeSystem","url":url,"status":"active","content":"complete","caseSensitive":true,"concept":[{"code":code}]});
+    let map = json!({"resourceType":"ConceptMap","url":"urn:map","version":"1","status":"active","group":[{"source":"urn:from","target":"urn:to","element":[{"code":"a","target":[{"code":"b","equivalence":"narrower"}]}]}]});
+    let post = |reverse: bool, maps: Vec<Value>| {
+        let mut params = vec![
+            json!({"name":"sourceSystem","valueUri":"urn:from"}),
+            json!({"name":"targetSystem","valueUri":"urn:to"}),
+            if reverse {
+                json!({"name":"targetCode","valueCode":"b"})
+            } else {
+                json!({"name":"sourceCode","valueCode":"a"})
+            },
+        ];
+        for r in maps
+            .into_iter()
+            .chain([cs("urn:from", "a"), cs("urn:to", "b")])
+        {
+            params.push(json!({"name":"tx-resource","resource":r}));
+        }
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ConceptMap/$translate"),
+            &operation_parameters(params),
+        )
+    };
+    for reverse in [false, true] {
+        let (status, result) = post(reverse, vec![map.clone()]);
+        assert_eq!(status, 200, "{result}");
+        let parts = result["parameter"][0]["part"].as_array().unwrap();
+        assert!(parts
+            .iter()
+            .any(|p| p["name"] == "concept" && p["valueCoding"]["code"] == "b"));
+        assert!(parts.iter().any(|p| p["valueCode"] == "narrower"));
+        assert_eq!(
+            parts
+                .iter()
+                .any(|p| p["name"] == "source" && p["valueCoding"]["code"] == "a"),
+            reverse
+        );
+    }
+    assert_eq!(post(false, vec![map.clone(), map.clone()]).0, 400);
+    let mut conditional = map.clone();
+    conditional["group"][0]["element"][0]["target"][0]["dependsOn"] =
+        json!([{"property":"urn:condition","value":"required"}]);
+    assert_eq!(post(false, vec![conditional]).0, 400);
+    let mut scoped = map;
+    scoped["sourceUri"] = json!("urn:empty");
+    let empty = json!({"resourceType":"ValueSet","url":"urn:empty","status":"active","compose":{"include":[{"system":"urn:from"}],"exclude":[{"system":"urn:from"}]}});
+    assert_eq!(post(true, vec![scoped, empty]).0, 400);
+}
+
+#[test]
 fn transient_inline_fragments_are_private_to_the_owner() {
     use serde_json::json;
     let base = start_server();

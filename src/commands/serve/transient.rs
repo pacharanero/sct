@@ -12,6 +12,8 @@ pub(super) use code_system::code_system;
 mod display;
 mod properties;
 mod supplement;
+mod translate;
+pub(super) use translate::translate;
 mod unresolved;
 
 pub(super) fn valid_uuid(value: &Value) -> bool {
