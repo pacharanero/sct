@@ -1001,6 +1001,19 @@ fn transient_abstract_flags_and_nested_property_pages() {
         )
     };
     let all = json!({"system":system});
+    let tree =
+        json!({"system":system,"filter":[{"property":"concept","op":"is-a","value":"parent"}]});
+    let (_, nested) = post("expand", tree.clone(), vec![]);
+    assert_eq!(
+        nested["expansion"]["contains"][0]["contains"][1]["code"],
+        "unknown"
+    );
+    let (_, flat) = post(
+        "expand",
+        tree,
+        vec![json!({"name":"excludeNested","valueBoolean":true})],
+    );
+    assert_eq!(flat["expansion"]["contains"][2]["code"], "unknown");
     let mut controls = vec![
         json!({"name":"property","valueString":"group"}),
         json!({"name":"excludeNested","valueBoolean":false}),
@@ -1064,6 +1077,7 @@ fn transient_language_precedence_and_unsupported_extensions() {
             vs["compose"]["extension"] = json!([{"url":"http://hl7.org/fhir/StructureDefinition/valueset-expansion-parameter","extension":[{"url":"name","valueCode":name},{"url":"value","valueCode":"fr"}]}]);
         }
         let mut items = vec![
+            json!({"name":"includeDesignations","valueBoolean":true}),
             json!({"name":"url","valueUri":"urn:trees"}),
             json!({"name":"tx-resource","resource":vs}),
             json!({"name":"tx-resource","resource":cs}),
@@ -1083,12 +1097,21 @@ fn transient_language_precedence_and_unsupported_extensions() {
     };
     for (ext, explicit, display) in [
         (None, None, "Baum"),
+        (None, Some("de,*; q=0"), "Baum"),
         (Some("displayLanguage"), None, "Arbre"),
         (Some("displayLanguage"), Some("en"), "Tree"),
     ] {
         let out = post(ext, explicit);
         assert_eq!(out["expansion"]["contains"][0]["display"], display, "{out}");
     }
+    let strict = post(None, Some("es, *;q=0"));
+    let member = &strict["expansion"]["contains"][0];
+    assert!(member.get("display").is_none());
+    assert_eq!(member["designation"][0]["value"], "Tree");
+    assert_eq!(
+        post(None, Some("es, *;q=2"))["resourceType"],
+        "OperationOutcome"
+    );
     assert_eq!(
         post(Some("unsupported"), None)["resourceType"],
         "OperationOutcome"
@@ -1124,6 +1147,13 @@ fn transient_fragment_never_confirms_an_absent_code() {
     let all = json!({"include":[{"system":"urn:partial"}]});
     let (status, body) = post(all.clone(), None);
     assert_eq!(status, 200, "{body}");
+    let annotations = body["expansion"]["extension"].as_array().unwrap();
+    assert!(annotations.iter().any(|e| e["url"]
+        == "http://hl7.org/fhir/StructureDefinition/valueset-unclosed"
+        && e["valueBoolean"] == true));
+    assert!(annotations.iter().any(|e| e["valueString"]
+        .as_str()
+        .is_some_and(|v| v.contains("urn:partial"))));
     assert!(body["expansion"]["parameter"]
         .as_array()
         .unwrap()

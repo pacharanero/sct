@@ -99,6 +99,9 @@ impl<'a> System<'a> {
     fn display(&self, c: &'a Value, language: Option<&str>) -> Option<(&'a str, &'a str)> {
         let primary = c["display"].as_str().map(|d| (d, self.language));
         for preference in language.unwrap_or("*").split(',').map(str::trim) {
+            if preference == "*; q=0" {
+                return None;
+            }
             if primary.is_some() && language_matches(preference, self.language) {
                 return primary;
             }
@@ -119,7 +122,8 @@ impl<'a> System<'a> {
         tags: &[String],
     ) -> Vec<Value> {
         let mut selected = vec![];
-        let translated = display.is_some_and(|(value, _)| c["display"] != value);
+        let translated =
+            display.is_none_or(|(value, tag)| c["display"] != value || tag != self.language);
         // With no explicit filter return the alternatives to the chosen display.
         // An explicit selector can also ask for the chosen designation itself.
         if translated && tags.is_empty() {
@@ -138,7 +142,9 @@ impl<'a> System<'a> {
                     continue;
                 }
             } else if !tags.iter().any(|tag| match tag.split_once('|') {
-                Some(("urn:ietf:bcp:47", l)) => language_matches(l, lang),
+                // A coded designation selector names an exact language, unlike
+                // a displayLanguage range (de may use a de-CH display).
+                Some(("urn:ietf:bcp:47", l)) => l == "*" || l.eq_ignore_ascii_case(lang),
                 Some((system, usage)) => d["use"]["system"] == system && d["use"]["code"] == usage,
                 None => tag == "*" || language_matches(tag, lang),
             }) {
@@ -848,15 +854,31 @@ impl Set<'_> {
             .resources
             .iter()
             .any(|r| std::ptr::eq(*r, self.definition));
-        let nested = (param(params, "excludeNested") == Some("false")
-            || (inline && param(params, "excludeNested").is_none()))
-            && self.definition["compose"]["include"]
-                .as_array()
-                .is_some_and(|groups| {
-                    groups.len() == 1
-                        && groups[0].get("concept").is_none()
-                        && groups[0].get("valueSet").is_none()
-                });
+        let includes = self.definition["compose"]["include"]
+            .as_array()
+            .ok_or_else(invalid)?;
+        let nested = match includes.as_slice() {
+            [group] if group.get("concept").is_none() && group.get("valueSet").is_none() => {
+                let subtree = group["filter"]
+                    .as_array()
+                    .is_some_and(|filters| filters.iter().any(|f| f["op"] == "is-a"));
+                param(params, "excludeNested").map_or(inline || subtree, |v| v == "false")
+            }
+            _ => false,
+        };
+        // A forced pin can collapse a mixed-version definition onto one
+        // release. Still identify the release used for each returned member.
+        let mut versions = HashMap::new();
+        let mut mixed = HashSet::new();
+        for group in includes {
+            if let (Some(uri), Some(version)) =
+                (group["system"].as_str(), group["version"].as_str())
+            {
+                if versions.insert(uri, version).is_some_and(|v| v != version) {
+                    mixed.insert(uri);
+                }
+            }
+        }
         let mut total = 0;
         let mut contains = Vec::new();
         for &(idx, code) in &self.order {
@@ -893,12 +915,13 @@ impl Set<'_> {
                 .and_then(|e| e.as_array())
                 .cloned()
                 .unwrap_or_default();
-            if self
-                .systems
-                .iter()
-                .any(|s| s.system == source.system && s.version != source.version)
+            if mixed.contains(source.system)
+                || self
+                    .systems
+                    .iter()
+                    .any(|s| s.system == source.system && s.version != source.version)
             {
-                item["version"] = json!(source.version);
+                item["version"] = json!(source.version.ok_or_else(invalid)?);
             }
             let chosen = source.display(c, language);
             if let Some((display, _)) = chosen {
@@ -1061,7 +1084,7 @@ impl Set<'_> {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::digest(
             serde_json::to_vec(&(
-                "sct-expansion-v5",
+                "sct-expansion-v6",
                 &needle,
                 nested,
                 &requested,
@@ -1096,13 +1119,20 @@ impl Set<'_> {
         if !unpaged {
             result["expansion"]["offset"] = json!(offset);
         }
-        if !requested.is_empty() {
-            result["expansion"]["extension"] = Value::Array(
-                requested
-                    .iter()
-                    .map(|k| properties::declaration(k, properties[k.as_str()].0))
-                    .collect(),
-            );
+        let mut extensions: Vec<_> = requested
+            .iter()
+            .map(|k| properties::declaration(k, properties[k.as_str()].0))
+            .collect();
+        if let Some(fragment) = self
+            .systems
+            .iter()
+            .find(|s| s.source["content"] == "fragment")
+        {
+            extensions.push(json!({"url":"http://hl7.org/fhir/StructureDefinition/valueset-unclosed","valueBoolean":true}));
+            extensions.push(json!({"url":"http://hl7.org/fhir/StructureDefinition/valueset-unclosed-reason","valueString":format!("This extension is based on a fragment of the code system {}",fragment.system)}));
+        }
+        if !extensions.is_empty() {
+            result["expansion"]["extension"] = Value::Array(extensions);
         }
         if nested && !contains.is_empty() {
             // Build bottom up, promoting children when their parent is filtered

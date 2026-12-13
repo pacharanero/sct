@@ -256,9 +256,23 @@ impl<'a> Set<'a> {
             .or(expansion_options(&definition["compose"])?.language)
             .or(header_language)
             .or(default_language);
-        if let Some(list) = display_language {
-            validate_languages(list)?;
-        }
+        let display_language = display_language
+            .map(|list| {
+                // The terminal zero-quality wildcard forbids falling back to
+                // another language. Do not silently ignore other quality weights.
+                if !resolver.validating {
+                    if let Some((preferred, fallback)) = list.rsplit_once(',') {
+                        if matches!(fallback.trim(), "*; q=0" | "*;q=0") && !preferred.contains('*')
+                        {
+                            validate_languages(preferred)?;
+                            return Ok(format!("{}, *; q=0", preferred.trim()));
+                        }
+                    }
+                }
+                validate_languages(list)?;
+                Ok::<_, FhirError>(list.to_owned())
+            })
+            .transpose()?;
         let mut order = match resolver.compose(definition) {
             Ok(order) => order,
             Err(_) if resolver.validating && resolver.missing.is_some() => {
@@ -337,7 +351,7 @@ impl<'a> Set<'a> {
             applied: resolver.applied,
             resources: resources.to_vec(),
             definition,
-            display_language: display_language.map(str::to_owned),
+            display_language,
             url: if definition.get("url").is_some() {
                 canonical(definition)?
             } else {
