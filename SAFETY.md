@@ -133,7 +133,7 @@ The nested expansion, definition and supplement tests check typed properties in 
 
 `transient_translation_preserves_direction_and_rejects_unsafe_edges` checks that reverse lookup preserves the declared direction of a narrower mapping. Ambiguous groups, conditional mappings and mappings outside a supplied source ValueSet fail the request.
 
-`transient_fragment_never_confirms_an_absent_code` checks that a partial expansion identifies the fragment and marks the expansion as unclosed, only known members validate, and a fragment cannot exclude codes from another set. An absent code produces an indeterminate `OperationOutcome`. See [Q18](spec/queries.md#q18).
+`transient_fragment_never_confirms_an_absent_code` checks that a partial expansion identifies the fragment and marks the expansion as unclosed, only known members validate, and a fragment cannot exclude codes from another set. An absent code produces an indeterminate `OperationOutcome` for primitive codes, inferred systems, structured codings and membership-only checks, including in a batch. See the [Q18 decision](spec/fhir-conformance.md#fragment-validation).
 
 `transient_language_precedence_and_unsupported_extensions` checks that a strict display language preference with no matching text leaves the display absent. The original text remains available as a labelled designation.
 

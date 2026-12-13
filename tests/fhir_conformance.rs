@@ -1134,7 +1134,7 @@ fn transient_fragment_never_confirms_an_absent_code() {
     use serde_json::json;
     let base = start_server();
     let agent = conformance_agent();
-    let post = |compose: Value, code: Option<&str>| {
+    let post = |compose: Value, op: &str, inputs: Vec<Value>| {
         let cs = json!({"resourceType":"CodeSystem","url":"urn:partial","content":"fragment","status":"active","caseSensitive":true,"concept":[{"code":"x"}]});
         let vs = json!({"resourceType":"ValueSet","url":"urn:visible","status":"active","compose":compose});
         let mut entries = vec![
@@ -1142,12 +1142,7 @@ fn transient_fragment_never_confirms_an_absent_code() {
             json!({"name":"tx-resource","resource":cs}),
             json!({"name":"tx-resource","resource":vs}),
         ];
-        let op = if let Some(c) = code {
-            entries.push(json!({"name":"coding","valueCoding":{"system":"urn:partial","code":c}}));
-            "validate-code"
-        } else {
-            "expand"
-        };
+        entries.extend(inputs);
         fhir_request(
             &agent,
             "POST",
@@ -1156,7 +1151,7 @@ fn transient_fragment_never_confirms_an_absent_code() {
         )
     };
     let all = json!({"include":[{"system":"urn:partial"}]});
-    let (status, body) = post(all.clone(), None);
+    let (status, body) = post(all.clone(), "expand", vec![]);
     assert_eq!(status, 200, "{body}");
     let annotations = body["expansion"]["extension"].as_array().unwrap();
     assert!(annotations.iter().any(|e| e["url"]
@@ -1170,22 +1165,66 @@ fn transient_fragment_never_confirms_an_absent_code() {
         .unwrap()
         .iter()
         .any(|p| p["name"] == "used-fragment" && p["valueUri"] == "urn:partial"));
-    let (_, known) = post(all.clone(), Some("x"));
+    let coding =
+        |code: &str| json!({"name":"coding","valueCoding":{"system":"urn:partial","code":code}});
+    let (_, known) = post(all.clone(), "validate-code", vec![coding("x")]);
     assert!(known["parameter"]
         .as_array()
         .unwrap()
         .iter()
         .any(|p| p["name"] == "result" && p["valueBoolean"] == true));
-    let (status, unknown) = post(all, Some("y"));
-    assert_eq!(status, 400);
-    assert!(unknown["issue"][0]["diagnostics"]
-        .as_str()
-        .unwrap()
-        .contains("fragment"));
+    let concept = json!({"name":"codeableConcept","valueCodeableConcept":{"coding":[{"system":"urn:partial","code":"y"}]}});
+    let code = json!({"name":"code","valueCode":"y"});
+    let cases = [
+        (
+            vec![
+                code.clone(),
+                json!({"name":"system","valueUri":"urn:partial"}),
+            ],
+            "code",
+        ),
+        (
+            vec![code, json!({"name":"inferSystem","valueBoolean":true})],
+            "code",
+        ),
+        (vec![coding("y")], "Coding.code"),
+        (vec![concept.clone()], "CodeableConcept.coding[0].code"),
+        (
+            vec![
+                concept,
+                json!({"name":"valueset-membership-only","valueBoolean":true}),
+            ],
+            "CodeableConcept.coding[0].code",
+        ),
+    ];
+    let check = |unknown: &Value, path: &str| {
+        assert_eq!(unknown["resourceType"], "OperationOutcome", "{unknown}");
+        assert!(unknown.get("parameter").is_none());
+        assert_eq!(unknown["issue"][0]["expression"][0], path);
+        assert!(unknown["issue"][0]["diagnostics"]
+            .as_str()
+            .unwrap()
+            .contains("fragment"));
+    };
+    let mut batch = vec![];
+    for (inputs, path) in &cases {
+        let (status, unknown) = post(all.clone(), "validate-code", inputs.clone());
+        assert_eq!(status, 400);
+        check(&unknown, path);
+        batch.push(json!({"name":"validation","resource":{"resourceType":"Parameters","parameter":inputs}}));
+    }
+    batch.push(json!({"name":"validation","resource":{"resourceType":"Parameters","parameter":[coding("x")]}}));
+    let (status, results) = post(all, "batch-validate-code", batch);
+    assert_eq!(status, 200, "{results}");
+    for (index, (_, path)) in cases.iter().enumerate() {
+        check(&results["parameter"][index]["resource"], path);
+    }
+    assert_eq!(results["parameter"][cases.len()]["resource"], known);
     assert_eq!(
         post(
             json!({"include":[{"system":"urn:partial"}],"exclude":[{"system":"urn:partial"}]}),
-            None
+            "expand",
+            vec![]
         )
         .0,
         400

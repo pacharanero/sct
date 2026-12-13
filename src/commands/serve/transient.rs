@@ -94,6 +94,20 @@ impl<'a> System<'a> {
         }
     }
 
+    // Absence from a fragment proves neither validity nor invalidity. Keep
+    // that distinction even when inferring a system or checking membership only.
+    fn validation_code(&self, input: &str, path: &str) -> Result<Option<&'a str>, FhirError> {
+        let code = self.canonical_code(input);
+        if code.is_none() && self.source["content"] == "fragment" {
+            return Err(FhirError::invalid(format!(
+                "Membership of '{input}' is unknown: '{}' is a CodeSystem fragment",
+                canonical(self.source)?
+            ))
+            .at(path));
+        }
+        Ok(code)
+    }
+
     fn is_abstract(&self, concept: &Value) -> bool {
         self.abstract_property
             .and_then(|key| boolean_property(concept, key))
@@ -470,18 +484,19 @@ impl Set<'_> {
         }
         let code = get("code").ok_or_else(|| FhirError::invalid("missing code"))?;
         let system = if infer {
-            let matches: std::collections::BTreeSet<_> = self
-                .systems
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| {
-                    !s.explicit_only && get("systemVersion").is_none_or(|v| s.version == Some(v))
-                })
-                .filter_map(|(idx, s)| {
-                    let key = s.canonical_code(code)?;
-                    self.members.contains(&(idx, key)).then_some(s.system)
-                })
-                .collect();
+            let mut matches = std::collections::BTreeSet::new();
+            for (idx, source) in self.systems.iter().enumerate() {
+                if source.explicit_only
+                    || get("systemVersion").is_some_and(|v| source.version != Some(v))
+                {
+                    continue;
+                }
+                if let Some(key) = source.validation_code(code, "code")? {
+                    if self.members.contains(&(idx, key)) {
+                        matches.insert(source.system);
+                    }
+                }
+            }
             if matches.len() > 1 {
                 let systems = matches.into_iter().collect::<Vec<_>>().join(", ");
                 let problem=issue("error","not-found","cannot-infer","Unable_to_resolve_system__value_set_has_multiple_matches","code",format!("The System URI could not be determined for the code '{code}' in the ValueSet '{}': value set expansion has multiple matches: [{systems}]",self.url));
@@ -569,15 +584,12 @@ impl Set<'_> {
             {
                 continue;
             }
-            if let Some(code) = source.canonical_code(candidate.code) {
+            if let Some(code) =
+                source.validation_code(candidate.code, &format!("{}code", candidate.path))?
+            {
                 if self.members.contains(&(idx, code)) {
                     return Ok((vec![], vec![], true));
                 }
-            } else if source.source["content"] == "fragment" {
-                return Err(
-                    FhirError::invalid("membership unknown in a CodeSystem fragment")
-                        .at(format!("{}code", candidate.path)),
-                );
             }
         }
         Ok((vec![], vec![candidate.non_member(&self.url)], false))
@@ -689,15 +701,10 @@ impl Set<'_> {
         }
         let source = &self.systems[idx];
         let system = source.system;
-        if source.source["content"] == "fragment" && source.canonical_code(code).is_none() {
-            return Err(FhirError::invalid(format!(
-                "Membership of '{code}' is unknown: '{}' is a CodeSystem fragment",
-                canonical(source.source)?
-            ))
-            .at(code_path));
-        }
         let submitted = code;
-        let code = source.canonical_code(submitted).unwrap_or(submitted);
+        let code = source
+            .validation_code(submitted, &code_path)?
+            .unwrap_or(submitted);
         let mut valid = self.members.contains(&(idx, code));
         let mut parts = vec![
             json!({"name":"code","valueCode":submitted}),

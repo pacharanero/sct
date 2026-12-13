@@ -26,10 +26,6 @@ Reply by question number. The suggestions below are proposals. Once settled, rec
 
 **Where can we run the private `sct-ecl` suite?** (`R17f`) Can you provide a licensed local copy of `http://snomed.info/xsct/31000003106/version/20250909` and confirm the private runner location? The UK Monolith and public synthetic fixture are different datasets. [Scope and costs](fhir-conformance.md#product-scope-decision).
 
-### Q18
-
-**Should missing codes in supplied fragments ever return `result=true`?** (`R17f`) The three `fragment` unknown-code cases in HL7 ecosystem 1.9.3 expect a positive result with a warning. A client that reads only `result` could treat an unverified code as confirmed. I favour retaining the indeterminate `OperationOutcome` unless the maintainer and clinical safety review agree on an explicit compatibility policy.
-
 ## Refsets and ECL
 
 ### Q7

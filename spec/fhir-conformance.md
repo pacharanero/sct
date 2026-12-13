@@ -71,7 +71,7 @@ Request-local `regex` filters use Rust's `regex` crate (1.13.2, MIT or Apache-2.
 
 The pinned `general` run passed 571 tests, failed 26 and skipped three actions by mode. It retained all 533 previous passes. CI checks the minimum number of passes per [required test name](../benchmarks/fixtures/fhir-validator-ci/general-passes.json). The 571 passes have 569 distinct names: `version/coding-v10-vsbb` and `version/codeableconcept-v10-vsbb` each occur twice. Keep the duplicates when adding newly verified passes. Do not regenerate the baseline automatically from a failing run.
 
-The `term-caps` comparison now passes. The general `CapabilityStatement` comparison still asks for application features and a terminology-server conformance declaration. The other failures cover extensions and supplements, unknown enumerated codes, version selection and exclusions, core FHIR dependencies, dual filters, a non-standard `notSelectable` URI, language negotiation and unknown codes in fragments. See [Q18](queries.md#q18) for the fragment decision and [Q6](queries.md#q6) for the private SNOMED test data.
+The `term-caps` comparison now passes. The general `CapabilityStatement` comparison still asks for application features and a terminology-server conformance declaration. The other failures cover extensions and supplements, unknown enumerated codes, version selection and exclusions, core FHIR dependencies, dual filters, a non-standard `notSelectable` URI, language negotiation and unknown codes in fragments. See the [fragment decision](#fragment-validation) and [Q6](queries.md#q6) for the private SNOMED test data.
 
 The earlier batch-only implementation passed both `batch` tests (2 passed, 595 failed, 3 mode skips). Replaying the earlier 48 datatype rejections with the compatible wire forms moved all 48 to the `tx-resource` check. Of the remaining failures, 573 first encountered transient resources outside batch, 20 encountered other unsupported controls and two concerned metadata. Multiple blockers can apply to the same request.
 
@@ -114,6 +114,12 @@ The ECL 2.3 formal repository supplies 121 positive examples but no complete exe
 This count is a support inventory, not a conformance percentage. A partial implementation may correctly refuse a valid construct it does not claim. The gate needs a checked-in support manifest that says which pinned examples must parse and which must fail with a specific unsupported-construct error. Repository-owned negative cases and exact semantic result sets over the synthetic fixture cover the boundaries the official positive examples cannot.
 
 Grouped attribute refinements are parsed and preserved, but the shared evaluator now refuses them explicitly until exact role-group semantics exist (`R92`). CLI, SDK, codelist, and FHIR regression tests prove they cannot be flattened into an ordinary conjunction; FHIR reports the refusal as an HTTP 400 `OperationOutcome`. No conformance claim may count grouped cases as supported before group-aware evaluation ships.
+
+### Fragment validation
+
+**Q18, maintainer decision, 13 December 2026.** A code absent from a supplied CodeSystem fragment has unknown membership. Return HTTP 400 with an `OperationOutcome` identifying the affected code, or an `OperationOutcome` in the corresponding batch item. Return neither boolean. A client reading only `result` could mistake a warning for confirmation or reject a valid code from another fragment. Revisit if implementers report interoperability problems.
+
+[FHIR R4](https://hl7.org/fhir/R4/valueset-operation-validate-code.html) defines a boolean result and permits warnings on success. It has no third result for unknown membership. The [HL7 test fixture](https://github.com/HL7/fhir-tx-ecosystem-ig/blob/643b66c6539645977776c367aaf112b2e8399781/tests/fragment/fragment-code-bad-code-response-parameters.json) and [FHIR reference server implementation](https://github.com/HealthIntersections/fhirserver/blob/ec46dff3fe631ddeeaa000a3ca9530e0dd8c9eac/library/ftx/fhir_valuesets.pas#L1023-L1036) use `true` with `UNKNOWN_CODE_IN_FRAGMENT`. Count all three differing cases as failures in the unmodified suite. This is a local safety decision, not a claim of clinical safety approval.
 
 ## Delivery stages
 
