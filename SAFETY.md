@@ -103,7 +103,7 @@ The transient version tests check that an explicit historical coding selects its
 
 The multi-coding test also checks both orders of an unknown code paired with a member. The member is reported, but the unknown code makes validation fail and its indexed expression identifies the offending coding.
 
-`transient_merge_is_explicit_and_exclusions_stay_in_system` checks that merging versions requires an explicit instruction, orders numeric versions correctly and never removes an identically coded member of another system.
+`transient_merge_is_explicit_and_exclusions_stay_in_system` checks that merging versions requires an explicit instruction, numeric versions of a repeated code appear newest first when kept separate and exclusions never remove an identically coded member of another system.
 
 `transient_deprecation_warns_without_removing_membership` checks that expansion preserves a member's deprecation marker and distinguishes a deprecated member warning from draft resource information. A positive membership result is not an endorsement of a code for new clinical use.
 

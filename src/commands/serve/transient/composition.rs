@@ -326,6 +326,9 @@ impl<'a> Set<'a> {
                 params,
             )?;
         }
+        if !resolver.validating {
+            order_versions(&resolver.systems, &mut order);
+        }
         Ok(Self {
             missing: resolver.missing,
             definitions: resolver.definitions,
@@ -344,6 +347,44 @@ impl<'a> Set<'a> {
             members: order.iter().copied().collect(),
             order,
         })
+    }
+}
+
+/// Sort only the slots occupied by the same system/code. Keep unrelated codes
+/// in the order established by composition, including across page boundaries.
+fn order_versions<'a>(systems: &[System<'a>], order: &mut [Member<'a>]) {
+    let mut repeated = HashSet::new();
+    let mut seen = HashSet::new();
+    for s in systems {
+        if !seen.insert(s.system) {
+            repeated.insert(s.system);
+        }
+    }
+    if repeated.is_empty() {
+        return;
+    }
+    let mut positions = HashMap::new();
+    for (pos, &(idx, code)) in order.iter().enumerate() {
+        if repeated.contains(systems[idx].system) {
+            positions
+                .entry(systems[idx].merge_key(code))
+                .or_insert_with(Vec::new)
+                .push(pos);
+        }
+    }
+    for slots in positions.values().filter(|p| p.len() > 1) {
+        let mut versions: Vec<_> = slots.iter().map(|&i| order[i]).collect();
+        if versions
+            .iter()
+            .all(|&(i, _)| systems[i].version.and_then(numeric_version).is_some())
+        {
+            versions.sort_by_cached_key(|&(i, _)| {
+                std::cmp::Reverse(systems[i].version.and_then(numeric_version))
+            });
+            for (&pos, member) in slots.iter().zip(versions) {
+                order[pos] = member;
+            }
+        }
     }
 }
 

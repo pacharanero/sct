@@ -1712,7 +1712,12 @@ fn transient_merge_is_explicit_and_exclusions_stay_in_system() {
     let base = start_server();
     let agent = conformance_agent();
     let cs = |system: &str, v: &str| json!({"resourceType":"CodeSystem","url":system,"status":"active","caseSensitive":true,"content":"complete","version":v,"concept":[{"code":"x","display":v}]});
-    for (merge, exclude, count) in [(false, true, 2), (true, true, 1), (true, false, 2)] {
+    for (merge, exclude, count) in [
+        (false, true, 2),
+        (true, true, 1),
+        (true, false, 2),
+        (false, false, 3),
+    ] {
         let mut vs = json!({"resourceType":"ValueSet","url":"urn:merged","status":"active","compose":{
             "extension":[{"url":"http://hl7.org/fhir/StructureDefinition/valueset-expansion-parameter","extension":[{"url":"name","valueCode":"versionsMatch"},{"url":"value","valueString":merge.to_string()}]}],
             "include":[{"system":"urn:a","version":"1.9.0"},{"system":"urn:a","version":"1.10.0"},{"system":"urn:b"}]}});
@@ -1738,8 +1743,11 @@ fn transient_merge_is_explicit_and_exclusions_stay_in_system() {
         assert_eq!(body["expansion"]["total"], count);
         let entries = body["expansion"]["contains"].as_array().unwrap();
         assert_eq!(entries.last().unwrap()["system"], "urn:b");
-        if count == 2 {
+        if count >= 2 {
             assert_eq!(entries[0]["version"], "1.10.0");
+        }
+        if count == 3 {
+            assert_eq!(entries[1]["version"], "1.9.0");
         }
     }
 }
