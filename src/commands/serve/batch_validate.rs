@@ -86,6 +86,7 @@ pub(super) async fn handle(
             return Err(FhirError::invalid("unsupported shared batch parameter"));
         }
         let url = param(&shared.params, "url");
+        let pinned = inline_release_requested(&shared.params, shared.inline_value_set.as_ref());
         let target = if resources.is_empty() {
             if lenient.is_some() {
                 return Err(FhirError::invalid(
@@ -121,7 +122,7 @@ pub(super) async fn handle(
                     if mode.is_some() {
                         return Err(FhirError::invalid("unsupported lenient-display-validation"));
                     }
-                    target.validate(conn, &input, version.as_deref(), deadline)
+                    target.validate(conn, &input, version.as_deref(), pinned, deadline)
                 }
             });
             let resource = match result {
@@ -264,6 +265,7 @@ impl Target<'_> {
         c: &mut Connection,
         input: &OperationInput,
         version: Option<&str>,
+        pinned: bool,
         deadline: Instant,
     ) -> Result<Value, FhirError> {
         let params = &input.params;
@@ -275,13 +277,28 @@ impl Target<'_> {
             code,
             param(params, "display"),
             &input.alternatives,
-            |code, display| match self {
-                Self::Members(m, url) => ops::validate_code_in_set(c, m, code, url, display),
-                Self::Ecl(Some(ecl)) => {
-                    ops::validate_code_in_ecl(c, ecl, code, Some(deadline), display)
+            |code, display| {
+                let mut response = match self {
+                    Self::Members(m, url) => ops::validate_code_in_set(c, m, code, url, display),
+                    Self::Ecl(Some(ecl)) => {
+                        ops::validate_code_in_ecl(c, ecl, code, Some(deadline), display)
+                    }
+                    Self::Ecl(None) => ops::validate_code(c, code, display),
+                    Self::Transient(_) => Err(FhirError::invalid("unexpected transient set")),
+                }?;
+                // Attach the identity of this alternative, not the first code
+                // supplied by the caller. Preserve result as the first item.
+                if let Some(release) = version.filter(|_| pinned) {
+                    response["parameter"]
+                        .as_array_mut()
+                        .expect("validation parameters")
+                        .extend([
+                            json!({"name":"code","valueCode":code}),
+                            json!({"name":"system","valueUri":fhir::SNOMED_SYSTEM}),
+                            json!({"name":"version","valueString":release}),
+                        ]);
                 }
-                Self::Ecl(None) => ops::validate_code(c, code, display),
-                Self::Transient(_) => Err(FhirError::invalid("unexpected transient set")),
+                Ok(response)
             },
         )
     }

@@ -111,6 +111,8 @@ For the installed release, `ValueSet/$expand`, `ValueSet/$validate-code` and sha
 
 Each supplied release must match the database's recorded version exactly. A full edition URI cannot match a date alone or another edition with the same date. Conflicting versions return HTTP 400, including conflicts with a coding's `systemVersion`. A shared mismatch rejects the entire batch. The `valueUri` form and inline group versions require a non-empty version. As before, an empty `$lookup` version or a trailing pipe on an expansion `valueCanonical` states no version requirement.
 
+When an inline ValueSet pins the installed release, read `expansion.parameter` named `used-codesystem` for the system and release actually used. The top-level `ValueSet.version` still identifies the definition. Validation returns the checked `code`, `system` and release `version` alongside `result`. Read `result` to determine validity.
+
 These refusals apply equally to type-level expansion (including a stored canonical URL), stored-ID expansion, and supported batch expansion entries. A refused parameter is rejected even when its value is empty, before pagination or value-set resolution; the response is an `OperationOutcome`, never an expansion.
 
 ```bash

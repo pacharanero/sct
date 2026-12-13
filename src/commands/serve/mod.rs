@@ -1049,7 +1049,8 @@ async fn expand(
             ));
         }
         let filter = param(&params, "filter").map(str::to_string);
-        let definition = include_definition.then_some(value_set.definition);
+        let pinned = inline_release_requested(&params, Some(&value_set.definition));
+        let definition = value_set.definition;
         let deadline = request_deadline();
         let loaded_version = st.release_version.clone();
         return run_db(&st, move |c| {
@@ -1078,7 +1079,19 @@ async fn expand(
             };
             ops::apply_designation_filter(&mut out, &designation_tokens);
             ops::apply_expansion_properties(c, &mut out, &properties)?;
-            if let Some(definition) = definition {
+            if pinned {
+                // The ValueSet version and the release used to evaluate it are
+                // different identities. Only report the checked database pin.
+                let release = loaded_version.as_deref().ok_or_else(|| FhirError::invalid("missing release metadata"))?;
+                let controls = out["expansion"]["parameter"].as_array_mut().expect("expansion parameters");
+                controls.push(serde_json::json!({"name":"used-codesystem","valueUri":format!("{}|{release}",fhir::SNOMED_SYSTEM)}));
+                for field in ["url", "version", "status", "experimental", "date"] {
+                    if let Some(value) = definition.get(field) {
+                        out[field] = value.clone();
+                    }
+                }
+            }
+            if include_definition {
                 fhir::attach_definition(&mut out, definition);
             }
             Ok(out)
@@ -1401,6 +1414,7 @@ async fn vs_validate_code(
             "`code` parameter is required".to_string(),
         ));
     }
+    let pinned = inline_release_requested(params, input.inline_value_set.as_ref());
     let target = match batch_validate::Target::resolve(
         &st.registry,
         param(params, "url"),
@@ -1413,7 +1427,7 @@ async fn vs_validate_code(
     let deadline = request_deadline();
     let version = st.release_version.clone();
     run_db(&st, move |c| {
-        target.validate(c, &input, version.as_deref(), deadline)
+        target.validate(c, &input, version.as_deref(), pinned, deadline)
     })
     .await
 }
@@ -3673,6 +3687,25 @@ fn unsupported_validate_code_input(params: &[(String, String)]) -> Option<FhirEr
 
 fn valid_installed_version(version: &str) -> bool {
     !version.contains(['|', '#']) && valid_fhir_uri(version)
+}
+
+/// Select response metadata only. Parsing and release checks remain mandatory
+/// for every group and parameter before a response can be produced.
+fn inline_release_requested(
+    params: &[(String, String)],
+    inline: Option<&serde_json::Value>,
+) -> bool {
+    let Some(vs) = inline else {
+        return false;
+    };
+    params.iter().any(|(k, v)| {
+        matches!(k.as_str(), "system-version" | "check-system-version")
+            && snomed_pin_version(v).is_some()
+    }) || ["include", "exclude"].iter().any(|k| {
+        vs["compose"][*k]
+            .as_array()
+            .is_some_and(|groups| groups.iter().any(|g| g.get("version").is_some()))
+    })
 }
 
 /// The ecosystem runner serialises this versioned canonical as valueUri.

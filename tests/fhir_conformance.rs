@@ -2600,6 +2600,13 @@ fn installed_inline_versions_are_enforced_before_expansion_and_validation() {
         assert_eq!(status, 200, "{op}: {out}");
         if op == "expand" {
             assert_eq!(out["compose"], tree);
+            assert_eq!(out["version"], "definition-2");
+            assert!(out["expansion"]["parameter"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "used-codesystem"
+                    && p["valueUri"] == format!("{system}|{loaded}")));
             assert!(codes(&out).iter().any(|code| code == "46635009"));
         } else {
             let result = if op == "validate-code" {
@@ -2607,6 +2614,18 @@ fn installed_inline_versions_are_enforced_before_expansion_and_validation() {
             } else {
                 &out["parameter"][0]["resource"]
             };
+            assert_eq!(
+                result_parameter(result, "version").unwrap()["valueString"],
+                loaded
+            );
+            assert_eq!(
+                result_parameter(result, "system").unwrap()["valueUri"],
+                system
+            );
+            assert_eq!(
+                result_parameter(result, "code").unwrap()["valueCode"],
+                "46635009"
+            );
             assert_eq!(
                 result_parameter(result, "result").unwrap()["valueBoolean"],
                 true,
@@ -2628,6 +2647,27 @@ fn installed_inline_versions_are_enforced_before_expansion_and_validation() {
         assert_refusal(status, &err, "exclude[0].version", op);
     }
     assert_eq!(post("expand", &tree, vec![uuid.clone(), uuid]).0, 400);
+    // The release comes from the verified group even without a request pin.
+    // The response identifies the alternative that actually matched.
+    let body = operation_parameters(vec![
+        json!({"name":"valueSet","resource":{"resourceType":"ValueSet","status":"active","compose":tree}}),
+        json!({"name":"codeableConcept","valueCodeableConcept":{"coding":[{"system":system,"code":"22298006"},{"system":system,"code":"46635009"}]}}),
+    ]);
+    let (status, selected) = fhir_request(
+        &agent,
+        "POST",
+        &format!("{base}/ValueSet/$validate-code"),
+        &body,
+    );
+    assert_eq!(status, 200, "{selected}");
+    assert_eq!(
+        result_parameter(&selected, "version").unwrap()["valueString"],
+        loaded
+    );
+    assert_eq!(
+        result_parameter(&selected, "code").unwrap()["valueCode"],
+        "46635009"
+    );
     assert_eq!(
         post(
             "validate-code",
