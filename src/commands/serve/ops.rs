@@ -1378,21 +1378,16 @@ fn body_sql(op: Op, tct: bool, active_only: bool) -> (String, String) {
             // concept_ancestors.descendant_id is INTEGER; CAST back to TEXT so
             // the row reader (shared with the TEXT concept_isa CTE path) sees a
             // string. ORDER BY is on the INTEGER column, so paging is numeric.
-            let join = if active_only {
-                "JOIN concepts ac ON ac.id = CAST(ca.descendant_id AS TEXT) AND ac.active = 1"
-            } else {
-                ""
-            };
+            // Active TCT descendants are handled by active_descendants_page.
+            debug_assert!(!active_only);
             (
-                format!(
-                    "SELECT COUNT(*) FROM concept_ancestors ca {join}
+                "SELECT COUNT(*) FROM concept_ancestors ca
                      WHERE ca.ancestor_id = ?1 AND ca.descendant_id != ?1"
-                ),
-                format!(
-                    "SELECT CAST(ca.descendant_id AS TEXT) FROM concept_ancestors ca {join}
+                    .into(),
+                "SELECT CAST(ca.descendant_id AS TEXT) FROM concept_ancestors ca
                      WHERE ca.ancestor_id = ?1 AND ca.descendant_id != ?1
                      ORDER BY ca.descendant_id LIMIT ?2 OFFSET ?3"
-                ),
+                    .into(),
             )
         }
         (Op::DescendantOf | Op::DescendantOrSelfOf, false) => {
@@ -1491,6 +1486,75 @@ fn body_sql(op: Op, tct: bool, active_only: bool) -> (String, String) {
     }
 }
 
+/// Reuse the activity join for display fields. The validated pair index makes
+/// descendant IDs unique and numeric, so only the unseen suffix needs counting.
+fn active_descendants_page(
+    conn: &Connection,
+    id: &str,
+    limit: usize,
+    offset: usize,
+    designations: bool,
+    contains: &mut Vec<Value>,
+) -> Result<usize, FhirError> {
+    const BODY: &str = "FROM concept_ancestors ca
+        JOIN concepts ac ON ac.id = CAST(ca.descendant_id AS TEXT) AND ac.active = 1
+        WHERE ca.ancestor_id = ?1 AND ca.descendant_id != ?1";
+    // Leave these page/count variants out of the per-connection statement
+    // cache. Caching both reduced throughput in the eight-client replay.
+    let mut last = None;
+    let start = contains.len();
+    if limit > 0 && i64::try_from(offset).is_ok() {
+        let extra = if designations {
+            ", ac.fsn, ac.synonyms"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT ca.descendant_id, ac.preferred_term{extra} {BODY}
+            ORDER BY ca.descendant_id LIMIT ?2 OFFSET ?3"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(ex)?;
+        let mut rows = stmt
+            .query(rusqlite::params![id, limit as i64, offset as i64])
+            .map_err(ex)?;
+        while let Some(row) = rows.next().map_err(ex)? {
+            let member: i64 = row.get(0).map_err(ex)?;
+            last = Some(member);
+            let display: String = row.get(1).map_err(ex)?;
+            let (fsn, synonyms): (String, String) = if designations {
+                (row.get(2).map_err(ex)?, row.get(3).map_err(ex)?)
+            } else {
+                Default::default()
+            };
+            contains.push(contains_entry(
+                &member.to_string(),
+                &display,
+                &fsn,
+                &synonyms,
+                designations,
+            ));
+        }
+    }
+    let fetched = contains.len() - start;
+    if fetched < limit && (offset == 0 || fetched > 0) {
+        return Ok(offset + fetched);
+    }
+    // A zero limit or an empty page past the end proves nothing about total.
+    let count = format!("SELECT COUNT(*) {BODY}");
+    let total = if let Some(last) = last {
+        let tail: i64 = conn
+            .prepare(&format!("{count} AND ca.descendant_id > ?2"))
+            .map_err(ex)?
+            .query_row(rusqlite::params![id, last], |row| row.get(0))
+            .map_err(ex)?;
+        offset + fetched + tail as usize
+    } else {
+        conn.query_row(&count, [id], |row| row.get::<_, i64>(0))
+            .map_err(ex)? as usize
+    };
+    Ok(total)
+}
+
 /// Expand a simple operator with an indexed `COUNT` for the total and an
 /// index-ordered `LIMIT`/`OFFSET` for the page, so only one page of ids ever
 /// reaches Rust. For the `-or-self` operators (`<<`, `>>`) and a bare concept,
@@ -1517,9 +1581,11 @@ fn expand_simple(
     // (e.g. a bare `ecl/<inactive-id>` or `<<<inactive-id>`) that
     // `activeOnly=true` (the default) correctly excludes.
     let self_active = include_self
-        && fetch_concept(conn, concept_id)?
-            .map(|c| !active_only || c.active)
-            .unwrap_or(false);
+        && conn
+            .prepare_cached("SELECT 1 FROM concepts WHERE id = ?1 AND (?2 = 0 OR active = 1)")
+            .map_err(ex)?
+            .exists(rusqlite::params![concept_id, active_only])
+            .map_err(ex)?;
 
     // Assemble the page: self (slot 0) then the body, with the body offset
     // shifted to account for the self slot.
@@ -1538,6 +1604,24 @@ fn expand_simple(
     }
     let mut total = usize::from(self_active);
     if let Some(o) = op {
+        if tct && active_only && matches!(o, Op::DescendantOf | Op::DescendantOrSelfOf) {
+            let mut contains = build_contains(conn, &page_ids, include_designations)?;
+            total += active_descendants_page(
+                conn,
+                concept_id,
+                remaining,
+                body_offset,
+                include_designations,
+                &mut contains,
+            )?;
+            return Ok(value_set_expansion(
+                total,
+                offset,
+                count,
+                contains,
+                display_language,
+            ));
+        }
         let (count_sql, page_sql) = body_sql(o, tct, active_only);
         let start = page_ids.len();
         if remaining > 0 && i64::try_from(body_offset).is_ok() {

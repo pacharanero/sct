@@ -313,6 +313,8 @@ Property enrichment reads concept metadata in one query per page, keyed by posit
 
 `ValueSet/$validate-code` tests a single concept, direct relationship or refset membership by key. Single-focus transitive operators use a pair lookup only with a validated closure. These checks do not materialise the set, so even a hierarchy larger than the intermediate result limit can return a definitive answer. Compound expressions and transitive queries without a usable closure retain bounded ECL evaluation. Both paths enforce the request deadline and the same display checks.
 
+For active-only `<` and `<<` pages with a validated closure, read display and designation fields from the activity join. The unique ordered descendant IDs allow an exact total from the reached offset, returned body rows and active rows after the last ID in the same snapshot. Count the focus separately. Count the full body if a zero limit or out-of-range offset leaves no cursor.
+
 ---
 
 ## CodeSystem/$subsumes detail

@@ -24,7 +24,7 @@ Reply by question number. The suggestions below are proposals. Once settled, rec
 
 ### Q6
 
-**How far should official HL7 testing go?** (`R17f`) I suggest public report-only `general` results and a private, licensed `sct-ecl` gate for the claimed profile. Can we provision that private runner and corpus, or should we start with public reporting only? [Scope and costs](fhir-conformance.md#product-scope-decision).
+**Where can we run the private `sct-ecl` suite?** (`R17f`) Can you provide a licensed local copy of `http://snomed.info/xsct/31000003106/version/20250909` and confirm the private runner location? The UK Monolith and public synthetic fixture are different datasets. [Scope and costs](fhir-conformance.md#product-scope-decision).
 
 ## Refsets and ECL
 

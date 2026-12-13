@@ -15,7 +15,7 @@ Status: Active assurance programme. Roadmap programme: `R17`; `R17a` and `R17e` 
 |---|---|---|
 | Repository regression suite | The documented `sct` GET/POST operation contract and synthetic-fixture semantics remain stable | Gating in CI through Rust tests and `benchmarks/conformance-ci.sh` |
 | HL7 FHIR Validator | Captured responses satisfy the base R4 resource structures and invariants | Gating in CI through `benchmarks/fhir-validator-ci.sh` |
-| HL7 Terminology Ecosystem `txTests` | The server interoperates with the official terminology operation requests and expected responses for the selected released modes | Pre-`R17e` baseline established; licensed test content, unsupported generic terminology semantics, and a post-`R17e` rerun remain |
+| HL7 Terminology Ecosystem `txTests` | The server interoperates with the official terminology operation requests and expected responses for the selected released modes | Post-`R17e` general baseline recorded; private licensed `sct-ecl` run outstanding |
 | ECL 2.3 grammar/examples plus semantic fixtures | The documented ECL subset has explicit syntax coverage and returns exact sets on known terminology content | Official positive-example inventory established; a pinned support-profile gate remains to build |
 
 The repository-owned suite is valuable but not independent: its requests, implementation, and expectations evolve together. The FHIR Validator is independent but checks structure, not whether an expansion contains the right concepts. `txTests` checks terminology interoperability and semantics, but a passing run is still not automatic certification. The published test registry says the FHIR Product Director reviews test outcomes before approving a server. A separate unreleased 1.9.5-SNAPSHOT draft proposes additional approval criteria: a credential-free reproducible endpoint and `general` mode for every approved server. Those draft criteria are recorded for planning but are not represented here as published requirements.
@@ -66,6 +66,8 @@ Those three builders are now corrected and covered through their live HTTP route
 `R17a` makes this repeatable in CI through `benchmarks/fhir-validator-ci.sh`: it builds the committed fixture, starts `sct serve`, captures the declared response matrix, runs the pinned Validator with the checksum-verified isolated package cache, fails on errors or warning-baseline drift, and retains the complete Validator output. The reviewed warning baseline keeps new warnings visible without turning every existing best-practice recommendation into a release blocker.
 
 ### Official terminology tests
+
+On 13 December 2026 the pinned `general` rerun after `R17e` completed with runner exit 1, 0 passes, 597 failures and three expected skips. The metadata checks still require `software.releaseDate` and `TerminologyCapabilities.expansion.parameter`. 541 expected-success requests returned 400 and two returned 405. For example, `simple-expand-all` now identifies `Parameters.parameter[2].name` as invalid. See [reproduction and evidence](../docs/fhir-conformance-benchmarks.md). The remaining private `sct-ecl` tests require the exact licensed edition below.
 
 The released `1.9.3` `general` baseline executed 597 tests and failed all 597, but this is not a 0% terminology-semantic score:
 

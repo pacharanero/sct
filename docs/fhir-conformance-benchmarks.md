@@ -60,6 +60,17 @@ the same directory as the `fhir-validator-evidence` artefact on success or
 failure. A passing structural gate does not assert that an expansion contains
 the correct concepts; the repository semantic suite remains a separate gate.
 
+Run the checksum-pinned HL7 general suite against a fresh synthetic database:
+
+```bash
+cargo build --bin sct
+benchmarks/fhir-validator-ci.sh --tx-general
+```
+
+On 13 December 2026, 597 tests ran, none passed and three mode-gated actions were skipped. Two metadata comparisons failed. Of the expected-success requests, 541 received HTTP 400 and two received HTTP 405. The other 52 failures concerned expected errors. This suite exercises generic terminology resources beyond the supported SNOMED subset. It does not measure SNOMED ECL accuracy.
+
+CI retains the full output under `target/fhir-validator/tx-general/`. The wrapper checks execution and report integrity. A successful wrapper exit can include interoperability failures: check `summary.json` for the actual results and `run-manifest.json` for the runner exit status.
+
 The official command is:
 
 ```bash

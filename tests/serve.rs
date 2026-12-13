@@ -837,6 +837,60 @@ fn expand_active_only_filters_the_fast_path_descendant_body() {
     }
 }
 
+#[test]
+fn active_descendant_pages_preserve_totals_and_designations_across_inactive_rows() {
+    let (_dir, db) = build_db_with_inactive(true, true);
+    let mut c = conn(&db);
+    for expression in ["<404684003", "<<404684003"] {
+        // Independent reference: unrestricted expansion in numeric order,
+        // removing the fixture's known inactive concept before slicing.
+        let all = ops::expand(
+            &mut c,
+            Some(expression),
+            None,
+            100,
+            0,
+            true,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        let expected: Vec<_> = all["expansion"]["contains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["code"] != "9468002")
+            .cloned()
+            .collect();
+        assert!(expected
+            .iter()
+            .any(|e| e["code"] == "22298006" && e["designation"].is_array()));
+        for offset in 0..=expected.len() + 1 {
+            for count in [0, 1, 3] {
+                let page = ops::expand(
+                    &mut c,
+                    Some(expression),
+                    None,
+                    count,
+                    offset,
+                    true,
+                    true,
+                    None,
+                    None,
+                )
+                .unwrap();
+                let start = offset.min(expected.len());
+                assert_eq!(page["expansion"]["total"], expected.len());
+                assert_eq!(
+                    page["expansion"]["contains"].as_array().unwrap(),
+                    &expected[start..(start + count).min(expected.len())]
+                );
+            }
+        }
+    }
+}
+
 /// R16: `activeOnly` on a bare-concept fast-path expand (`Op::None`, the
 /// `self`-only slot in `expand_simple`) - covers the case where the *focus*
 /// concept itself, not just a body member, is inactive.

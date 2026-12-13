@@ -85,6 +85,8 @@ For FHIR text-filter expansions, a filter exceeding the server's match limit is 
 
 For SCT-H02, `membership_matches_bounded_ecl_for_simple_and_compound_sets` in `tests/serve.rs` compares FHIR point membership with full ECL evaluation on the synthetic release, with and without a closure. `expansion_totals_match_across_page_boundaries` checks ordered membership and totals including zero-count and out-of-range pages. These checks cover implementation consistency, not clinical suitability.
 
+`active_descendant_pages_preserve_totals_and_designations_across_inactive_rows` compares paged active descendants against the unrestricted synthetic expansion with the known inactive concept removed. It checks ordering, designations and exact totals, including empty pages.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

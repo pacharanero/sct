@@ -158,6 +158,7 @@ jobs:
         run: |
           cargo build --bin sct
           SCT_BIN=target/debug/sct benchmarks/fhir-validator-ci.sh
+          SCT_BIN=target/debug/sct benchmarks/fhir-validator-ci.sh --tx-general
 
       - name: Upload FHIR Validator evidence
         if: always()

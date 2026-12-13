@@ -17,7 +17,11 @@
 - [ ] `R28` Parse and pretty-print SCG expressions and RF2 OWL axioms. Show logical definitions in concept views.
 - [ ] `R33` Parse and diagram MRCM domain, attribute and range constraints for authoring and post-coordination checks.
 - [ ] `R13` Design codelist v2 for native codes from multiple systems. Specify migration, validation and FHIR export while preserving v1 and `--include-maps` ([Q4](queries.md#q4)). RF2 exchange is a separate decision ([Q17](queries.md#q17)).
-- [~] `R16` Scope the next FHIR R5 addition against a consumer need ([Q5](queries.md#q5)). Defer multi-version routing and national syndication.
+- [~] `R16` Scope the next FHIR R5 addition against a consumer need ([Q5](queries.md#q5)). Defer national syndication.
+- [ ] `R116` Accept structured FHIR `Coding` and `CodeableConcept` inputs where specified. Validate system, version, display, conflicting primitives and multiple codings against R4 examples.
+- [ ] `R117` Extend inline ValueSet composition to combined filters, imports, includes and excludes. Bound recursion, refuse unsupported constraints and prove expansion and membership agree.
+- [ ] `R118` Route FHIR operations across multiple local releases. Resolve edition/version pins consistently in metadata, lookup, expansion and validation. Refuse ambiguous or missing versions; coordinate historical dates with `R25`.
+- [ ] `R119` Implement `ConceptMap/$closure` with named, versioned client state separate from read-only terminology data. Test initialisation, incremental updates, replay and edition changes.
 - [ ] `R94` Distinguish unavailable inactivation reasons and associations from loaded-but-empty results across SDK, CLI, MCP and FHIR lookup. Keep lookup lenient ([Q2](queries.md#q2)).
 
 ### Refset discovery
@@ -48,7 +52,7 @@ Human-led stages. See [design gates and acceptance tests](refset-discovery.md) a
 - [~] `R99` Extend [named guarantees](named-guarantees.md) to every promised command and format. Test hostile HOME/XDG, config and terminal conditions and unexpected writes with isolated child processes.
 - [ ] `R100` Explain ECL evaluation stages, predicates, bound values, artefact identity and capability requirements. Verify agreement with normal expansion ([Q11](queries.md#q11); [R98-R100 acceptance](ods-inspired-assurance.md)).
 - [~] `R17` Complete independent FHIR conformance evidence through `R17f` ([Q6](queries.md#q6)).
-  - [ ] `R17f` Run the [pinned official `txTests` suites](fhir-conformance.md#r17f-official-suite-evidence). Retain runner artefacts, keep `general` report-only and `sct-ecl` private. Gate only claimed profiles; fail on regressions against committed passing test IDs, unexpected skips or wrong counts.
+  - [~] `R17f` Run [official `sct-ecl` tests](fhir-conformance.md#r17f-official-suite-evidence) privately on the licensed test subontology. Gate only claimed profiles. Investigate the two `general` metadata failures and retain passing IDs as coverage grows.
 
 ### Benchmarks
 

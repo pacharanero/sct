@@ -11,6 +11,12 @@ SCT="${SCT_BIN:-target/debug/sct}"
 PORT="${FHIR_VALIDATOR_PORT:-8198}"
 FIXTURES="benchmarks/fixtures/fhir-validator-ci"
 OUTPUT_DIR="${FHIR_VALIDATOR_OUTPUT_DIR:-target/fhir-validator}"
+if [[ ${1:-} == --tx-general ]]; then
+  OUTPUT_DIR="$OUTPUT_DIR/tx-general"
+elif (( $# )); then
+  echo 'usage: benchmarks/fhir-validator-ci.sh [--tx-general]' >&2
+  exit 2
+fi
 DOWNLOAD_CACHE="${FHIR_VALIDATOR_DOWNLOAD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/sct/fhir-validator}"
 
 for command in curl java jq tar awk sort diff; do
@@ -158,6 +164,46 @@ for attempt in $(seq 1 30); do
   fi
   sleep 1
 done
+
+if [[ ${1:-} == --tx-general ]]; then
+  coordinate='hl7.fhir.uv.tx-ecosystem#1.9.3'
+  suite_sha=96cf8c08be93600c8824767474d73773729d1d60c016b76af5dcc915f52d9c42
+  suite="$tmp/tx.tgz"
+  curl -fsSL https://packages.fhir.org/hl7.fhir.uv.tx-ecosystem/1.9.3 -o "$suite"
+  [[ $(sha256 "$suite") == "$suite_sha" ]] || { echo 'tx-ecosystem checksum mismatch' >&2; exit 1; }
+  mkdir "$package_cache/$coordinate"
+  tar -xzf "$suite" -C "$package_cache/$coordinate"
+  cases="$package_cache/$coordinate/package/tests/test-cases.json"
+  [[ $(sha256 "$cases") == 74b6f00dc437d03012e4363950118ca9cff41a785d7f002272e4198aa935c887 ]] || exit 1
+  jq -n --arg url "$base_url" '{servers:[{url:$url,type:"fhir",allowHttp:true,allowPrivateNetwork:true}]}' >"$tmp/settings.json"
+  tx=$(mktemp -d "$OUTPUT_DIR/run-XXXXXXXX")
+  printf 'Official runner evidence: %s\n' "$tx"
+  status=0
+  java -Xmx2g -Duser.home="$tmp/home" -jar "$validator_jar" txTests \
+    -tx "$base_url" -test-version 1.9.3 -mode general -output "$tx" \
+    -fhir-settings "$tmp/settings.json" >"$tx/runner.log" 2>&1 || status=$?
+  jq -n --arg sha "$(git rev-parse HEAD)" --arg binary "$(sha256 "$SCT")" \
+    --arg fixture "$(sha256 "$tmp/synthetic.ndjson")" --arg runner "$validator_sha" \
+    --arg suite "$coordinate" --arg package "$suite_sha" --argjson status "$status" \
+    '{commit:$sha,binary_sha256:$binary,fixture:"synthetic RF2",ndjson_sha256:$fixture,
+      runner_sha256:$runner,suite:$suite,package_sha256:$package,mode:"general",fhir:"R4",exit:$status}' > "$tx/run-manifest.json"
+  # A completed general run is evidence even when the profile fails. Never
+  # turn a missing, malformed or unexpectedly filtered run into a green check.
+  jq -e --argjson status "$status" '
+    [.test[] | {name, result:.action[0].operation.result}] as $cases |
+    ([$cases[] | select(.result == "skip") | .name] | sort) as $skips |
+    [$cases[] | select(.result == "pass") | .name] as $passes |
+    [$cases[] | select(.result == "fail")] as $fails |
+    if .resourceType == "TestReport" and .status == "completed" and
+      ($cases|length) == 600 and ($passes|length) + ($fails|length) == 597 and
+      $skips == ["simple-cases/simple-expand-isa-c2","simple-cases/simple-expand-isa-o2","simple-cases/simple-expand-isa-o2c2"] and
+      (if ($fails|length) > 0 then $status == 1 and .result == "fail"
+       else $status == 0 and .result == "pass" end)
+    then {result,passed:($passes|length),failed:($fails|length),skipped:$skips,passing_ids:($passes|sort)}
+    else error("incomplete or inconsistent HL7 general results") end' "$tx/report.json" > "$tx/summary.json"
+  cat "$tx/summary.json"
+  exit 0
+fi
 
 printf 'capturing the declared response matrix ...\n'
 response_count=0
