@@ -67,7 +67,7 @@ cargo build --bin sct
 benchmarks/fhir-validator-ci.sh --tx-general
 ```
 
-After adding [batch validation](commands/serve.md#batch-validation), both official batch tests passed. Of 597 executed cases, 595 failed; three more actions were skipped by mode. CI requires `batch/batch-validate` and `batch/batch-validate-bad` to stay green. This suite exercises generic terminology resources beyond the supported SNOMED subset. It does not measure SNOMED ECL accuracy.
+With [request-local terminology](commands/serve.md#request-local-terminology), 40 of 597 executed cases passed, 557 failed and three additional actions were skipped by mode. CI checks every previously passing ID in `benchmarks/fixtures/fhir-validator-ci/general-passes.json`, including both batch cases. This suite exercises generic terminology resources beyond the supported SNOMED subset. It does not measure SNOMED ECL accuracy.
 
 CI retains the full output under `target/fhir-validator/tx-general/`. The wrapper checks execution and report integrity. A successful wrapper exit can include interoperability failures: check `summary.json` for the actual results and `run-manifest.json` for the runner exit status.
 

@@ -202,7 +202,10 @@ if [[ ${1:-} == --tx-general ]]; then
     then {result,passed:($passes|length),failed:($fails|length),skipped:$skips,passing_ids:($passes|sort)}
     else error("incomplete or inconsistent HL7 general results") end' "$tx/report.json" > "$tx/summary.json"
   cat "$tx/summary.json"
-  jq -e '(["batch/batch-validate", "batch/batch-validate-bad"] - .passing_ids) as $lost |
+  jq -e --slurpfile required "$FIXTURES/general-passes.json" '
+    if ($required | length) != 1 or ($required[0] | type) != "array" or ($required[0] | length) == 0
+    then error("missing HL7 general regression baseline") else . end |
+    ($required[0] - .passing_ids) as $lost |
     if $lost == [] then true else error("HL7 regressions: \($lost)") end' "$tx/summary.json" >/dev/null
   exit 0
 fi

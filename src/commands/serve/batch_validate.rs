@@ -8,8 +8,6 @@ use super::*;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
-mod transient;
-
 pub(super) async fn handle(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -42,19 +40,7 @@ pub(super) async fn handle(
                 Some("url" | "valueSet") => selector.push(entry),
                 Some("lenient-display-validation") => set_lenient(&mut lenient, entry)?,
                 Some("uuid") if !uuid => {
-                    let id = payload(entry, "valueUuid")?
-                        .as_str()
-                        .and_then(|s| s.strip_prefix("urn:uuid:"));
-                    if !id.is_some_and(|s| {
-                        s.len() == 36
-                            && s.bytes().enumerate().all(|(i, b)| {
-                                if matches!(i, 8 | 13 | 18 | 23) {
-                                    b == b'-'
-                                } else {
-                                    b.is_ascii_hexdigit()
-                                }
-                            })
-                    }) {
+                    if !transient::valid_uuid(payload(entry, "valueUuid")?) {
                         return Err(FhirError::invalid("invalid batch uuid"));
                     }
                     uuid = true;

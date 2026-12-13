@@ -708,6 +708,70 @@ fn discovery_reports_real_release_and_supported_expansion_controls() {
 }
 
 #[test]
+fn transient_value_sets_agree_on_membership_paging_and_versions() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let system = "https://example.org/letters";
+    let url = "https://example.org/alphabet";
+    let post = |op: &str, items| {
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/${op}"),
+            &operation_parameters(items),
+        )
+    };
+    let selector = json!({"name":"url","valueUri":url});
+    let cs = json!({"name":"tx-resource","resource":{"resourceType":"CodeSystem","url":system,"version":"2","caseSensitive":true,"status":"active","content":"complete","concept":[{"code":"a","display":"Alpha","concept":[{"code":"b","display":"Beta","property":[{"code":"inactive","valueBoolean":true}]}]},{"code":"c"},{"code":"d"}]}});
+    let mut older = cs.clone();
+    older["resource"]["version"] = json!("1");
+    older["resource"]["concept"] = json!([{"code":"other"}]);
+    let vs = json!({"name":"tx-resource","resource":{"resourceType":"ValueSet","url":url,"status":"active","compose":{"include":[{"system":system,"version":"2"}],"exclude":[{"system":system,"concept":[{"code":"c"}]}]}}});
+    let shared = vec![selector.clone(), older, vs.clone(), cs.clone()];
+    let (status, expanded) = post("expand", shared.clone());
+    assert_eq!(status, 200, "{expanded}");
+    let page = &expanded["expansion"];
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["contains"][1]["code"], "b");
+    assert_eq!(page["contains"][1]["inactive"], true);
+    for (code, expected) in [
+        ("a", true),
+        ("b", true),
+        ("c", false),
+        ("d", true),
+        ("other", false),
+    ] {
+        let mut items = shared.clone();
+        items.push(json!({"name":"coding","valueCoding":{"system":system,"code":code}}));
+        let (status, checked) = post("validate-code", items);
+        assert_eq!(status, 200, "{checked}");
+        assert!(checked["parameter"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == expected));
+    }
+    let mut items = shared.clone();
+    items.push(json!({"name":"activeOnly","valueBoolean":true}));
+    items.push(json!({"name":"offset","valueInteger":1}));
+    let (_, filtered) = post("expand", items);
+    assert_eq!(filtered["expansion"]["total"], 2);
+    assert_eq!(filtered["expansion"]["contains"][0]["code"], "d");
+    let mut ambiguous = shared.clone();
+    ambiguous[2]["resource"]["compose"]["include"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("version");
+    assert_eq!(post("expand", ambiguous).0, 400);
+    let mut bad = shared;
+    bad[2]["resource"]["compose"]["include"][0]["filter"] = json!([{"op":"is-a"}]);
+    assert_eq!(post("expand", bad).0, 400);
+    assert_eq!(post("expand", vec![selector.clone(), vs]).0, 400);
+    assert_ne!(post("expand", vec![selector]).0, 200);
+}
+
+#[test]
 fn batch_validation_preserves_positions_and_rejects_selector_overrides() {
     use serde_json::json;
     let base = start_server();

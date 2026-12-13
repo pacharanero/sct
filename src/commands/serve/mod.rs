@@ -12,6 +12,7 @@ mod batch_validate;
 pub mod fhir;
 pub mod ops;
 pub mod pool;
+mod transient;
 pub mod valuesets;
 
 use anyhow::{bail, Context, Result};
@@ -986,6 +987,14 @@ async fn expand(
     if let Err(e) = validate_operation_values(OperationKind::Expand, &params) {
         return fhir_err(e);
     }
+    if !input.resources.is_empty() {
+        let registry = st.registry.clone();
+        return run_db(&st, move |_| {
+            let resources = input.resources.iter().collect::<Vec<_>>();
+            transient::Set::new(param(&params, "url"), &resources, &registry)?.expand(&params)
+        })
+        .await;
+    }
     if input.inline_value_set.is_some() && param(&params, "url").is_some() {
         return fhir_err(FhirError::invalid(
             "conflicting ValueSet selectors: supply either `url` or inline `valueSet`, not both",
@@ -1336,6 +1345,15 @@ async fn vs_validate_code(
     }
     if let Err(e) = validate_operation_values(OperationKind::ValueSetValidateCode, params) {
         return fhir_err(e);
+    }
+    if !input.resources.is_empty() {
+        let registry = st.registry.clone();
+        return run_db(&st, move |_| {
+            let resources = input.resources.iter().collect::<Vec<_>>();
+            transient::Set::new(param(&input.params, "url"), &resources, &registry)?
+                .validate(&input, false)
+        })
+        .await;
     }
     if let Err(e) = ops::check_lookup_system(param(params, "system")) {
         return fhir_err(e);
@@ -2155,6 +2173,7 @@ impl OperationKind {
 /// primitives have been merged. Inline ValueSets remain typed JSON until the
 /// operation resolves their compose definition against its existing engine.
 struct OperationInput {
+    resources: Vec<serde_json::Value>,
     params: Vec<(String, String)>,
     inline_value_set: Option<serde_json::Value>,
     alternatives: Vec<(String, Option<String>)>,
@@ -2265,6 +2284,7 @@ fn merge_coding(
         let display = field("display", "valueString")?;
         if validating
             && name == "codeableConcept"
+            && input.resources.is_empty()
             && fhir::system_to_internal(system) != Some("snomed")
         {
             continue;
@@ -2328,6 +2348,7 @@ fn parse_operation_input(
     validate_operation_query(operation, &params)?;
     if body.trim().is_empty() {
         return Ok(OperationInput {
+            resources: Vec::new(),
             params,
             inline_value_set: None,
             alternatives: Vec::new(),
@@ -2363,6 +2384,8 @@ fn parse_operation_input(
 
     let mut body_values: Vec<(String, String, usize)> = Vec::new();
     let mut structured = Vec::new();
+    let mut resources = Vec::new();
+    let mut uuid = false;
     let mut inline_value_set = None;
     for (index, entry) in entries.iter().enumerate() {
         let location = format!("Parameters.parameter[{index}]");
@@ -2378,6 +2401,32 @@ fn parse_operation_input(
                 FhirError::invalid("Parameters.parameter.name must be a non-empty string")
                     .at(format!("{location}.name")),
             );
+        }
+        if matches!(
+            operation,
+            OperationKind::Expand | OperationKind::ValueSetValidateCode
+        ) {
+            match name {
+                "tx-resource" => {
+                    if resources.len() >= 64 || object.len() != 2 || !entry["resource"].is_object()
+                    {
+                        return Err(FhirError::invalid(
+                            "expected at most 64 tx-resource entries with one resource each",
+                        )
+                        .at(location));
+                    }
+                    resources.push(entry["resource"].clone());
+                    continue;
+                }
+                "uuid" => {
+                    if uuid || object.len() != 2 || !transient::valid_uuid(&entry["valueUuid"]) {
+                        return Err(FhirError::invalid("invalid or repeated uuid").at(location));
+                    }
+                    uuid = true;
+                    continue;
+                }
+                _ => {}
+            }
         }
         let parameter = operation.parameter(name).ok_or_else(|| {
             FhirError::invalid(format!(
@@ -2559,7 +2608,16 @@ fn parse_operation_input(
         }
     }
 
+    if !resources.is_empty() && inline_value_set.is_some() {
+        return Err(FhirError::invalid(
+            "conflicting valueSet and tx-resource selectors",
+        ));
+    }
+    if uuid && resources.is_empty() {
+        return Err(FhirError::invalid("uuid requires tx-resource"));
+    }
     let mut input = OperationInput {
+        resources,
         params,
         inline_value_set,
         alternatives: Vec::new(),

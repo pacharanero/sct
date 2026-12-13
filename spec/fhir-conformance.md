@@ -67,7 +67,9 @@ Those three builders are now corrected and covered through their live HTTP route
 
 ### Official terminology tests
 
-The latest pinned run passed both `batch` tests (2 passed, 595 failed, 3 mode skips). `benchmarks/fhir-validator-ci.sh` requires both IDs. Replaying the earlier 48 datatype rejections with the compatible wire forms moved all 48 to the `tx-resource` check. Of the remaining failures, 573 first encounter transient resources outside batch, 20 encounter other unsupported controls and two concern metadata. Multiple blockers can apply to the same request.
+The pinned `general` run with request-local expansion and validation passed 40 tests, failed 557 and skipped three actions by mode. [Required test IDs](../benchmarks/fixtures/fhir-validator-ci/general-passes.json) are checked individually. Only add newly verified passes; do not regenerate this list automatically from a failing run.
+
+The earlier batch-only implementation passed both `batch` tests (2 passed, 595 failed, 3 mode skips). Replaying the earlier 48 datatype rejections with the compatible wire forms moved all 48 to the `tx-resource` check. Of the remaining failures, 573 first encountered transient resources outside batch, 20 encountered other unsupported controls and two concerned metadata. Multiple blockers can apply to the same request.
 
 The released runner calls `ValueSet/$batch-validate-code`. Inspecting its requests showed that the two batch cases need a self-contained pair of resources. For wider support, build a request-local index keyed by resource type, canonical URL and version, with explicit conflict checks. Resolve dependencies and detect cycles before evaluating membership or expansion. Budget both graph traversal and result sizes; reject unsupported filters, supplements, incomplete systems and unresolved versions. Never fall back to installed SNOMED content when an input cannot be interpreted. All 593 non-batch operations supplied a CodeSystem and ValueSet; two also supplied a ConceptMap. The biggest opportunity is shared transient resolution for validation and expansion, subject to the product scope decision below.
 

@@ -127,6 +127,12 @@ curl -X POST 'http://localhost:8080/ValueSet/$expand' \
 
 At startup, `sct serve` checks whether the database has a usable transitive closure table: a transactionally completed table with the expected schema, indexes, and source/closure invalidation triggers. Ancestor lookup, subsumption, and hierarchy ECL expansion use indexed TCT queries when usable and correct recursive-CTE fallbacks otherwise. A missing, legacy, stale, or damaged TCT produces the shared build-or-repair instruction on server stderr, never inside a FHIR response; run `sct tct --db <db>` to remove the warning and accelerate those operations.
 
+## Request-local terminology
+
+POST `ValueSet/$expand` or `ValueSet/$validate-code` with a `url` and repeated `tx-resource` parameters. Each `resource` supplies a CodeSystem or ValueSet. The server resolves the selected ValueSet and its CodeSystem from these resources alone. It never downloads a canonical or saves the supplied data. The request limit is 64 resources within the normal body limit.
+
+Supply one include naming a complete, case-sensitive CodeSystem. It can select the entire system or enumerate codes. Explicit exclusions from that system are supported. If several versions of the system are present, specify `compose.include.version`. Ambiguous selectors, duplicate identities, imports, filters and unsupported controls are refused. Use `activeOnly=true` to remove inactive codes before paging. Otherwise an inactive code may still belong to the set unless `compose.inactive` is false.
+
 ## Batch validation
 
 POST `ValueSet/$batch-validate-code` (alias `ValueSet/$batch-validate`) with one shared `url` or inline `valueSet` and 1-100 `validation` resources. Each is a nested `Parameters` request using the same code, system, version and display checks as `ValueSet/$validate-code`. Results retain input order. A malformed item returns an `OperationOutcome` at that position. An invalid shared selector fails the whole request.
@@ -142,7 +148,7 @@ POST `ValueSet/$batch-validate-code` (alias `ValueSet/$batch-validate`) with one
 }
 ```
 
-For self-contained validation the batch can instead supply exactly two `tx-resource` parameters: a complete, case-sensitive CodeSystem and a ValueSet enumerating codes from it in one include. Both must have `status=active`. Select the ValueSet by URL. Use a `coding` or a `code` and `system` per item. The server resolves both resources in memory for this request only. It refuses unsupported composition and collisions with installed terminology. `lenient-display-validation` on a transient batch turns display mismatches into warnings unless overridden on the item.
+For self-contained validation, supply [request-local terminology](#request-local-terminology) and select the ValueSet by URL. The selected resources must have `status=active`. Use a `coding` or a `code` and `system` per item. `lenient-display-validation` on a transient batch turns display mismatches into warnings unless overridden on the item.
 
 ## Batch requests
 

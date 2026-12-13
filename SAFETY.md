@@ -91,6 +91,8 @@ For structured FHIR inputs, `structured_coding_uses_the_same_validation_and_mapp
 
 `batch_resources_are_explicit_and_request_local` and `batch_validation_preserves_positions_and_rejects_selector_overrides` in `tests/fhir_conformance.rs` check that a supplied terminology cannot persist across requests, override a shared selector or shift a sibling's result position. Transient validation describes the supplied resources only. Their content is not trusted clinical evidence.
 
+`transient_value_sets_agree_on_membership_paging_and_versions` checks explicit version resolution, membership, exclusions and activity filtering across request-local expansion and validation. It exercises missing, ambiguous and unsupported definitions and checks that a subsequent request cannot resolve the supplied ValueSet.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.
