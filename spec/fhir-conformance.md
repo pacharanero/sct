@@ -135,21 +135,27 @@ System-level `$expand` and `ValueSet/$validate-code` additionally accept inline 
 
 ### R17f: official suite evidence
 
-1. Run the pinned `general` suite publicly as a report-only architectural baseline until the product scope decision below is made.
+1. Run the pinned `general` suite publicly. Gate the verified passes and report the remaining failures.
 2. Run `sct-ecl` privately against the exact licensed test subontology and edition URI, initially report-only and then gating the explicitly claimed supported profile.
 3. Require runner exit status zero, `TestReport.status == completed`, `TestReport.result == pass`, the expected executed-test count, and no unexpected skips for a claimed mode. `status == completed`, a score, or output-file count alone is not a pass condition.
-4. Upload the complete runner output directory on success or failure, including `test.log`, `test-results.json`, `report.json`, `actual/`, `expected/`, `conversions/`, and the run manifest. The R4 conversion evidence distinguishes server failures from R5-to-R4 conversion failures.
+4. Retain the complete runner output directory on success or failure, including `test.log`, `test-results.json`, `report.json`, `actual/`, `expected/`, `conversions/`, and the run manifest. Keep private runs and their outputs on the approved private runner. The R4 conversion evidence distinguishes server failures from R5-to-R4 conversion failures.
 5. Record server commit/version, test package coordinate and hash, runner version and hash, modes, FHIR version, terminology edition/version, fixture provenance, and any reviewed corpus allowlist.
 
 The command-line runner already returns zero only when all selected tests pass and one on any failure. CI should retain the report checks as defence against selecting no tests, the wrong mode, or an unexpected package even though the process exit status is meaningful.
 
 The Validator blocks plain HTTP and private-network targets by default. Local runs use a settings file scoped to the exact loopback server URL with `allowHttp` and `allowPrivateNetwork`; do not disable those protections globally.
 
+### SNOMED test data
+
+`http://snomed.info/xsct/31000003106/version/20250909` identifies an unpublished SNOMED CT test edition, module `31000003106`, effective 9 September 2025. Following the URI can lead to an identifier check. The RF2 files are in [HL7's test repository at `643b66c`](https://github.com/HL7/fhir-tx-ecosystem-ig/tree/643b66c6539645977776c367aaf112b2e8399781/tx-source/snomed). The [notice at this revision](https://github.com/HL7/fhir-tx-ecosystem-ig/blob/643b66c6539645977776c367aaf112b2e8399781/tx-source/snomed/Readme.txt) refers to the Affiliate Licence. Confirm the private runner and permission before acquiring the files ([Q6](queries.md#q6)).
+
+The test manifest and [count check](https://github.com/HL7/fhir-tx-ecosystem-ig/blob/643b66c6539645977776c367aaf112b2e8399781/tests/sct/expand-count-all-response.json) at that revision match the JSON in `hl7.fhir.uv.tx-ecosystem#1.9.3`. Record the source commit and RF2 Git tree `c592fb6fe6ccff593c44b13ed5ef879a973ed0a0`. Before scoring ECL, check the loaded edition URI and run `snomed-expand-count-all` with `count=0`. The expected total is 2,238. This is a preflight check, not evidence of ECL accuracy.
+
+Do not identify the fixture by URI alone. A [later package](https://github.com/HL7/fhir-tx-ecosystem-ig/blob/35891bdcb963e029d446a5e6c05aabf10750c6d7/tx-source/snomed/Readme.txt) grants specific testing rights but its [expected total is 2,286](https://github.com/HL7/fhir-tx-ecosystem-ig/blob/35891bdcb963e029d446a5e6c05aabf10750c6d7/tests/sct/expand-count-all-response.json) under the same URI. Do not substitute that package or assume its terms apply retrospectively.
+
 ## Product scope decision
 
-Passing the complete `general` mode is not a small extension of the current SNOMED server. The released suites send transient setup resources and exercise arbitrary code systems, ValueSet imports/exclusions, versions, languages, properties, supplements, ConceptMaps, and `tx-resource` parameters. Implementing that would create a generic in-memory terminology engine alongside the local SNOMED engine.
-
-The current recommendation is not to build that engine solely to pursue an approval label. The standard POST boundary and structural gate are shipped; finish the ECL support profile and private SNOMED semantic evidence next. Reconsider complete `general` support only when a concrete consumer needs arbitrary transient terminology resources. If that decision changes, the published test registry requires FHIR Product Director review; the commit-pinned unreleased approval-page draft additionally proposes a credential-free public test endpoint loaded with the required content and `general` mode.
+Continue public `general` interoperability work within the bounded request-local resolver. The installed SNOMED engine remains read-only. Do not trade clinical correctness for a passing test or advertise capabilities before verifying them. HL7 ecosystem approval requires separate review.
 
 ## Licensing boundary
 

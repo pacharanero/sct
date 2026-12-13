@@ -24,7 +24,7 @@ Reply by question number. The suggestions below are proposals. Once settled, rec
 
 ### Q6
 
-**Where can we run the private `sct-ecl` suite?** (`R17f`) Can you provide a licensed local copy of `http://snomed.info/xsct/31000003106/version/20250909` and confirm the private runner location? The UK Monolith and public synthetic fixture are different datasets. [Scope and costs](fhir-conformance.md#product-scope-decision).
+**Can we use this workstation for the private `sct-ecl` run under your SNOMED CT licence?** (`R17f`) The [matching test files and licence](fhir-conformance.md#snomed-test-data) are in HL7's repository. The edition URI identifies the snapshot. You do not need to follow it or supply a download. If another private runner is required, please identify it.
 
 ## Refsets and ECL
 
