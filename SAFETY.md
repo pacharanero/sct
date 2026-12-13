@@ -83,6 +83,20 @@ Identifiers `SCT-H01` onwards are stable and must not be reused. All entries are
 For FHIR text-filter expansions, a filter exceeding the server's match limit is refused with `too-costly` rather than returned as a partial expansion. This is a fail-closed control, not proof that a successful expansion is clinically suitable; see [server limits](docs/commands/serve.md). Regression evidence includes the filter-only and ECL-intersection cap tests in `tests/serve.rs`.
 5. Document human review, release/change control, monitoring and a recovery or downtime process. Reassess after changes to software, terminology, models, queries or integrations.
 
+For SCT-H02, `membership_matches_bounded_ecl_for_simple_and_compound_sets` in `tests/serve.rs` compares FHIR point membership with full ECL evaluation on the synthetic release, with and without a closure. `expansion_totals_match_across_page_boundaries` checks ordered membership and totals including zero-count and out-of-range pages. These checks cover implementation consistency, not clinical suitability.
+
+`active_descendant_pages_preserve_totals_and_designations_across_inactive_rows` compares paged active descendants against the unrestricted synthetic expansion with the known inactive concept removed. It checks ordering, designations and exact totals, including empty pages.
+
+For structured FHIR inputs, `structured_coding_uses_the_same_validation_and_mapping_contracts` in `tests/fhir_conformance.rs` checks conflicting identities, version rejection, per-coding display validation and multiple codings on synthetic data. A successful validation of one coding does not establish equivalence between the supplied codings.
+
+`batch_resources_are_explicit_and_request_local` and `batch_validation_preserves_positions_and_rejects_selector_overrides` in `tests/fhir_conformance.rs` check that a supplied terminology cannot persist across requests, override a shared selector or shift a sibling's result position. Transient validation describes the supplied resources only. Their content is not trusted clinical evidence.
+
+`transient_value_sets_agree_on_membership_paging_and_versions` checks explicit version resolution, membership, exclusions and activity filtering across request-local expansion and validation. It exercises missing, ambiguous and unsupported definitions and checks that a subsequent request cannot resolve the supplied ValueSet.
+
+`transient_hierarchy_imports_languages_and_pins_agree` checks that an exclusion in one system preserves the same code in another, rejects cyclic imports and distinguishes a German designation from an English display. `transient_nested_intersections_and_work_limits` checks nested intersections and refusal at the traversal limits. `transient_versions_are_shared_across_imports_and_batch_items` checks default, forced, conflicting and ambiguous version selections and the display returned by batch validation. These synthetic fixtures exercise supplied terminology only.
+
+`transient_overloaded_codes_keep_versions_and_alternatives_separate` tests that a version-specific exclusion cannot remove another version of the same code, and that reversing the order of alternatives preserves the valid coding. `transient_abstract_flags_and_nested_property_pages` distinguishes an absent boolean from false, checks refusal of abstract codes when requested and verifies that paging a hierarchy cannot reintroduce its parent.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

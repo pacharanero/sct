@@ -2,7 +2,7 @@
 
 ## Stewardship and transition
 
-`sct` is a candidate for adoption by the [Open Health Technology Foundation (OHTF)](https://openhealthtechnology.org), legally **OPEN HEALTH TECHNOLOGY CIC**. Marcus Baw approved adoption and the intended transfer on 13 November 2026. The repository remains at `pacharanero/sct`; the agreed eventual destination is the `ohtf` GitHub organisation. This records approval and direction, not a claim that the repository, publishing accounts or copyright have already transferred.
+Marcus Baw has committed to donating `sct` to the [Open Health Technology Foundation (OHTF)](https://openhealthtechnology.org), legally **OPEN HEALTH TECHNOLOGY CIC**. Adoption was approved on 13 November 2026. The repository remains at `pacharanero/sct` pending transfer to `ohtf/sct`. Publishing accounts and copyright have not transferred.
 
 Marcus Baw remains the project maintainer, with the same day-to-day technical and release responsibilities. Changes are discussed through issues and pull requests; significant design decisions belong in `spec/`. The current validation and release rules in [AGENTS.md](AGENTS.md) continue to apply. Automated agents do not acquire transfer or release authority through this transition.
 

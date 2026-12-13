@@ -231,17 +231,17 @@ see [`tests/fhir_conformance.rs`](../../tests/fhir_conformance.rs)):**
 
 | Parameter | Behaviour |
 |---|---|
-| `code` | Required (with `system`/`coding` absent, since `coding` is refused - see below) |
+| `code` | Required unless POST supplies `coding` |
 | `system` | Optional; must be SNOMED CT (`http://snomed.info/sct`, or bare `snomed`) when supplied - a mismatched `system` is refused with `400`, not silently treated as SNOMED |
 | `version` | Optional; must equal the loaded release's recorded version when supplied - a mismatch is refused with `400` (see the superseded recommendation under "Single edition, single version per process" above) |
-| `coding` | Refused with `400`: structured `Coding` input is not implemented. Supply primitive `system` and `code` parameters through GET or POST instead |
+| `coding` | POST `valueCoding` with system, code and optional version; cannot be combined with `code` |
 | `date` | Refused with `400`: this server holds a single release and cannot look up concept information as at a past date |
 | `displayLanguage` | Accepted, no effect: like `$expand`, `sct` bakes one locale's preferred terms and designations into the database at `sct ndjson --locale` build time, so no requested language can change `$lookup`'s output |
 | `property` | Optional, repeatable; selects which properties are returned (see below). Absent means the default set (`display` + `designation`) |
 
 A POST `Parameters` resource accepts the same primitive inputs and repeatable `property` values as
 GET. Wrong `value[x]` datatypes, duplicate non-repeatable values, and query/body conflicts are
-refused before lookup; structured `coding` remains unsupported.
+refused before lookup. Structured inputs are POST-only.
 
 **Supported `property` values:**
 
@@ -251,7 +251,7 @@ refused before lookup; structured `coding` remains unsupported.
 | `designation` | `concepts.synonyms` + `concepts.fsn` | Returns FSN + all synonyms |
 | `parent` | `concept_isa.parent_id` JOIN `concepts` | Direct parents only |
 | `child` | `concept_isa.child_id` JOIN `concepts` | Direct children only |
-| `ancestor` | recursive CTE on `concept_isa` | All ancestors |
+| `ancestor` | validated `concept_ancestors`, otherwise recursive CTE on `concept_isa` | All ancestors excluding self |
 | `inactive` | `concepts.active` | Boolean |
 | `moduleId` | `concepts.module` | SNOMED module SCTID |
 | `effectiveTime` | `concepts.effective_time` | RF2 effective date |
@@ -307,6 +307,14 @@ POST /ValueSet/$expand
 
 **Response shape:** standard FHIR `ValueSet` resource with `expansion` element.
 
+For `property=ancestor` or `property=*`, enrichment validates the transitive closure once per non-empty page (`R115a`). It keeps the selected query and its SQLite read snapshot together until enrichment ends. The next page checks again, even on the same pooled connection, so an invalidated closure falls back to the live hierarchy.
+
+Property enrichment reads concept metadata in one query per page, keyed by position so that missing and repeated codes keep their places. For simple unfiltered ECL, a short SQL page establishes the exact total if it starts at zero or returns at least one row. Otherwise the server counts the matching rows in the same snapshot. The focus concept, when included, occupies its own slot. Filtered results use the complete matched set. The server recommends rebuilding older databases missing an index on `concepts(active, id)`; it does not create indexes at startup.
+
+`ValueSet/$validate-code` tests a single concept, direct relationship or refset membership by key. Single-focus transitive operators use a pair lookup only with a validated closure. These checks do not materialise the set, so even a hierarchy larger than the intermediate result limit can return a definitive answer. Compound expressions and transitive queries without a usable closure retain bounded ECL evaluation. Both paths enforce the request deadline and the same display checks.
+
+For active-only `<` and `<<` pages with a validated closure, read display and designation fields from the activity join. The unique ordered descendant IDs allow an exact total from the reached offset, returned body rows and active rows after the last ID in the same snapshot. Count the focus separately. Count the full body if a zero limit or out-of-range offset leaves no cursor.
+
 ---
 
 ## CodeSystem/$subsumes detail
@@ -348,15 +356,15 @@ see [`tests/fhir_conformance.rs`](../../tests/fhir_conformance.rs)):**
 | `valueSet` | `ValueSet` | POST only: the same supported inline SNOMED ValueSet subset as `$expand`; refused if combined with `url` or if unsupported compose elements are present |
 | `valueSetVersion` | `ValueSet` | Refused `400`: this server serves whichever version of a stored value set is on disk, matching `$expand`'s `valueSetVersion` refusal |
 | `context` | `ValueSet` | Refused `400`: resolve the binding yourself and pass `url`, matching `$expand`'s `context` refusal |
-| `coding` | both | Refused `400`: structured `Coding` input is not implemented. Supply primitive `url`/`system` and `code` parameters through GET or POST instead |
-| `codeableConcept` | both | Refused `400`, same reasoning as `coding` |
+| `coding` | both | POST `valueCoding`, including the optional version and display checks |
+| `codeableConcept` | both | POST `valueCodeableConcept`: validate any of 1-32 codings against the selected SNOMED release. Reject conflicting pins, mixed input forms and unsupported-only sets. |
 | `date` | both | Refused `400`: this server holds a single release and cannot validate a code as at a past date |
 | `abstract` | both | Accepted, no effect: this server never marks a SNOMED CT concept as FHIR-abstract, so no concept can be excluded or included on the strength of this flag |
 | `displayLanguage` | both | Accepted, no effect: same single-locale reasoning as `$lookup`'s `displayLanguage` |
 
 A POST `Parameters` resource accepts the documented primitive inputs. Wrong `value[x]` datatypes,
 duplicate non-repeatable values, and query/body conflicts are refused before validation;
-`coding`, `codeableConcept`, and inline `codeSystem` remain unsupported structured inputs.
+inline `codeSystem` remains unsupported. `$subsumes` accepts `codingA`/`codingB` and `$translate` accepts `coding` or a single-coding `codeableConcept`. Never infer the source version of a non-SNOMED coding from the SNOMED release.
 
 **Response shape:** standard FHIR `Parameters` resource with `result` (boolean), and `display`
 and/or `message` parts as applicable. An unknown `code` (`CodeSystem` form) or a `code` outside

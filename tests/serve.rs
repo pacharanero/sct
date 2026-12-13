@@ -236,6 +236,107 @@ fn lookup_ancestors_match_with_and_without_transitive_closure() {
     );
 }
 
+fn count_marker_prepares(c: &mut Connection) -> impl Fn() -> usize {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    // Count preparations of the completion check, independent of machine speed.
+    let checks = Arc::new(AtomicUsize::new(0));
+    let counter = checks.clone();
+    c.authorizer(Some(move |ctx: AuthContext<'_>| {
+        if let AuthAction::Read {
+            table_name: "concept_ancestors_meta",
+            column_name: "schema_version",
+        } = ctx.action
+        {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+        Authorization::Allow
+    }))
+    .unwrap();
+    move || checks.load(Ordering::Relaxed)
+}
+
+#[test]
+fn expand_ancestors_checks_closure_once_per_page() {
+    let (_dir, db) = build_db_with(true);
+    let mut c = conn(&db);
+    // The authorizer observes preparations, not executions. Disable reuse so
+    // per-member validation cannot hide behind a cached statement.
+    c.set_prepared_statement_cache_capacity(0);
+    let checks = count_marker_prepares(&mut c);
+    let enrich = |conn: &Connection| {
+        let mut page = serde_json::json!({"expansion": {"contains": [
+            {"code": "46635009"}, {"code": "73211009"}
+        ]}});
+        ops::apply_expansion_properties(conn, &mut page, &["ancestor"]).unwrap();
+        assert!(conn.is_autocommit());
+        page
+    };
+    let indexed = enrich(&c);
+    assert_eq!(checks(), 1);
+    assert!(indexed["expansion"]["contains"][0]["property"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["valueCoding"]["code"] == "73211009"));
+
+    // The delete invalidates the marker. The next page must use the live graph.
+    c.execute("DELETE FROM concept_ancestors", []).unwrap();
+    assert_eq!(enrich(&c), indexed);
+    let (_other, without) = build_db_with(false);
+    assert_eq!(enrich(&conn(&without)), indexed);
+}
+
+#[test]
+fn warm_expansion_reuses_sql_but_rechecks_closure_health() {
+    let (_dir, db) = build_db_with(true);
+    let mut c = conn(&db);
+    let prepares = count_marker_prepares(&mut c);
+    let mut expand = || {
+        let page = ops::expand(
+            &mut c,
+            Some("<<73211009"),
+            None,
+            100,
+            0,
+            false,
+            true,
+            None,
+            None,
+        )
+        .unwrap();
+        page["expansion"]["contains"].clone()
+    };
+    let first = expand();
+    assert!(first
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["code"] == "46635009"));
+    assert_eq!(expand(), first);
+    assert_eq!(prepares(), 1);
+
+    // A separate writer invalidates the marker without changing the schema.
+    // The next page must use live IS-A edges, not the stale closure.
+    let writer = conn(&db);
+    assert_eq!(
+        writer
+            .execute(
+                "DELETE FROM concept_isa WHERE child_id='46635009' AND parent_id='73211009'",
+                []
+            )
+            .unwrap(),
+        1
+    );
+    assert!(!expand()
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["code"] == "46635009"));
+}
+
 #[test]
 fn lookup_unknown_code_errors() {
     let (_d, db) = build_db();
@@ -500,6 +601,110 @@ fn expand_deadline_also_bounds_the_simple_fast_path() {
 }
 
 #[test]
+fn membership_matches_bounded_ecl_for_simple_and_compound_sets() {
+    for tct in [true, false] {
+        let (_dir, db) = build_db_with(tct);
+        let mut c = conn(&db);
+        for ecl in [
+            "73211009",
+            "<<73211009",
+            "<73211009",
+            "<!73211009",
+            ">46635009",
+            ">>46635009",
+            ">!46635009",
+            "^991381000000107",
+            "<<99999999",
+            "<<73211009 MINUS 46635009",
+        ] {
+            let expected = ops::expand(
+                &mut c,
+                Some(&format!("({ecl}) OR ({ecl})")),
+                None,
+                100,
+                0,
+                false,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+            for code in [
+                "73211009",
+                "46635009",
+                "22298006",
+                "99999999",
+                "046635009",
+                "46635009.0",
+            ] {
+                let found = expected["expansion"]["contains"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["code"] == code);
+                let response = ops::validate_code_in_ecl(&mut c, ecl, code, None, None).unwrap();
+                assert_eq!(
+                    param_bool(&response, "result"),
+                    Some(found),
+                    "{ecl} {code} tct={tct}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn batched_properties_preserve_missing_and_duplicate_members() {
+    let (_dir, db) = build_db_with(true);
+    let c = conn(&db);
+    let mut page = serde_json::json!({"expansion":{"contains":[{"code":"73211009"},{"code":"99999999"},{"code":"46635009"},{"code":"73211009"}]}});
+    ops::apply_expansion_properties(&c, &mut page, &["inactive", "moduleId", "effectiveTime"])
+        .unwrap();
+    let members = &page["expansion"]["contains"];
+    assert_eq!(members[0], members[3]);
+    assert_eq!(members[0]["property"][0]["valueBoolean"], false);
+    assert!(members[1].get("property").is_none());
+    assert_eq!(members[2]["property"][2]["code"], "effectiveTime");
+}
+
+#[test]
+fn expansion_totals_match_across_page_boundaries() {
+    for tct in [true, false] {
+        let (_dir, db) = build_db_with(tct);
+        let mut c = conn(&db);
+        for filter in [None, Some("diabetes")] {
+            let mut expand = |count, offset| {
+                ops::expand(
+                    &mut c,
+                    Some("<<73211009"),
+                    filter,
+                    count,
+                    offset,
+                    false,
+                    true,
+                    None,
+                    None,
+                )
+                .unwrap()
+            };
+            let full = expand(100, 0);
+            let all = full["expansion"]["contains"].as_array().unwrap();
+            assert!(all.len() > 1);
+            for count in [0, 1, all.len(), 100] {
+                for offset in [0, 1, all.len() - 1, all.len(), all.len() + 1] {
+                    let page = expand(count, offset);
+                    assert_eq!(page["expansion"]["total"], all.len());
+                    assert_eq!(
+                        page["expansion"]["contains"].as_array().unwrap(),
+                        &all[offset.min(all.len())..(offset + count).min(all.len())]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn expand_pagination() {
     let (_d, db) = build_db();
     let v = ops::expand(
@@ -629,6 +834,60 @@ fn expand_active_only_filters_the_fast_path_descendant_body() {
             default["expansion"]["total"].as_u64().unwrap() + 1,
             "tct={tct}: activeOnly=false should add exactly the one inactive concept"
         );
+    }
+}
+
+#[test]
+fn active_descendant_pages_preserve_totals_and_designations_across_inactive_rows() {
+    let (_dir, db) = build_db_with_inactive(true, true);
+    let mut c = conn(&db);
+    for expression in ["<404684003", "<<404684003"] {
+        // Independent reference: unrestricted expansion in numeric order,
+        // removing the fixture's known inactive concept before slicing.
+        let all = ops::expand(
+            &mut c,
+            Some(expression),
+            None,
+            100,
+            0,
+            true,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        let expected: Vec<_> = all["expansion"]["contains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["code"] != "9468002")
+            .cloned()
+            .collect();
+        assert!(expected
+            .iter()
+            .any(|e| e["code"] == "22298006" && e["designation"].is_array()));
+        for offset in 0..=expected.len() + 1 {
+            for count in [0, 1, 3] {
+                let page = ops::expand(
+                    &mut c,
+                    Some(expression),
+                    None,
+                    count,
+                    offset,
+                    true,
+                    true,
+                    None,
+                    None,
+                )
+                .unwrap();
+                let start = offset.min(expected.len());
+                assert_eq!(page["expansion"]["total"], expected.len());
+                assert_eq!(
+                    page["expansion"]["contains"].as_array().unwrap(),
+                    &expected[start..(start + count).min(expected.len())]
+                );
+            }
+        }
     }
 }
 

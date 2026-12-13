@@ -17,10 +17,42 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
-    name: Test
+  rustsec:
+    name: RustSec audit
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install --no-self-update
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-audit@0.23.0
+          fallback: none
+      - name: Check each committed Rust dependency graph against the same advisory database
+        shell: bash
+        run: |
+          cargo audit --file Cargo.lock
+          cargo audit --no-fetch --file python/Cargo.lock
+          cargo audit --no-fetch --file tests/downstream-sdk/Cargo.lock
+
+  test:
+    name: Test
+    # Test is a required branch check. A failed dependency would normally
+    # skip it, and GitHub treats a skipped required job as passing.
+    needs: rustsec
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a successful RustSec audit
+        if: needs.rustsec.result != 'success'
+        run: exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -60,6 +92,12 @@ jobs:
 
       - name: cargo test (serve feature)
         run: cargo test --features serve
+
+      - name: Verify release history charts and synthetic replay
+        run: |
+          python3 -B -m unittest discover -s benchmarks/history
+          python3 -B benchmarks/history/measure.py target/debug/sct --samples 3 --rounds 1 --out "$RUNNER_TEMP/history.json"
+          python3 -B benchmarks/history/chart.py "$RUNNER_TEMP/history.json"
 
       - name: cargo check (downstream SDK without default features)
         run: cargo check --manifest-path tests/downstream-sdk/Cargo.toml --locked
@@ -120,6 +158,7 @@ jobs:
         run: |
           cargo build --bin sct
           SCT_BIN=target/debug/sct benchmarks/fhir-validator-ci.sh
+          SCT_BIN=target/debug/sct benchmarks/fhir-validator-ci.sh --tx-general
 
       - name: Upload FHIR Validator evidence
         if: always()

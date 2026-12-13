@@ -8,9 +8,11 @@
 //! documented ECL subset via [`crate::ecl`]). See `spec/commands/serve.md`. The operation logic
 //! lives in [`ops`] as pure functions; the handlers here are thin transport.
 
+mod batch_validate;
 pub mod fhir;
 pub mod ops;
 pub mod pool;
+mod transient;
 pub mod valuesets;
 
 use anyhow::{bail, Context, Result};
@@ -303,6 +305,9 @@ pub fn serve_listener_with_public_url(
     let pool = ConnectionPool::open(&db, pool_size, POOL_CACHE_KIB)
         .with_context(|| format!("opening connection pool for {}", db.display()))?;
     let tct_available = pool.with(|conn| crate::ecl::eval::has_tct(conn))?;
+    if !pool.with(has_active_index)? {
+        eprintln!("note: no index on concepts(active, id); active-only expansions may be slow. Rebuild from NDJSON with `sct sqlite` to add idx_concepts_active_id.");
+    }
     let release_version = pool.with(|conn| ops::release_version(conn)).map(Arc::from);
     eprintln!("  connection pool: {pool_size} warm read-only connection(s)");
     let state = AppState {
@@ -450,6 +455,7 @@ fn build_router(state: AppState, base: &str) -> Router {
     let app = Router::new()
         .route("/", post(batch))
         .route("/metadata", get(metadata))
+        .route("/$versions", get(versions).post(versions))
         .route("/CodeSystem/$lookup", get(lookup).post(lookup))
         .route(
             "/CodeSystem/$validate-code",
@@ -459,6 +465,11 @@ fn build_router(state: AppState, base: &str) -> Router {
         .route("/CodeSystem", get(code_system_search))
         .route("/CodeSystem/{id}", get(code_system_read))
         .route("/ValueSet/$expand", get(expand).post(expand))
+        .route(
+            "/ValueSet/$batch-validate-code",
+            post(batch_validate::handle),
+        )
+        .route("/ValueSet/$batch-validate", post(batch_validate::handle))
         .route(
             "/ValueSet/$validate-code",
             get(vs_validate_code).post(vs_validate_code),
@@ -616,6 +627,38 @@ fn append_vary_origin(headers: &mut HeaderMap) {
 }
 
 // --- handlers ---------------------------------------------------------------
+
+async fn versions(headers: HeaderMap, RawQuery(q): RawQuery, body: String) -> Response {
+    if let Some(r) = reject_xml(&headers) {
+        return r;
+    }
+    let params = match parse_query(q.as_deref().unwrap_or_default()) {
+        Ok(params) => params,
+        Err(e) => return fhir_err(e),
+    };
+    let empty = body.trim().is_empty()
+        || serde_json::from_str::<serde_json::Value>(&body)
+            .is_ok_and(|v| v == serde_json::json!({"resourceType":"Parameters"}));
+    if !empty
+        || params.iter().any(|(key, value)| {
+            // HL7's discovery client adds a millisecond cache buster.
+            if key == "nocache" && value.parse::<u64>().is_ok() {
+                return false;
+            }
+            key != "_format"
+                || !matches!(
+                    value.as_str(),
+                    "json" | "application/json" | "application/fhir+json"
+                )
+        })
+    {
+        return fhir_err(FhirError::invalid("$versions accepts no input parameters"));
+    }
+    fhir_ok(fhir::parameters(vec![
+        serde_json::json!({"name":"version","valueCode":"4.0"}),
+        serde_json::json!({"name":"default","valueCode":"4.0"}),
+    ]))
+}
 
 async fn metadata(
     State(st): State<AppState>,
@@ -811,7 +854,12 @@ async fn validate_code(
             "version",
             version.as_deref(),
         )?;
-        ops::validate_code(c, &code, display.as_deref())
+        validate_any(
+            &code,
+            display.as_deref(),
+            &input.alternatives,
+            |code, display| ops::validate_code(c, code, display),
+        )
     })
     .await
 }
@@ -933,11 +981,21 @@ async fn expand(
         Err(e) => return fhir_err(e),
     };
     let params = input.params;
-    if let Some(e) = unsupported_expand_input(&params) {
-        return fhir_err(e);
+    if input.resources.is_empty() {
+        if let Some(e) = unsupported_expand_input(&params) {
+            return fhir_err(e);
+        }
     }
     if let Err(e) = validate_operation_values(OperationKind::Expand, &params) {
         return fhir_err(e);
+    }
+    if !input.resources.is_empty() {
+        let registry = st.registry.clone();
+        return run_db(&st, move |_| {
+            let resources = input.resources.iter().collect::<Vec<_>>();
+            transient::Set::new(&params, &resources, &registry)?.expand(&params)
+        })
+        .await;
     }
     if input.inline_value_set.is_some() && param(&params, "url").is_some() {
         return fhir_err(FhirError::invalid(
@@ -1274,7 +1332,7 @@ async fn vs_validate_code(
     if let Some(r) = reject_xml(&headers) {
         return r;
     }
-    let input = match parse_operation_input(
+    let mut input = match parse_operation_input(
         OperationKind::ValueSetValidateCode,
         &method,
         q.as_deref().unwrap_or(""),
@@ -1283,99 +1341,45 @@ async fn vs_validate_code(
         Ok(input) => input,
         Err(e) => return fhir_err(e),
     };
-    let params = input.params;
-    if let Some(e) = unsupported_vs_validate_code_input(&params) {
+    let params = &input.params;
+    if input.resources.is_empty() {
+        if let Some(e) = unsupported_vs_validate_code_input(params) {
+            return fhir_err(e);
+        }
+    }
+    if let Err(e) = validate_operation_values(OperationKind::ValueSetValidateCode, params) {
         return fhir_err(e);
     }
-    if let Err(e) = validate_operation_values(OperationKind::ValueSetValidateCode, &params) {
+    if !input.resources.is_empty() {
+        let registry = st.registry.clone();
+        return run_db(&st, move |_| {
+            let resources = input.resources.iter().collect::<Vec<_>>();
+            transient::Set::new(&input.params, &resources, &registry)?.validate(&input, false)
+        })
+        .await;
+    }
+    if let Err(e) = ops::check_lookup_system(param(params, "system")) {
         return fhir_err(e);
     }
-    if input.inline_value_set.is_some() && param(&params, "url").is_some() {
-        return fhir_err(FhirError::invalid(
-            "conflicting ValueSet selectors: supply either `url` or inline `valueSet`, not both",
-        ));
-    }
-    if let Err(e) = ops::check_lookup_system(param(&params, "system")) {
-        return fhir_err(e);
-    }
-    let Some(code) = param(&params, "code").map(str::to_string) else {
+    if param(params, "code").is_none() {
         return fhir_err(FhirError::invalid(
             "`code` parameter is required".to_string(),
         ));
+    }
+    let target = match batch_validate::Target::resolve(
+        &st.registry,
+        param(params, "url"),
+        input.inline_value_set.take(),
+    ) {
+        Ok(target) => target,
+        Err(e) => return fhir_err(e),
     };
-    let display = param(&params, "display").map(str::to_string);
-    let system_version = param(&params, "systemVersion").map(str::to_string);
-
-    if let Some(value_set) = input.inline_value_set {
-        let value_set = match parse_inline_value_set(value_set) {
-            Ok(value_set) => value_set,
-            Err(e) => return fhir_err(e),
-        };
-        let deadline = request_deadline();
-        let loaded_version = st.release_version.clone();
-        return run_db(&st, move |c| {
-            ops::check_lookup_version_against(
-                loaded_version.as_deref(),
-                "systemVersion",
-                system_version.as_deref(),
-            )?;
-            match &value_set.target {
-                InlineValueSetTarget::Members(members) => {
-                    let members = members.iter().map(|(id, _)| id.clone()).collect();
-                    ops::validate_code_in_set(
-                        c,
-                        &members,
-                        &code,
-                        &value_set.canonical,
-                        display.as_deref(),
-                    )
-                }
-                InlineValueSetTarget::Ecl(Some(ecl)) => {
-                    ops::validate_code_in_ecl(c, ecl, &code, Some(deadline), display.as_deref())
-                }
-                InlineValueSetTarget::Ecl(None) => ops::validate_code(c, &code, display.as_deref()),
-            }
-        })
-        .await;
-    }
-
-    let Some(url) = param(&params, "url").map(str::to_string) else {
-        return fhir_err(FhirError::invalid(
-            "`url` or inline `valueSet` parameter is required (the ValueSet to validate against)",
-        ));
-    };
-
-    if let Some(vs) = st.registry.resolve_url(&url) {
-        let members: std::collections::HashSet<String> =
-            vs.members.iter().map(|(id, _)| id.clone()).collect();
-        let vs_url = vs.canonical_url.clone();
-        let loaded_version = st.release_version.clone();
-        return run_db(&st, move |c| {
-            ops::check_lookup_version_against(
-                loaded_version.as_deref(),
-                "systemVersion",
-                system_version.as_deref(),
-            )?;
-            ops::validate_code_in_set(c, &members, &code, &vs_url, display.as_deref())
-        })
-        .await;
-    }
-    if let Some(ecl) = parse_implicit_ecl(&url) {
-        let deadline = request_deadline();
-        let loaded_version = st.release_version.clone();
-        return run_db(&st, move |c| {
-            ops::check_lookup_version_against(
-                loaded_version.as_deref(),
-                "systemVersion",
-                system_version.as_deref(),
-            )?;
-            ops::validate_code_in_ecl(c, &ecl, &code, Some(deadline), display.as_deref())
-        })
-        .await;
-    }
-    fhir_err(FhirError::not_found(format!(
-        "ValueSet '{url}' not found and not an implicit ECL value set"
-    )))
+    let deadline = request_deadline();
+    let version = st.release_version.clone();
+    run_db(&st, move |c| {
+        target.validate(c, &input, version.as_deref(), deadline)
+    })
+    .await
 }
 
 /// `POST /` (the FHIR base) - a batch `Bundle` of read operations. Each entry's
@@ -1828,6 +1832,19 @@ where
     })
 }
 
+// Accept equivalent indexes on older databases, regardless of their name.
+fn has_active_index(conn: &mut rusqlite::Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_index_list('concepts') i
+         WHERE i.partial = 0 AND EXISTS (
+           SELECT 1 FROM pragma_index_info(i.name) WHERE seqno = 0 AND name = 'active')
+         AND EXISTS (
+           SELECT 1 FROM pragma_index_info(i.name) WHERE seqno = 1 AND name = 'id'))",
+        [],
+        |row| row.get(0),
+    )
+}
+
 fn fhir_ok(body: serde_json::Value) -> Response {
     fhir_response(StatusCode::OK, &body)
 }
@@ -2074,6 +2091,7 @@ const SUBSUMES_PARAMETERS: &[OperationParameter] = &[
 ];
 
 const EXPAND_PARAMETERS: &[OperationParameter] = &[
+    operation_parameter("default-valueset-version", "valueCanonical", true),
     operation_parameter("url", "valueUri", false),
     operation_parameter("valueSet", "resource", false),
     operation_parameter("valueSetVersion", "valueString", false),
@@ -2100,6 +2118,10 @@ const EXPAND_PARAMETERS: &[OperationParameter] = &[
 ];
 
 const VALUE_SET_VALIDATE_CODE_PARAMETERS: &[OperationParameter] = &[
+    operation_parameter("default-valueset-version", "valueCanonical", true),
+    operation_parameter("system-version", "valueCanonical", true),
+    operation_parameter("force-system-version", "valueCanonical", true),
+    operation_parameter("check-system-version", "valueCanonical", true),
     operation_parameter("url", "valueUri", false),
     operation_parameter("context", "valueUri", false),
     operation_parameter("valueSet", "resource", false),
@@ -2159,8 +2181,182 @@ impl OperationKind {
 /// primitives have been merged. Inline ValueSets remain typed JSON until the
 /// operation resolves their compose definition against its existing engine.
 struct OperationInput {
+    subject: Option<serde_json::Value>,
+    resources: Vec<serde_json::Value>,
     params: Vec<(String, String)>,
     inline_value_set: Option<serde_json::Value>,
+    alternatives: Vec<(String, Option<String>)>,
+}
+
+// R4 validation succeeds if any coding validates. Keep each display with its
+// code, and propagate evaluation errors rather than converting them to misses.
+fn validate_any(
+    code: &str,
+    display: Option<&str>,
+    alternatives: &[(String, Option<String>)],
+    mut check: impl FnMut(&str, Option<&str>) -> Result<serde_json::Value, FhirError>,
+) -> Result<serde_json::Value, FhirError> {
+    let mut result = check(code, display)?;
+    for (other, label) in alternatives {
+        if result["parameter"][0]["valueBoolean"] == true {
+            break;
+        }
+        result = check(other, label.as_deref())?;
+    }
+    Ok(result)
+}
+
+// Normalise structured inputs only after merging the query and primitive body
+// inputs. This makes conflicts independent of parameter order and transport.
+fn merge_coding(
+    input: &mut OperationInput,
+    op: OperationKind,
+    name: &str,
+    value: &serde_json::Value,
+    transient_batch: bool,
+) -> Result<(), FhirError> {
+    let invalid = |reason: &str| FhirError::invalid(format!("`{name}`: {reason}"));
+    let validating = matches!(
+        op,
+        OperationKind::ValidateCode | OperationKind::ValueSetValidateCode
+    );
+    let codings = if name == "codeableConcept" {
+        let obj = value
+            .as_object()
+            .ok_or_else(|| invalid("expected a CodeableConcept object"))?;
+        if obj.keys().any(|k| !matches!(k.as_str(), "coding" | "text"))
+            || obj
+                .get("text")
+                .is_some_and(|t| !t.as_str().is_some_and(|s| valid_fhir_string(s, false)))
+        {
+            return Err(invalid(
+                "unsupported CodeableConcept element or malformed text",
+            ));
+        }
+        value["coding"]
+            .as_array()
+            .filter(|a| (1..=32).contains(&a.len()))
+            .ok_or_else(|| invalid("expected 1 to 32 codings"))?
+            .as_slice()
+    } else {
+        std::slice::from_ref(value)
+    };
+    let code_key = match name {
+        "codingA" => "codeA",
+        "codingB" => "codeB",
+        _ => "code",
+    };
+    let system_key = if matches!(op, OperationKind::ValidateCode) {
+        "url"
+    } else {
+        "system"
+    };
+    let version_key = if matches!(op, OperationKind::ValueSetValidateCode) {
+        "systemVersion"
+    } else {
+        "version"
+    };
+    if param(&input.params, code_key).is_some()
+        || (validating && param(&input.params, "display").is_some())
+    {
+        return Err(invalid("conflicting primitive or structured code/display"));
+    }
+    let mut selected = false;
+    let transient = transient_batch || !input.resources.is_empty();
+    if transient && validating {
+        if input.subject.is_some() {
+            return Err(invalid("supply only one of coding or codeableConcept"));
+        }
+        input.subject = Some(value.clone());
+    }
+    for coding in codings {
+        let obj = coding
+            .as_object()
+            .ok_or_else(|| invalid("expected a valueCoding object"))?;
+        if obj.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "system" | "code" | "version" | "display" | "userSelected"
+            )
+        }) || obj.get("userSelected").is_some_and(|v| !v.is_boolean())
+        {
+            return Err(invalid(
+                "unsupported Coding element or malformed userSelected",
+            ));
+        }
+        let field = |key: &str, kind: &str| -> Result<Option<&str>, FhirError> {
+            obj.get(key)
+                .map(|v| {
+                    v.as_str()
+                        .filter(|s| invalid_fhir_primitive(kind, s, false).is_none())
+                        .ok_or_else(|| invalid(&format!("invalid valueCoding.{key}")))
+                })
+                .transpose()
+        };
+        let system =
+            field("system", "valueUri")?.ok_or_else(|| invalid("valueCoding.system required"))?;
+        let code =
+            field("code", "valueCode")?.ok_or_else(|| invalid("valueCoding.code required"))?;
+        let version = field("version", "valueString")?;
+        let display = field("display", "valueString")?;
+        if transient && name == "codeableConcept" {
+            if param(&input.params, "system").is_some()
+                || param(&input.params, "systemVersion").is_some()
+            {
+                return Err(invalid(
+                    "conflicting CodeableConcept and primitive system or version",
+                ));
+            }
+            // Keep system, version and display attached to each alternative.
+            selected = true;
+            continue;
+        }
+        if validating
+            && name == "codeableConcept"
+            && !transient_batch
+            && input.resources.is_empty()
+            && fhir::system_to_internal(system) != Some("snomed")
+        {
+            continue;
+        }
+        if matches!(op, OperationKind::Translate)
+            && fhir::system_to_internal(system) != Some("snomed")
+            && (version.is_some() || param(&input.params, "version").is_some())
+        {
+            return Err(invalid("cannot verify a non-SNOMED source version"));
+        }
+        for (key, val) in [(system_key, Some(system)), (version_key, version)] {
+            if let Some(val) = val {
+                match param(&input.params, key) {
+                    Some(existing) if existing != val => {
+                        return Err(invalid(&format!("conflicting `{key}`")))
+                    }
+                    None => input.params.push((key.into(), val.into())),
+                    _ => {}
+                }
+            }
+        }
+        if selected {
+            if !validating {
+                return Err(invalid(
+                    "translation requires one unambiguous source coding",
+                ));
+            }
+            input
+                .alternatives
+                .push((code.into(), display.map(str::to_owned)));
+        } else {
+            input.params.push((code_key.into(), code.into()));
+            if let (true, Some(display)) = (validating, display) {
+                input.params.push(("display".into(), display.into()));
+            }
+            selected = true;
+        }
+    }
+    if !selected {
+        return Err(invalid("no supported SNOMED CT coding"));
+    }
+    Ok(())
 }
 
 /// Parse the standard FHIR operation transport without letting body data
@@ -2173,6 +2369,16 @@ fn parse_operation_input(
     raw_query: &str,
     body: &str,
 ) -> Result<OperationInput, FhirError> {
+    parse_operation_parameters(operation, method, raw_query, body, false)
+}
+
+fn parse_operation_parameters(
+    operation: OperationKind,
+    method: &Method,
+    raw_query: &str,
+    body: &str,
+    transient_batch: bool,
+) -> Result<OperationInput, FhirError> {
     let mut params = parse_query(raw_query)?;
     if !body.trim().is_empty() && method != Method::POST {
         return Err(FhirError::invalid(
@@ -2182,8 +2388,11 @@ fn parse_operation_input(
     validate_operation_query(operation, &params)?;
     if body.trim().is_empty() {
         return Ok(OperationInput {
+            subject: None,
+            resources: Vec::new(),
             params,
             inline_value_set: None,
+            alternatives: Vec::new(),
         });
     }
     let resource: serde_json::Value = serde_json::from_str(body)
@@ -2215,6 +2424,9 @@ fn parse_operation_input(
     };
 
     let mut body_values: Vec<(String, String, usize)> = Vec::new();
+    let mut structured = Vec::new();
+    let mut resources = Vec::new();
+    let mut uuid = false;
     let mut inline_value_set = None;
     for (index, entry) in entries.iter().enumerate() {
         let location = format!("Parameters.parameter[{index}]");
@@ -2230,6 +2442,32 @@ fn parse_operation_input(
                 FhirError::invalid("Parameters.parameter.name must be a non-empty string")
                     .at(format!("{location}.name")),
             );
+        }
+        if matches!(
+            operation,
+            OperationKind::Expand | OperationKind::ValueSetValidateCode
+        ) {
+            match name {
+                "tx-resource" => {
+                    if resources.len() >= 64 || object.len() != 2 || !entry["resource"].is_object()
+                    {
+                        return Err(FhirError::invalid(
+                            "expected at most 64 tx-resource entries with one resource each",
+                        )
+                        .at(location));
+                    }
+                    resources.push(entry["resource"].clone());
+                    continue;
+                }
+                "uuid" => {
+                    if uuid || object.len() != 2 || !transient::valid_uuid(&entry["valueUuid"]) {
+                        return Err(FhirError::invalid("invalid or repeated uuid").at(location));
+                    }
+                    uuid = true;
+                    continue;
+                }
+                _ => {}
+            }
         }
         let parameter = operation.parameter(name).ok_or_else(|| {
             FhirError::invalid(format!(
@@ -2267,7 +2505,23 @@ fn parse_operation_input(
             ))
             .at(format!("{location}.{field}")));
         }
-        if kind != parameter.value_key {
+        // Narrow wire compatibility for HL7 ecosystem R5-to-R4 requests.
+        // Validate both lexical forms; never erase a canonical version or fragment.
+        let compatible = match (operation, name, kind) {
+            (OperationKind::ValueSetValidateCode, "systemVersion", "valueCode") => true,
+            (OperationKind::Expand | OperationKind::ExpandInstance, "property", "valueString") => {
+                true
+            }
+            (OperationKind::ValidateCode, "url", "valueCanonical")
+            | (OperationKind::ValueSetValidateCode, "system", "valueCanonical") => {
+                value.as_str().is_some_and(|s| !s.contains(['|', '#']))
+            }
+            (OperationKind::Expand, "url", "valueUrl") => value
+                .as_str()
+                .is_some_and(|s| valid_fhir_uri(s) && url::Url::parse(s).is_ok()),
+            _ => false,
+        };
+        if kind != parameter.value_key && !compatible {
             return Err(FhirError::invalid(format!(
                 "operation parameter `{name}` must use `{}`, not `{kind}`",
                 parameter.value_key
@@ -2301,6 +2555,16 @@ fn parse_operation_input(
             continue;
         }
 
+        if matches!(kind, "valueCoding" | "valueCodeableConcept") {
+            if structured.iter().any(|(n, _, _)| *n == name) {
+                return Err(FhirError::invalid(format!(
+                    "operation parameter `{name}` must not be repeated"
+                ))
+                .at(&location));
+            }
+            structured.push((name, value, format!("{location}.{kind}")));
+            continue;
+        }
         if kind == "part" || !is_supported_primitive(kind) {
             return Err(FhirError::invalid(format!(
                 "structured datatype `{kind}` for operation parameter `{name}` is not supported"
@@ -2326,15 +2590,16 @@ fn parse_operation_input(
                     ))
                     .at(format!("{location}.{kind}"))
                 })?,
-            "valueString" | "valueUri" | "valueCode" | "valueCanonical" | "valueDateTime" => {
-                value.as_str().map(str::to_string).ok_or_else(|| {
-                    FhirError::invalid(format!("`{kind}` must be a JSON string"))
-                        .at(format!("{location}.{kind}"))
-                })?
-            }
+            "valueString" | "valueUri" | "valueUrl" | "valueCode" | "valueCanonical"
+            | "valueDateTime" => value.as_str().map(str::to_string).ok_or_else(|| {
+                FhirError::invalid(format!("`{kind}` must be a JSON string"))
+                    .at(format!("{location}.{kind}"))
+            })?,
             _ => unreachable!("supported primitive checked above"),
         };
-        if let Some(requirement) = invalid_operation_primitive(name, kind, &primitive, false) {
+        if let Some(requirement) = invalid_operation_primitive(name, kind, &primitive, false)
+            .or_else(|| invalid_operation_primitive(name, parameter.value_key, &primitive, false))
+        {
             return Err(FhirError::invalid(format!("`{kind}` {requirement}"))
                 .at(format!("{location}.{kind}")));
         }
@@ -2384,10 +2649,26 @@ fn parse_operation_input(
         }
     }
 
-    Ok(OperationInput {
+    if !resources.is_empty() && inline_value_set.is_some() {
+        return Err(FhirError::invalid(
+            "conflicting valueSet and tx-resource selectors",
+        ));
+    }
+    if uuid && resources.is_empty() {
+        return Err(FhirError::invalid("uuid requires tx-resource"));
+    }
+    let mut input = OperationInput {
+        subject: None,
+        resources,
         params,
         inline_value_set,
-    })
+        alternatives: Vec::new(),
+    };
+    for (name, value, location) in structured {
+        merge_coding(&mut input, operation, name, value, transient_batch)
+            .map_err(|e| e.at(location))?;
+    }
+    Ok(input)
 }
 
 fn validate_operation_query(
@@ -2456,6 +2737,7 @@ fn is_supported_primitive(value_key: &str) -> bool {
         value_key,
         "valueBoolean"
             | "valueInteger"
+            | "valueUrl"
             | "valueString"
             | "valueUri"
             | "valueCode"
@@ -3152,6 +3434,11 @@ fn version_pins(params: &[(String, String)]) -> Vec<(&'static str, String)> {
 /// codes, so accepting and ignoring them cannot narrow or broaden anything -
 /// see the `CannotAffectResult` dispositions in `tests/fhir_conformance.rs`.
 fn unsupported_expand_input(params: &[(String, String)]) -> Option<FhirError> {
+    if param(params, "default-valueset-version").is_some() {
+        return Some(FhirError::invalid(
+            "`default-valueset-version` requires tx-resource",
+        ));
+    }
     const UNSUPPORTED: [(&str, &str); 6] = [
         ("valueSet", "supply a value set by `url` instead"),
         (
@@ -3289,6 +3576,16 @@ fn unsupported_validate_code_input(params: &[(String, String)]) -> Option<FhirEr
 /// `$lookup` and the `CodeSystem` form's refusal of structured POST-body
 /// datatypes and historical-date validation.
 fn unsupported_vs_validate_code_input(params: &[(String, String)]) -> Option<FhirError> {
+    for key in [
+        "default-valueset-version",
+        "system-version",
+        "force-system-version",
+        "check-system-version",
+    ] {
+        if param(params, key).is_some() {
+            return Some(FhirError::invalid(format!("`{key}` requires tx-resource")));
+        }
+    }
     const UNSUPPORTED: [(&str, &str); 6] = [
         ("valueSet", "supply a value set by `url` instead"),
         (
@@ -3827,6 +4124,21 @@ mod tests {
             started.elapsed() < Duration::from_secs(5),
             "the guard must interrupt promptly, not run the statement to completion"
         );
+    }
+
+    #[test]
+    fn active_index_detection_checks_columns_not_names() {
+        let mut c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE concepts(id TEXT PRIMARY KEY, active INTEGER);
+            CREATE INDEX idx_concepts_active_id ON concepts(id,active);
+            CREATE INDEX partial_active ON concepts(active,id) WHERE active=0;",
+        )
+        .unwrap();
+        assert!(!super::has_active_index(&mut c).unwrap());
+        c.execute_batch("CREATE INDEX other ON concepts(active,id)")
+            .unwrap();
+        assert!(super::has_active_index(&mut c).unwrap());
     }
 
     #[test]

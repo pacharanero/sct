@@ -395,34 +395,48 @@ fn direct(conn: &Connection, code: &str, parent: bool) -> Result<Vec<(String, St
     rows.collect::<Result<_, _>>().map_err(ex)
 }
 
-/// All (transitive) ancestors of a concept, excluding itself.
-fn ancestors(conn: &Connection, code: &str) -> Result<Vec<(String, String)>, FhirError> {
-    let _snapshot = crate::ecl::eval::ReadSnapshot::begin(conn)
-        .map_err(|error| FhirError::exception(format!("starting database read: {error:#}")))?;
-    let sql = if crate::ecl::eval::has_tct(conn).map_err(|error| {
-        FhirError::exception(format!("checking transitive-closure table: {error:#}"))
-    })? {
-        "SELECT c.id, c.preferred_term
+/// The chosen ancestor query is valid only in the snapshot that checked the TCT.
+struct Ancestors<'a> {
+    stmt: rusqlite::CachedStatement<'a>,
+    _snapshot: crate::ecl::eval::ReadSnapshot<'a>,
+}
+
+impl<'a> Ancestors<'a> {
+    fn new(conn: &'a Connection) -> Result<Self, FhirError> {
+        let _snapshot = crate::ecl::eval::ReadSnapshot::begin(conn)
+            .map_err(|error| FhirError::exception(format!("starting database read: {error:#}")))?;
+        let sql = if crate::ecl::eval::has_tct(conn).map_err(|error| {
+            FhirError::exception(format!("checking transitive-closure table: {error:#}"))
+        })? {
+            "SELECT c.id, c.preferred_term
          FROM concept_ancestors ca
          JOIN concepts c ON c.id = CAST(ca.ancestor_id AS TEXT)
          WHERE ca.descendant_id = ?1 AND ca.ancestor_id != ?1
          ORDER BY c.preferred_term, c.id"
-    } else {
-        "WITH RECURSIVE anc(id) AS (
+        } else {
+            "WITH RECURSIVE anc(id) AS (
              SELECT ?1
              UNION
              SELECT ci.parent_id FROM concept_isa ci JOIN anc ON ci.child_id = anc.id
          )
          SELECT c.id, c.preferred_term FROM anc JOIN concepts c ON c.id = anc.id
          WHERE c.id != ?1 ORDER BY c.preferred_term, c.id"
-    };
-    let mut stmt = conn.prepare_cached(sql).map_err(ex)?;
-    let rows = stmt
-        .query_map([code], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        };
+        Ok(Self {
+            stmt: conn.prepare_cached(sql).map_err(ex)?,
+            _snapshot,
         })
-        .map_err(ex)?;
-    rows.collect::<Result<_, _>>().map_err(ex)
+    }
+
+    fn for_code(&mut self, code: &str) -> Result<Vec<(String, String)>, FhirError> {
+        let rows = self
+            .stmt
+            .query_map([code], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(ex)?;
+        rows.collect::<Result<_, _>>().map_err(ex)
+    }
 }
 
 /// `CodeSystem/$lookup`.
@@ -471,7 +485,7 @@ pub fn lookup_with_version(
         }
     }
     if want("ancestor") {
-        for (id, pt) in ancestors(conn, code)? {
+        for (id, pt) in Ancestors::new(conn)?.for_code(code)? {
             parameter.push(property_concept("ancestor", &id, &pt));
         }
     }
@@ -1091,26 +1105,32 @@ fn build_contains(
     ids: &[String],
     include_designations: bool,
 ) -> Result<Vec<Value>, FhirError> {
-    let mut stmt = conn
-        .prepare_cached("SELECT preferred_term, fsn, synonyms FROM concepts WHERE id = ?1")
-        .map_err(ex)?;
-    let mut out = Vec::with_capacity(ids.len());
-    for id in ids {
-        let row = stmt.query_row([id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        });
-        match row {
-            Ok((pt, fsn, syn)) => {
-                out.push(contains_entry(id, &pt, &fsn, &syn, include_designations))
-            }
-            Err(rusqlite::Error::QueryReturnedNoRows) => {}
-            Err(e) => return Err(ex(e)),
-        }
+    if ids.is_empty() {
+        return Ok(Vec::new());
     }
+    let keys = serde_json::to_string(ids).map_err(|e| FhirError::exception(e.to_string()))?;
+    let sql = if include_designations {
+        "SELECT j.key, c.preferred_term, c.fsn, c.synonyms
+         FROM json_each(?1) j JOIN concepts c ON c.id = j.value"
+    } else {
+        "SELECT j.key, c.preferred_term FROM json_each(?1) j JOIN concepts c ON c.id = j.value"
+    };
+    let mut stmt = conn.prepare_cached(sql).map_err(ex)?;
+    let mut rows = stmt.query([keys]).map_err(ex)?;
+    // Use input positions rather than sorting large designation rows in SQLite.
+    let mut out = vec![Value::Null; ids.len()];
+    while let Some(row) = rows.next().map_err(ex)? {
+        let i = row.get::<_, u32>(0).map_err(ex)? as usize;
+        let pt = row.get::<_, String>(1).map_err(ex)?;
+        out[i] = if include_designations {
+            let fsn = row.get::<_, String>(2).map_err(ex)?;
+            let synonyms = row.get::<_, String>(3).map_err(ex)?;
+            contains_entry(&ids[i], &pt, &fsn, &synonyms, true)
+        } else {
+            contains_entry(&ids[i], &pt, "", "", false)
+        };
+    }
+    out.retain(|v| !v.is_null());
     Ok(out)
 }
 
@@ -1272,30 +1292,50 @@ pub fn apply_expansion_properties(
     let Some(contains) = expansion["expansion"]["contains"].as_array_mut() else {
         return Ok(());
     };
-    let coding = |id: &str, pt: &str| json!({ "system": SNOMED_SYSTEM, "code": id, "display": pt });
-    for entry in contains {
-        let Some(code) = entry["code"].as_str().map(str::to_string) else {
+    let mut ancestors = (!contains.is_empty() && props.contains(&"ancestor"))
+        .then(|| Ancestors::new(conn))
+        .transpose()?;
+    // Bind just the codes, not the (possibly large) designation payload. The
+    // JSON array key preserves repeated codes and holes for unknown members.
+    let codes: Vec<_> = contains.iter().map(|e| e["code"].as_str()).collect();
+    let ids = serde_json::to_string(&codes).map_err(|e| FhirError::exception(e.to_string()))?;
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT j.key, c.active, c.module, c.effective_time
+         FROM json_each(?1) j JOIN concepts c ON c.id = j.value",
+        )
+        .map_err(ex)?;
+    let mut rows = stmt.query([ids]).map_err(ex)?;
+    while let Some(row) = rows.next().map_err(ex)? {
+        let entry = &mut contains[row.get::<_, u32>(0).map_err(ex)? as usize];
+        let Some(code) = entry["code"].as_str() else {
             continue;
         };
-        let Some(c) = fetch_concept(conn, &code)? else {
-            continue;
-        };
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(props.len());
         for p in props {
             match *p {
                 "parent" | "child" | "ancestor" => {
                     let rows = match *p {
-                        "parent" => direct(conn, &code, true)?,
-                        "child" => direct(conn, &code, false)?,
-                        _ => ancestors(conn, &code)?,
+                        "parent" => direct(conn, code, true)?,
+                        "child" => direct(conn, code, false)?,
+                        _ => ancestors
+                            .as_mut()
+                            .expect("ancestor requested")
+                            .for_code(code)?,
                     };
                     for (id, pt) in rows {
-                        out.push(json!({ "code": p, "valueCoding": coding(&id, &pt) }));
+                        out.push(json!({ "code": p, "valueCoding": {
+                            "system": SNOMED_SYSTEM, "code": id, "display": pt
+                        }}));
                     }
                 }
-                "inactive" => out.push(json!({ "code": p, "valueBoolean": !c.active })),
-                "moduleId" => out.push(json!({ "code": p, "valueCode": c.module })),
-                _ => out.push(json!({ "code": p, "valueString": c.effective_time })),
+                "inactive" => out
+                    .push(json!({ "code": p, "valueBoolean": !row.get::<_,bool>(1).map_err(ex)? })),
+                "moduleId" => {
+                    out.push(json!({ "code": p, "valueCode": row.get::<_,String>(2).map_err(ex)? }))
+                }
+                _ => out
+                    .push(json!({ "code": p, "valueString": row.get::<_,String>(3).map_err(ex)? })),
             }
         }
         if !out.is_empty() {
@@ -1328,7 +1368,7 @@ fn simple_op(expr: &Expr) -> Option<(Option<Op>, String)> {
 /// the page straight from the index with no sort.
 ///
 /// When `active_only` is true, an inner join against `concepts` restricts both
-/// queries to active concepts (same join shape as [`ancestors`]'s TCT branch),
+/// queries to active concepts (same join shape as [`Ancestors`]' TCT branch),
 /// trading the pure index-only scan for one indexed `concepts` probe per row -
 /// still index-backed, just no longer the single covering-index scan the
 /// `active_only: false` form gets.
@@ -1338,21 +1378,16 @@ fn body_sql(op: Op, tct: bool, active_only: bool) -> (String, String) {
             // concept_ancestors.descendant_id is INTEGER; CAST back to TEXT so
             // the row reader (shared with the TEXT concept_isa CTE path) sees a
             // string. ORDER BY is on the INTEGER column, so paging is numeric.
-            let join = if active_only {
-                "JOIN concepts ac ON ac.id = CAST(ca.descendant_id AS TEXT) AND ac.active = 1"
-            } else {
-                ""
-            };
+            // Active TCT descendants are handled by active_descendants_page.
+            debug_assert!(!active_only);
             (
-                format!(
-                    "SELECT COUNT(*) FROM concept_ancestors ca {join}
+                "SELECT COUNT(*) FROM concept_ancestors ca
                      WHERE ca.ancestor_id = ?1 AND ca.descendant_id != ?1"
-                ),
-                format!(
-                    "SELECT CAST(ca.descendant_id AS TEXT) FROM concept_ancestors ca {join}
+                    .into(),
+                "SELECT CAST(ca.descendant_id AS TEXT) FROM concept_ancestors ca
                      WHERE ca.ancestor_id = ?1 AND ca.descendant_id != ?1
                      ORDER BY ca.descendant_id LIMIT ?2 OFFSET ?3"
-                ),
+                    .into(),
             )
         }
         (Op::DescendantOf | Op::DescendantOrSelfOf, false) => {
@@ -1451,6 +1486,75 @@ fn body_sql(op: Op, tct: bool, active_only: bool) -> (String, String) {
     }
 }
 
+/// Reuse the activity join for display fields. The validated pair index makes
+/// descendant IDs unique and numeric, so only the unseen suffix needs counting.
+fn active_descendants_page(
+    conn: &Connection,
+    id: &str,
+    limit: usize,
+    offset: usize,
+    designations: bool,
+    contains: &mut Vec<Value>,
+) -> Result<usize, FhirError> {
+    const BODY: &str = "FROM concept_ancestors ca
+        JOIN concepts ac ON ac.id = CAST(ca.descendant_id AS TEXT) AND ac.active = 1
+        WHERE ca.ancestor_id = ?1 AND ca.descendant_id != ?1";
+    // Leave these page/count variants out of the per-connection statement
+    // cache. Caching both reduced throughput in the eight-client replay.
+    let mut last = None;
+    let start = contains.len();
+    if limit > 0 && i64::try_from(offset).is_ok() {
+        let extra = if designations {
+            ", ac.fsn, ac.synonyms"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT ca.descendant_id, ac.preferred_term{extra} {BODY}
+            ORDER BY ca.descendant_id LIMIT ?2 OFFSET ?3"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(ex)?;
+        let mut rows = stmt
+            .query(rusqlite::params![id, limit as i64, offset as i64])
+            .map_err(ex)?;
+        while let Some(row) = rows.next().map_err(ex)? {
+            let member: i64 = row.get(0).map_err(ex)?;
+            last = Some(member);
+            let display: String = row.get(1).map_err(ex)?;
+            let (fsn, synonyms): (String, String) = if designations {
+                (row.get(2).map_err(ex)?, row.get(3).map_err(ex)?)
+            } else {
+                Default::default()
+            };
+            contains.push(contains_entry(
+                &member.to_string(),
+                &display,
+                &fsn,
+                &synonyms,
+                designations,
+            ));
+        }
+    }
+    let fetched = contains.len() - start;
+    if fetched < limit && (offset == 0 || fetched > 0) {
+        return Ok(offset + fetched);
+    }
+    // A zero limit or an empty page past the end proves nothing about total.
+    let count = format!("SELECT COUNT(*) {BODY}");
+    let total = if let Some(last) = last {
+        let tail: i64 = conn
+            .prepare(&format!("{count} AND ca.descendant_id > ?2"))
+            .map_err(ex)?
+            .query_row(rusqlite::params![id, last], |row| row.get(0))
+            .map_err(ex)?;
+        offset + fetched + tail as usize
+    } else {
+        conn.query_row(&count, [id], |row| row.get::<_, i64>(0))
+            .map_err(ex)? as usize
+    };
+    Ok(total)
+}
+
 /// Expand a simple operator with an indexed `COUNT` for the total and an
 /// index-ordered `LIMIT`/`OFFSET` for the page, so only one page of ids ever
 /// reaches Rust. For the `-or-self` operators (`<<`, `>>`) and a bare concept,
@@ -1477,19 +1581,11 @@ fn expand_simple(
     // (e.g. a bare `ecl/<inactive-id>` or `<<<inactive-id>`) that
     // `activeOnly=true` (the default) correctly excludes.
     let self_active = include_self
-        && fetch_concept(conn, concept_id)?
-            .map(|c| !active_only || c.active)
-            .unwrap_or(false);
-
-    let body_count: i64 = match op {
-        None => 0,
-        Some(o) => {
-            let (count_sql, _) = body_sql(o, tct, active_only);
-            conn.query_row(&count_sql, [concept_id], |r| r.get(0))
-                .map_err(ex)?
-        }
-    };
-    let total = body_count as usize + usize::from(self_active);
+        && conn
+            .prepare_cached("SELECT 1 FROM concepts WHERE id = ?1 AND (?2 = 0 OR active = 1)")
+            .map_err(ex)?
+            .exists(rusqlite::params![concept_id, active_only])
+            .map_err(ex)?;
 
     // Assemble the page: self (slot 0) then the body, with the body offset
     // shifted to account for the self slot.
@@ -1506,9 +1602,29 @@ fn expand_simple(
             body_offset = offset - 1;
         }
     }
-    if remaining > 0 {
-        if let Some(o) = op {
-            let (_, page_sql) = body_sql(o, tct, active_only);
+    let mut total = usize::from(self_active);
+    if let Some(o) = op {
+        if tct && active_only && matches!(o, Op::DescendantOf | Op::DescendantOrSelfOf) {
+            let mut contains = build_contains(conn, &page_ids, include_designations)?;
+            total += active_descendants_page(
+                conn,
+                concept_id,
+                remaining,
+                body_offset,
+                include_designations,
+                &mut contains,
+            )?;
+            return Ok(value_set_expansion(
+                total,
+                offset,
+                count,
+                contains,
+                display_language,
+            ));
+        }
+        let (count_sql, page_sql) = body_sql(o, tct, active_only);
+        let start = page_ids.len();
+        if remaining > 0 && i64::try_from(body_offset).is_ok() {
             let mut stmt = conn.prepare(&page_sql).map_err(ex)?;
             let rows = stmt
                 .query_map(
@@ -1520,6 +1636,15 @@ fn expand_simple(
                 page_ids.push(r.map_err(ex)?);
             }
         }
+        // A short page proves the end only if the offset was reached. Count
+        // SQL rows before hydration: some refset members have no concept row.
+        let fetched = page_ids.len() - start;
+        total += if fetched < remaining && (body_offset == 0 || fetched > 0) {
+            body_offset + fetched
+        } else {
+            conn.query_row(&count_sql, [concept_id], |r| r.get::<_, i64>(0))
+                .map_err(ex)? as usize
+        };
     }
 
     let contains = build_contains(conn, &page_ids, include_designations)?;
@@ -1660,9 +1785,25 @@ pub fn validate_code_in_ecl(
     check_budget(deadline)?;
     let guard = DeadlineGuard::install(conn, deadline)?;
     let conn = &*guard.conn;
-    let present = eval_ecl(conn, ecl, deadline, MAX_COMPOUND_ECL_RESULTS)?
+    let _snapshot = crate::ecl::eval::ReadSnapshot::begin(conn).map_err(classify_ecl_error)?;
+    let expr = crate::ecl::parse(ecl)
+        .map_err(|error| FhirError::invalid(format!("ECL error: {error:#}")))?;
+    let present = match crate::ecl::eval::indexed_membership(conn, &expr, code)
+        .map_err(classify_ecl_error)?
+    {
+        Some(present) => present,
+        None => crate::ecl::eval::evaluate_bounded(
+            conn,
+            &expr,
+            crate::ecl::eval::EvalLimits {
+                max_results: Some(MAX_COMPOUND_ECL_RESULTS),
+                deadline,
+            },
+        )
+        .map_err(classify_ecl_error)?
         .iter()
-        .any(|m| m == code);
+        .any(|id| id.to_string() == code),
+    };
     if !present {
         return Ok(parameters(vec![
             json!({ "name": "result", "valueBoolean": false }),

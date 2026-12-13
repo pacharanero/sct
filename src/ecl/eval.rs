@@ -376,6 +376,64 @@ fn eval_op(
     Ok(set_from(out))
 }
 
+/// Point membership for a single focus. Caller holds a ReadSnapshot. Return
+/// None when the bounded evaluator should handle the expression instead.
+#[cfg(feature = "serve")]
+pub(crate) fn indexed_membership(
+    conn: &Connection,
+    expr: &Expr,
+    code: &str,
+) -> Result<Option<bool>> {
+    let (op, inner) = match expr {
+        Expr::Op(op, inner) => (Some(*op), inner.as_ref()),
+        _ => (None, expr),
+    };
+    let Expr::Concept(id, term) = inner else {
+        return Ok(None);
+    };
+    let focus = parse_sctid(id)?;
+    let transitive = matches!(
+        op,
+        Some(Op::DescendantOf | Op::DescendantOrSelfOf | Op::AncestorOf | Op::AncestorOrSelfOf)
+    );
+    if transitive && !has_tct(conn)? {
+        return Ok(None);
+    }
+    if let Some(term) = term {
+        crate::ecl::terms::check_term_annotation(conn, id, term);
+    }
+    // The evaluator emits canonical decimal strings. SQLite INTEGER affinity
+    // would otherwise accept aliases such as 046635009 or 46635009.0.
+    if !code.parse::<u64>().is_ok_and(|n| n.to_string() == code) {
+        return Ok(Some(false));
+    }
+    if op != Some(Op::MemberOf) && retain_known(conn, [focus])?.is_empty() {
+        return Ok(Some(false));
+    }
+    let focus = focus.to_string();
+    if op.is_none() || (transitive && focus == code) {
+        return Ok(Some(
+            focus == code
+                && matches!(
+                    op,
+                    None | Some(Op::DescendantOrSelfOf | Op::AncestorOrSelfOf)
+                ),
+        ));
+    }
+    let sql = match op {
+        Some(Op::DescendantOf | Op::DescendantOrSelfOf) => "SELECT EXISTS(SELECT 1 FROM concept_ancestors WHERE ancestor_id=?1 AND descendant_id=?2)",
+        Some(Op::AncestorOf | Op::AncestorOrSelfOf) => "SELECT EXISTS(SELECT 1 FROM concept_ancestors WHERE descendant_id=?1 AND ancestor_id=?2)",
+        Some(Op::ChildOf) => "SELECT EXISTS(SELECT 1 FROM concept_isa WHERE parent_id=?1 AND child_id=?2)",
+        Some(Op::ParentOf) => "SELECT EXISTS(SELECT 1 FROM concept_isa WHERE child_id=?1 AND parent_id=?2)",
+        Some(Op::MemberOf) => "SELECT EXISTS(SELECT 1 FROM refset_members WHERE refset_id=?1 AND referenced_component_id=?2)",
+        None => unreachable!(),
+    };
+    Ok(Some(
+        conn.prepare_cached(sql)?
+            .query_row([focus.as_str(), code], |r| r.get(0))?,
+    ))
+}
+
 /// Keep only the ids present in the loaded `concepts` table, so that a
 /// self-inclusive result never names a concept absent from the database
 /// (unknown, or excluded by an active-only build).
@@ -436,6 +494,8 @@ pub(crate) const TCT_INVALIDATION_TRIGGERS_SQL: &str = "CREATE TRIGGER tct_inval
 /// builds fail closed instead of returning incomplete hierarchy results. When
 /// usable, `<<`/`>>` are indexed lookups instead of recursive CTEs. See
 /// [`warn_if_no_tct`](crate::ecl::warn_if_no_tct).
+/// Reuse compiled validation statements on warm connections, never their
+/// results: a writer can invalidate the closure between read snapshots.
 pub(crate) fn has_tct(conn: &Connection) -> Result<bool> {
     Ok(has_tct_completion_marker(conn)? && has_tct_indexes(conn)?)
 }
@@ -448,14 +508,14 @@ pub(crate) fn has_tct_completion_marker(conn: &Connection) -> Result<bool> {
         return Ok(false);
     }
 
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT COUNT(*) = 1
              AND MIN(schema_version) = ?1
              AND MIN(include_self) IN (0, 1)
          FROM concept_ancestors_meta",
-        [TCT_SCHEMA_VERSION],
-        |row| row.get(0),
     )
+    .context("preparing the transitive-closure completion check")?
+    .query_row([TCT_SCHEMA_VERSION], |row| row.get(0))
     .context("checking the transitive-closure completion marker")
 }
 
@@ -473,7 +533,7 @@ fn has_tct_invalidation_triggers(conn: &Connection) -> Result<bool> {
     ];
 
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT name, tbl_name, sql
              FROM sqlite_master
              WHERE type = 'trigger'
@@ -551,7 +611,7 @@ fn has_tct_table_schema(conn: &Connection) -> Result<bool> {
         return Ok(false);
     }
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT name, type, \"notnull\"
              FROM pragma_table_info('concept_ancestors')
              ORDER BY cid",
@@ -579,7 +639,7 @@ fn has_tct_meta_schema(conn: &Connection) -> Result<bool> {
         return Ok(false);
     }
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT name, type, \"notnull\"
              FROM pragma_table_info('concept_ancestors_meta')
              ORDER BY cid",
@@ -602,18 +662,18 @@ fn has_tct_meta_schema(conn: &Connection) -> Result<bool> {
 }
 
 fn schema_object_is_table(conn: &Connection, name: &str) -> Result<bool> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT EXISTS(
              SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1
          )",
-        [name],
-        |row| row.get(0),
     )
+    .context("preparing the SQLite table check")?
+    .query_row([name], |row| row.get(0))
     .with_context(|| format!("checking the SQLite object type for {name}"))
 }
 
 pub(crate) fn has_tct_indexes(conn: &Connection) -> Result<bool> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT
              EXISTS(
                  SELECT 1 FROM pragma_index_list('concept_ancestors')
@@ -649,9 +709,9 @@ pub(crate) fn has_tct_indexes(conn: &Connection) -> Result<bool> {
                  SELECT 1 FROM pragma_index_xinfo('idx_ca_pair')
                  WHERE key = 1 AND seqno = 1 AND name = 'descendant_id' AND \"desc\" = 0
              )",
-        [],
-        |row| row.get(0),
     )
+    .context("preparing the transitive-closure index check")?
+    .query_row([], |row| row.get(0))
     .context("checking transitive-closure indexes")
 }
 

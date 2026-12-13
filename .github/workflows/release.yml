@@ -92,6 +92,11 @@ jobs:
           cp target/${{ matrix.target }}/release/${{ matrix.binary }} dist/
           tar -czf out/${{ matrix.archive }} -C dist ${{ matrix.binary }}
 
+      - name: Record synthetic FHIR history with the packaged Linux binary
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        timeout-minutes: 3
+        run: python3 benchmarks/history/measure.py dist/sct --out out/sct-history.json
+
       - name: Package archive (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -157,7 +162,7 @@ jobs:
         run: |
           find . -type f \( \
               -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' \
-              -o -name '*.rpm' -o -name '*.dmg' -o -name '*.exe' \
+              -o -name '*.rpm' -o -name '*.dmg' -o -name '*.exe' -o -name 'sct-history.json' \
             \) -print0 \
             | xargs -0 sha256sum \
             | sed 's|\./[^/]*/||' \
@@ -171,7 +176,7 @@ jobs:
         run: |
           mapfile -d '' files < <(find artifacts -type f \( \
             -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' \
-            -o -name '*.rpm' -o -name '*.dmg' -o -name '*.exe' \
+            -o -name '*.rpm' -o -name '*.dmg' -o -name '*.exe' -o -name 'sct-history.json' \
           \) -print0)
           files+=(SHA256SUMS)
           if gh release view "$TAG" >/dev/null 2>&1; then

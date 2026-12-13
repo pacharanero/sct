@@ -50,8 +50,8 @@ This file is the entry point for AI coding agents. Read it before changing anyth
   **Install/upgrade:** see the [Installation guide](https://pacharanero.github.io/sct/#install).
   ```
 - `s/docs` - serve the Zensical docs site locally.
-- `s/install` - install local hooks (`s/lint` as pre-commit).
-- There is no `s/test` or `s/lint` script; use `cargo test` and `cargo clippy` directly (see below).
+- `s/install` installs the CLI. `s/install-hooks` opts this clone into the tracked pre-commit hook.
+- `s/build`, `s/test` and `s/lint` wrap release builds, tests and the fast formatting/Clippy checks. See [developer scripts](s/README.md) and run the full checks below before committing.
 
 ## Before Every Commit
 
@@ -70,11 +70,11 @@ cargo test --features serve
 reuse lint
 ```
 
-CI runs the same (plus a Windows `cargo check`, a FHIR conformance gate, and a report-only coverage job). The `s/version++` pre-release gate mirrors these checks with an **isolated `SCT_DATA_HOME`** so ambient local databases can't mask environment-dependent failures.
+CI also runs a blocking RustSec audit of all three lockfiles, Windows checks, a FHIR conformance gate and report-only coverage. `s/version++` isolates `SCT_DATA_HOME` so ambient local databases can't mask environment-dependent failures.
 
 ## Scheduled runs
 
-Follow [the nightly runbook](spec/nightly-triage.md) from the verified remote default branch. It distinguishes assigned work from suggestions for the maintainer.
+Follow [the nightly runbook](spec/nightly.md) from the verified remote default branch. It distinguishes assigned work from suggestions for the maintainer.
 
 ## Adding a New Command
 

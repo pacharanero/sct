@@ -15,7 +15,7 @@ Status: Active assurance programme. Roadmap programme: `R17`; `R17a` and `R17e` 
 |---|---|---|
 | Repository regression suite | The documented `sct` GET/POST operation contract and synthetic-fixture semantics remain stable | Gating in CI through Rust tests and `benchmarks/conformance-ci.sh` |
 | HL7 FHIR Validator | Captured responses satisfy the base R4 resource structures and invariants | Gating in CI through `benchmarks/fhir-validator-ci.sh` |
-| HL7 Terminology Ecosystem `txTests` | The server interoperates with the official terminology operation requests and expected responses for the selected released modes | Pre-`R17e` baseline established; licensed test content, unsupported generic terminology semantics, and a post-`R17e` rerun remain |
+| HL7 Terminology Ecosystem `txTests` | The server interoperates with the official terminology operation requests and expected responses for the selected released modes | Post-`R17e` general baseline recorded; private licensed `sct-ecl` run outstanding |
 | ECL 2.3 grammar/examples plus semantic fixtures | The documented ECL subset has explicit syntax coverage and returns exact sets on known terminology content | Official positive-example inventory established; a pinned support-profile gate remains to build |
 
 The repository-owned suite is valuable but not independent: its requests, implementation, and expectations evolve together. The FHIR Validator is independent but checks structure, not whether an expansion contains the right concepts. `txTests` checks terminology interoperability and semantics, but a passing run is still not automatic certification. The published test registry says the FHIR Product Director reviews test outcomes before approving a server. A separate unreleased 1.9.5-SNAPSHOT draft proposes additional approval criteria: a credential-free reproducible endpoint and `general` mode for every approved server. Those draft criteria are recorded for planning but are not represented here as published requirements.
@@ -66,6 +66,29 @@ Those three builders are now corrected and covered through their live HTTP route
 `R17a` makes this repeatable in CI through `benchmarks/fhir-validator-ci.sh`: it builds the committed fixture, starts `sct serve`, captures the declared response matrix, runs the pinned Validator with the checksum-verified isolated package cache, fails on errors or warning-baseline drift, and retains the complete Validator output. The reviewed warning baseline keeps new warnings visible without turning every existing best-practice recommendation into a release blocker.
 
 ### Official terminology tests
+
+The pinned `general` run with request-local composition, multi-version membership and structured validation passed 262 tests, failed 335 and skipped three actions by mode. It retained all 112 previous passes. CI checks [required test IDs](../benchmarks/fixtures/fhir-validator-ci/general-passes.json) individually. Only add newly verified passes; do not regenerate this list automatically from a failing run.
+
+The earlier batch-only implementation passed both `batch` tests (2 passed, 595 failed, 3 mode skips). Replaying the earlier 48 datatype rejections with the compatible wire forms moved all 48 to the `tx-resource` check. Of the remaining failures, 573 first encountered transient resources outside batch, 20 encountered other unsupported controls and two concerned metadata. Multiple blockers can apply to the same request.
+
+`ValueSet/$batch-validate-code`, `$validate-code` and `$expand` share the [request-local resolver](../docs/commands/serve.md#request-local-terminology). It keys resources by type, URL and version. Imports within a group intersect, includes form an ordered union and exclusions remove system/version/code triples. The `overload` suite exercises codes shared between versions. Explicit coding versions take precedence over display matches. The resolver refuses cyclic or unresolved imports, unsupported filters and incomplete systems. It never falls back to installed SNOMED content. These rules are separate from inline SNOMED ValueSets and selection between installed releases.
+
+For POST compatibility the parser accepts `systemVersion` as code and `system` as an unversioned canonical on ValueSet validation, `url` as an unversioned canonical on CodeSystem validation and `url` as URL on expansion. Both R4 and R5 specify string and URI respectively. Expansion `property` accepts R5 string and the existing code form. Values must satisfy the original lexical checks as well. Other parameter types remain strict.
+
+First rejection per executed case, before and after `R116`, with the same Validator 6.10.4, ecosystem 1.9.3 and synthetic fixture. The diagnoses come from a local count of server-side errors before the runner normalises the outcomes. The two unsupported batch routes and two metadata comparisons are counted from `report.json`. Discovery probes are excluded.
+
+| First blocker | Before | After |
+| --- | ---: | ---: |
+| `valueCoding` or `valueCodeableConcept` rejected as a datatype | 308 | 0 |
+| Transient `tx-resource` input | 223 | 525 |
+| Wrong primitive type (`systemVersion`, `property`, `system`, `url`) | 48 | 48 |
+| Other unsupported parameter names | 14 | 20 |
+| `$batch-validate` | 2 | 2 |
+| Metadata | 2 | 2 |
+
+Both historical runs failed all 597 executed tests. The 525 first rejections identify requests that needed transient resources, not a forecast of passes. Metadata must distinguish version controls on supplied resources from general support for installed releases.
+
+The 13 December 2026 baseline after `R17e` had three expected skips. The two missing declarations, `software.releaseDate` and `TerminologyCapabilities.expansion.parameter`, were added alongside `R116`. See [reproduction and evidence](../docs/fhir-conformance-benchmarks.md). The remaining private `sct-ecl` tests require the exact licensed edition below.
 
 The released `1.9.3` `general` baseline executed 597 tests and failed all 597, but this is not a 0% terminology-semantic score:
 

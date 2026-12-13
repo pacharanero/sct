@@ -93,7 +93,15 @@ The Caddy layer remains the right answer for a real deployment; reach for this f
 | `ConceptMap/$translate` | Map a code across terminologies when the loaded database has `crossmaps` data (SNOMED CT ↔ ICD-10 / OPCS-4 / CTV3 / Read v2) |
 | `POST /` (batch) | A FHIR `batch` Bundle of `$lookup`, `$validate-code`, `$subsumes`, `$expand`, or `$translate` operation calls, executed in one request |
 
-FHIR operation endpoints shown without an explicit method accept both GET query parameters and a POST FHIR `Parameters` body. The resource routes explicitly marked `GET` are GET-only. Each operation has an exact parameter schema: unknown names, wrong `value[x]` datatypes, duplicate non-repeatable parameters, malformed primitive values, and conflicting query/body values return HTTP 400 with an `OperationOutcome.issue.expression` pointing at the offending input. A parameter supplied in both the query and body is accepted only when its complete ordered value list is identical. Structured `Coding`, `CodeableConcept`, inline `CodeSystem`/`ConceptMap`, and `$translate.dependency` inputs remain unsupported and are refused rather than discarded.
+FHIR operation endpoints shown without an explicit method accept both GET query parameters and a POST FHIR `Parameters` body. The resource routes explicitly marked `GET` are GET-only. Each operation has an exact parameter schema: unknown names, wrong `value[x]` datatypes, duplicate non-repeatable parameters, malformed primitive values, and conflicting query/body values return HTTP 400 with an `OperationOutcome.issue.expression` pointing at the offending input. A parameter supplied in both the query and body is accepted only when its complete ordered value list is identical. Inline `CodeSystem`/`ConceptMap` and `$translate.dependency` remain unsupported.
+
+For POST, supply `coding` as `valueCoding` instead of a primitive code for `$lookup`, either `$validate-code` or `$translate`. `$subsumes` accepts `codingA` and `codingB`. Every coding needs a system and a code. Supply a version only if it matches the loaded release. Example:
+
+```json
+{"resourceType":"Parameters","parameter":[{"name":"coding","valueCoding":{"system":"http://snomed.info/sct","code":"22298006"}}]}
+```
+
+Both validation operations also accept `codeableConcept` as `valueCodeableConcept` with 1-32 codings. Any matching SNOMED CT coding with a valid optional display is sufficient. Other systems cannot establish membership. A concept without a supported coding is refused. `$translate` requires a single source coding. Use `GET /$versions` to discover the supported FHIR version.
 
 `ValueSet/$expand` and `ValueSet/$validate-code` accept an inline SNOMED `ValueSet` in a POST `valueSet.resource` parameter. The resource must include the mandatory R4 `status`. The supported compose forms are the whole SNOMED system, one SNOMED `constraint =` ECL filter, or extensional concept include/exclude groups; unsupported resource, compose, group, filter, and concept fields are refused. Supply either `url` or inline `valueSet`, not both. `ValueSet/{id}/$expand` accepts POST primitive controls but refuses `url` and inline `valueSet`, because the route already selects the stored ValueSet.
 
@@ -118,6 +126,45 @@ curl -X POST 'http://localhost:8080/ValueSet/$expand' \
 ## Transitive closure fallback
 
 At startup, `sct serve` checks whether the database has a usable transitive closure table: a transactionally completed table with the expected schema, indexes, and source/closure invalidation triggers. Ancestor lookup, subsumption, and hierarchy ECL expansion use indexed TCT queries when usable and correct recursive-CTE fallbacks otherwise. A missing, legacy, stale, or damaged TCT produces the shared build-or-repair instruction on server stderr, never inside a FHIR response; run `sct tct --db <db>` to remove the warning and accelerate those operations.
+
+## Request-local terminology
+
+POST `ValueSet/$expand` or `ValueSet/$validate-code` with a `url` and repeated `tx-resource` parameters. Each `resource` supplies a CodeSystem or ValueSet. The server resolves the selected ValueSet and its dependencies from these resources alone. It never downloads a canonical or saves the supplied data. Supply up to 64 resources within the normal body limit. Selected resources must have `status=active` and CodeSystems must be complete and case-sensitive.
+
+**Composition.** Each `compose.include` adds members. Within a group, all filters and imported `valueSet` references must match. Use a whole system, an explicit list of codes or hierarchy filters on the nested `concept` tree. `is-a` includes the named concept, `descendent-of` omits it, `child-of` selects its immediate children and `is-not-a` selects everything outside its subtree. For example:
+
+```json
+{"system":"https://example.org/tree","filter":[{"property":"concept","op":"descendent-of","value":"root"}]}
+```
+
+Results retain the first occurrence of each system, version and code. `compose.exclude` removes matches before paging. Set `compose.inactive=false` to exclude inactive codes from membership or `activeOnly=true` to omit them from an expansion. Cyclic imports, more than 16 ValueSets on one import path, more than 256 evaluations of sets, groups and filters, and unsupported constraints fail the request.
+
+**Versions.** Select a ValueSet with `valueSetVersion` or import a canonical such as `https://example.org/set|3`. `default-valueset-version` supplies a fallback for an unpinned URL. For each CodeSystem, `force-system-version` takes precedence over the group's `version`, which takes precedence over `system-version`. `check-system-version` verifies the selection. Supply these controls as `valueCanonical`, for example `https://example.org/tree|1.2.x`.
+
+With a declared `semver` algorithm the server orders stable numeric triples, including matches for `1.x.x` and `1.2.x`. Unpinned ValueSets with plain numeric triples and no algorithm or extensions also default to the highest version. Pin other ambiguous selections explicitly. When includes select several versions of one CodeSystem, expansion entries carry their versions. An exclusion must identify the version if several are in use. These controls select supplied resources only.
+
+**Selection and display.** The standard `notSelectable` property marks abstract concepts. Set `abstract=false` to reject them in validation. Boolean filters support `=`, `in` and `not-in`. An absent property does not match `false`. A `CodeableConcept` validates if any coding matches, with each code checked against its own system, version and display.
+
+**Expansion shape.** `excludeNested=false` can nest children for a single whole-system or filtered include. Paging still counts individual codes. A child whose parent falls outside the page appears at the top level. Use `property` to return declared code, string or boolean properties with a URI.
+
+**Languages.** Set `displayLanguage` to a language tag or up to 16 comma-separated preferences in order, for example `de,en`. The default is the ValueSet's `language` when present. A matching designation can replace the CodeSystem display. Expansion falls back to the primary display if no translation matches. Validation only accepts supplied text in an allowed language. Use `includeDesignations=true` for alternatives, or filter with `designation` such as `urn:ietf:bcp:47|de` or a `system|code` use.
+
+## Batch validation
+
+POST `ValueSet/$batch-validate-code` (alias `ValueSet/$batch-validate`) with one shared `url` or inline `valueSet` and 1-100 `validation` resources. Each is a nested `Parameters` request using the same code, system, version and display checks as `ValueSet/$validate-code`. Results retain input order. A malformed item returns an `OperationOutcome` at that position. An invalid shared selector fails the whole request.
+
+```json
+{
+  "resourceType": "Parameters",
+  "parameter": [
+    {"name":"url", "valueUri":"http://snomed.info/sct?fhir_vs=ecl/<<73211009"},
+    {"name":"validation", "resource":{"resourceType":"Parameters", "parameter":[{"name":"code", "valueCode":"46635009"}]}},
+    {"name":"validation", "resource":{"resourceType":"Parameters", "parameter":[{"name":"code", "valueCode":"22298006"}]}}
+  ]
+}
+```
+
+For self-contained validation, supply [request-local terminology](#request-local-terminology) and select the ValueSet by URL. Set version controls and `displayLanguage` on the batch. Use a `coding`, a `codeableConcept` or a `code` and `system` per item. `lenient-display-validation` on a transient batch turns display mismatches into warnings unless overridden on the item.
 
 ## Batch requests
 
@@ -154,7 +201,9 @@ curl 'http://localhost:8080/ValueSet/$expand?url=http://snomed.info/sct?fhir_vs=
 
 `count` (default 100, max 1000) and `offset` paginate; malformed or negative values return HTTP 400, and the `expansion.total` reflects the full match set. `includeDesignations=true` adds direct FHIR designation objects for each entry's FSN and synonyms. `activeOnly` (default `true`) filters implicit and inline expansions to active concepts; pass `activeOnly=false` to also see retired concepts (e.g. to look up a code from an old record). A stored `.codelist` ValueSet's fixed member list always returns every member regardless of this parameter.
 
-Databases built with the current `sct sqlite` include a covering index for active-concept counts and pages. Older databases remain readable but can be slower for whole-system expansion; rebuild the derived SQLite artefact from its canonical NDJSON to obtain the index. The server never modifies the database to add it.
+Databases built with the current `sct sqlite` include a covering index for active-concept counts and pages. At startup the server warns if it cannot find an index starting with `(active, id)`. Older databases remain readable but can be slower for whole-system expansion; rebuild the derived SQLite artefact from its canonical NDJSON to obtain the index. The server never modifies the database to add it.
+
+For `ValueSet/$validate-code`, a simple hierarchy such as `<<404684003` can use the transitive closure to check one code without loading all clinical findings. The intermediate result limit still applies when the server needs to evaluate a compound expression or traverse a hierarchy without a usable closure.
 
 For text-filtered implicit expansions, including ECL and reference-set intersections, a filter matching more than 5,000 concepts is refused with HTTP 403 and an `OperationOutcome` code of `too-costly`. The limit is applied before intersection, so a broad filter can be refused even if the final intersection would be small. Narrow the filter rather than treating a refusal as an empty or complete result. Batch entries report the same refusal in their individual response.
 

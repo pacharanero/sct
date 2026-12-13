@@ -1,5 +1,7 @@
 # bench
 
+For `sct` across releases, see [performance history](history/README.md): historical binaries, controlled replay, raw samples, the evidence index and chart generation.
+
 automated benchmarking suite for `sct` - compares local SQLite performance
 against any FHIR R4 terminology server across six operations.
 
