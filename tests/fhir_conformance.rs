@@ -1189,6 +1189,29 @@ fn transient_overloaded_codes_keep_versions_and_alternatives_separate() {
         .iter()
         .any(|p| p["name"] == "display" && p["valueString"] == "Old"));
     let new = json!({"system":system,"version":"1.10.0","code":"x","display":"New"});
+    let unknown = json!({"system":system,"code":"missing"});
+    for (codings, index) in [(json!([new, unknown]), 1), (json!([unknown, new]), 0)] {
+        let (status, body) = post(
+            "validate-code",
+            vec![
+                pin.clone(),
+                json!({"name":"codeableConcept","valueCodeableConcept":{"coding":codings}}),
+            ],
+        );
+        assert_eq!(status, 200, "{body}");
+        let parts = body["parameter"].as_array().unwrap();
+        assert!(parts
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == false));
+        assert!(parts
+            .iter()
+            .any(|p| p["name"] == "code" && p["valueCode"] == "x"));
+        let issues = parts.iter().find(|p| p["name"] == "issues").unwrap()["resource"]["issue"]
+            .as_array()
+            .unwrap();
+        assert!(issues.iter().any(|i| i["severity"] == "error"
+            && i["expression"][0] == format!("CodeableConcept.coding[{index}].code")));
+    }
     for (codings, valid) in [
         (json!([old]), false),
         (json!([old, new]), true),

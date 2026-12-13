@@ -143,7 +143,7 @@ Results retain the first occurrence of each system, version and code. `compose.e
 
 With a declared `semver` algorithm the server orders stable numeric triples, including matches for `1.x.x` and `1.2.x`. Unpinned ValueSets with plain numeric triples and no algorithm or extensions also default to the highest version. Pin other ambiguous selections explicitly. When includes select several versions of one CodeSystem, expansion entries carry their versions. An exclusion must identify the version if several are in use. These controls select supplied resources only.
 
-**Selection and display.** The standard `notSelectable` property marks abstract concepts. Set `abstract=false` to reject them in validation. Boolean filters support `=`, `in` and `not-in`. An absent property does not match `false`. A `CodeableConcept` validates if any coding matches, with each code checked against its own system, version and display.
+**Selection and display.** The standard `notSelectable` property marks abstract concepts. Set `abstract=false` to reject them in validation. Boolean filters support `=`, `in` and `not-in`. An absent property does not match `false`. A `CodeableConcept` must have a matching coding. A known alternative outside the set is allowed, but an unknown code, version error or invalid display on another coding can still make the result false. Check the indexed issue expressions for the affected coding.
 
 **Expansion shape.** `excludeNested=false` can nest children for a single whole-system or filtered include. Paging still counts individual codes. A child whose parent falls outside the page appears at the top level. Use `property` to return declared code, string or boolean properties with a URI.
 

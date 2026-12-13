@@ -101,6 +101,8 @@ For structured FHIR inputs, `structured_coding_uses_the_same_validation_and_mapp
 
 The transient version tests check that an explicit historical coding selects its own display under a whole-system wildcard and that an applied default or check appears in expansion metadata. Explicit exclusions and forced versions take precedence.
 
+The multi-coding test also checks both orders of an unknown code paired with a member. The member is reported, but the unknown code makes validation fail and its indexed expression identifies the offending coding.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

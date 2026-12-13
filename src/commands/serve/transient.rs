@@ -301,13 +301,10 @@ impl Set<'_> {
         }
         let allow_abstract = get("abstract") != Some("false");
         if let Some(subject) = input.subject.as_ref().filter(|v| v.get("coding").is_some()) {
+            let codings = subject["coding"].as_array().ok_or_else(invalid)?;
             let mut failures = Vec::new();
-            for (index, coding) in subject["coding"]
-                .as_array()
-                .ok_or_else(invalid)?
-                .iter()
-                .enumerate()
-            {
+            let mut selected = None;
+            for (index, coding) in codings.iter().enumerate() {
                 let candidate = Candidate {
                     system: string(coding, "system")?,
                     code: string(coding, "code")?,
@@ -315,18 +312,32 @@ impl Set<'_> {
                     display: coding["display"].as_str(),
                     path: format!("CodeableConcept.coding[{index}]."),
                 };
-                let (mut parts, issues, valid) = self.check(&candidate, allow_abstract, lenient)?;
-                // A known member can fail display/version validation without
-                // becoming a membership miss. Preserve its resolved coding.
-                if valid
-                    || (subject["coding"].as_array().is_some_and(|a| a.len() == 1)
-                        && !parts.is_empty()
-                        && issues.iter().all(|i| i["severity"] != "information"))
+                let (parts, issues, valid) = self.check(&candidate, allow_abstract, lenient)?;
+                // A known alternate outside the set is informational. An
+                // invalid code, version or display is still an error even if
+                // another coding establishes membership.
+                if selected.is_none()
+                    && (valid
+                        || (codings.len() == 1
+                            && !parts.is_empty()
+                            && issues.iter().all(|i| i["severity"] != "information")))
                 {
-                    parts.push(json!({"name":"codeableConcept","valueCodeableConcept":subject}));
-                    return Ok(validation_result(parts, issues, valid));
+                    selected = Some(parts);
                 }
                 failures.extend(issues);
+            }
+            if codings.len() > 1 {
+                for i in &mut failures {
+                    i.as_object_mut().unwrap().remove("location");
+                }
+            }
+            if let Some(mut parts) = selected {
+                let valid = !failures.iter().any(|i| i["severity"] == "error");
+                if valid {
+                    failures.retain(|i| i["severity"] != "information");
+                }
+                parts.push(json!({"name":"codeableConcept","valueCodeableConcept":subject}));
+                return Ok(validation_result(parts, failures, valid));
             }
             let mut general = issue(
                 "error",
@@ -547,6 +558,15 @@ impl Set<'_> {
                 "Unknown_Code_in_Version",
                 &code_path,
                 format!("Unknown code '{code}' in the CodeSystem '{system}' version '{v}'"),
+            ));
+        } else {
+            issues.push(issue(
+                "error",
+                "code-invalid",
+                "invalid-code",
+                "Unknown_Code_in_System",
+                &code_path,
+                format!("Unknown code '{code}' in the CodeSystem '{system}'"),
             ));
         }
         Ok((parts, issues, valid))
