@@ -32,6 +32,14 @@ python3 -B benchmarks/history/chart.py target/synthetic.json
 
 The tiny fixture checks behaviour and records the cost of the basic request path. Hosted runner speeds vary. Do not merge those numbers into the UK replay or enforce latency thresholds on them.
 
+## Why the expansion curve changes
+
+A 13 December 2026 replay on the same UK 42.5.0 database reversed the order of 0.18.4 and 0.20.1 (0.924 and 0.851 ms). Treat their small original difference cautiously. The larger increase around 0.22-0.24 persisted. The checks below used six rounds in alternating order, 20 warm-ups and 200 timed requests per case and release. Compare within a run, not across machines or build targets.
+
+- In 0.22.0, `d7ffcf3` replaced a table-existence probe with checks for incomplete or invalidated closures. Both expansion and subsumption slowed. `fbdb04f` moved the subsumption probe to startup in 0.28.0. Expansion needs to keep checking the current read snapshot.
+- From 0.23.0, `cb4605d` filters both the total and the page by active status. On 0.30.0, the default took 1.251 ms versus 1.020 ms with `activeOnly=false`. Both returned the same ordered page and total here. Other queries can return different members, so disabling the filter is not a general optimisation.
+- For an isolated comparison, build `45a5da3` and the cached-statement change with the same native release toolchain. Use the `expand` URL in the JSON above, pool size eight, four alternating rounds of `oha` with 80 warm-ups and 2,000 requests per cell. Reusing compiled SQLite validation statements while rechecking the data raised median throughput from 1,437 to 1,784 requests/s with one client and 5,347 to 10,476 with eight. All 32,000 measured requests returned HTTP 200. These development builds are separate from the published release curves.
+
 ## Earlier evidence
 
 These are paired measurements within individual experiments. They use different datasets, operations and client counts, so the ratios cannot be multiplied or joined into a single trend.
