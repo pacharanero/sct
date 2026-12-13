@@ -123,6 +123,8 @@ The multi-coding test also checks both orders of an unknown code paired with a m
 
 `transient_whole_value_filters_agree_and_reject_malformed_constraints` checks whole-value matching and conjunction across expansion and validation. It verifies the error location for a missing filter value, invalid-pattern refusal and the request-wide pattern limit.
 
+`transient_unpaged_expansion_never_returns_a_partial_set` checks the 1,000-member boundary, refusal of a larger unpaged result and retrieval of the final member and its definition with explicit pagination.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

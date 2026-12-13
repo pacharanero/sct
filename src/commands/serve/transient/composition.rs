@@ -708,6 +708,12 @@ impl<'a> Resolver<'a, '_> {
         if let Some(imports) = group.get("valueSet") {
             for import in list(imports)? {
                 let url = import.as_str().ok_or_else(invalid)?;
+                if let Some(version) = self.defaults.get(url) {
+                    let entry = ("default-valueset-version", format!("{url}|{version}"));
+                    if !self.applied.contains(&entry) {
+                        self.applied.push(entry);
+                    }
+                }
                 let vs = self.resolve("ValueSet", url, None).map_err(|mut err| {
                     if err.code == "not-found" {
                         self.missing = Some(unresolved::Missing::Import(err.diagnostics.clone()));

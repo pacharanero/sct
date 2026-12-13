@@ -1088,6 +1088,49 @@ fn transient_language_precedence_and_unsupported_extensions() {
 }
 
 #[test]
+fn transient_unpaged_expansion_never_returns_a_partial_set() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let post = |size: usize, mut entries: Vec<Value>| {
+        let codes = (0..size)
+            .map(|i| json!({"code":format!("x{i}"),"definition":format!("Definition {i}")}))
+            .collect::<Vec<_>>();
+        entries.extend([json!({"name":"url","valueUri":"urn:set"}),json!({"name":"tx-resource","resource":{"resourceType":"ValueSet","url":"urn:set","status":"active","compose":{"include":[{"system":"urn:items"}]}}}),json!({"name":"tx-resource","resource":{"resourceType":"CodeSystem","url":"urn:items","caseSensitive":true,"content":"complete","status":"active","concept":codes}})]);
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$expand"),
+            &operation_parameters(entries),
+        )
+    };
+    let (status, full) = post(1000, vec![]);
+    assert_eq!(status, 200);
+    assert_eq!(
+        full["expansion"]["contains"].as_array().unwrap().len(),
+        1000
+    );
+    let (status, refused) = post(1001, vec![]);
+    assert_eq!(status, 403);
+    assert_eq!(refused["issue"][0]["code"], "too-costly");
+    assert!(refused.get("expansion").is_none());
+    let (status, last) = post(
+        1001,
+        vec![
+            json!({"name":"count","valueInteger":1}),
+            json!({"name":"offset","valueInteger":1000}),
+            json!({"name":"property","valueString":"definition"}),
+        ],
+    );
+    assert_eq!(status, 200);
+    assert_eq!(last["expansion"]["total"], 1001);
+    assert_eq!(
+        last["expansion"]["contains"][0]["property"][0]["valueString"],
+        "Definition 1000"
+    );
+}
+
+#[test]
 fn transient_whole_value_filters_agree_and_reject_malformed_constraints() {
     use serde_json::json;
     let base = start_server();

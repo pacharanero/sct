@@ -805,6 +805,8 @@ impl Set<'_> {
             )));
         }
         let (count, offset, designations, _) = pagination(params)?;
+        let unpaged = param(params, "count").is_none() && param(params, "offset").is_none();
+        let count = if unpaged { MAX_EXPANSION_COUNT } else { count };
         let tags = params_all(params, "designation");
         let designations = designations || !tags.is_empty();
         let language = self.display_language.as_deref();
@@ -850,6 +852,11 @@ impl Set<'_> {
                 }
             }
             total += 1;
+            if unpaged && total > MAX_EXPANSION_COUNT {
+                let mut error=FhirError::too_costly(format!("The value set '{}' expansion has too many codes to produce (>{MAX_EXPANSION_COUNT}). Supply count and offset to page the expansion.",self.url));
+                error.terminology = Some(("too-costly", "VALUESET_TOO_COSTLY"));
+                return Err(error);
+            }
             if total <= offset || contains.len() >= count {
                 continue;
             }
@@ -873,6 +880,9 @@ impl Set<'_> {
             }
             if !requested.is_empty() {
                 let mut values = Vec::new();
+                if properties.contains_key("definition") && c.get("definition").is_some() {
+                    values.push(json!({"code":"definition","valueString":string(c,"definition")?}));
+                }
                 for property in source.values(c, "property") {
                     let key = string(property, "code")?;
                     if !requested.iter().any(|r| r == key) {
@@ -1032,7 +1042,10 @@ impl Set<'_> {
             &hex[16..20],
             &hex[20..32]
         );
-        result["expansion"] = json!({"identifier":identifier,"timestamp":chrono::Utc::now().to_rfc3339(),"total":total,"offset":offset,"parameter":controls});
+        result["expansion"] = json!({"identifier":identifier,"timestamp":chrono::Utc::now().to_rfc3339(),"total":total,"parameter":controls});
+        if !unpaged {
+            result["expansion"]["offset"] = json!(offset);
+        }
         if !requested.is_empty() {
             result["expansion"]["property"] = Value::Array(
                 requested
@@ -1082,6 +1095,15 @@ impl Set<'_> {
         requested: &[String],
     ) -> Result<HashMap<&str, (&str, &str)>, FhirError> {
         let mut selected = HashMap::new();
+        if requested.iter().any(|key| key == "definition") {
+            selected.insert(
+                "definition",
+                (
+                    "http://hl7.org/fhir/concept-properties#definition",
+                    "string",
+                ),
+            );
+        }
         if requested.len() > 64 {
             return Err(invalid());
         }

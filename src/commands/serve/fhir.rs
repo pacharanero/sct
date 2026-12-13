@@ -111,7 +111,10 @@ impl FhirError {
         if let Some((kind, id)) = self.terminology {
             let issue = &mut outcome["issue"][0];
             issue.as_object_mut().unwrap().remove("diagnostics");
-            issue["details"] = json!({"coding":[{"system":"http://hl7.org/fhir/tools/CodeSystem/tx-issue-type","code":kind}],"text":self.diagnostics});
+            issue["details"] = json!({"text":self.diagnostics});
+            if kind != "too-costly" {
+                issue["details"]["coding"] = json!([{"system":"http://hl7.org/fhir/tools/CodeSystem/tx-issue-type","code":kind}]);
+            }
             issue["extension"] = json!([{"url":"http://hl7.org/fhir/StructureDefinition/operationoutcome-message-id","valueString":id}]);
         }
         if !self.expression.is_empty() {
