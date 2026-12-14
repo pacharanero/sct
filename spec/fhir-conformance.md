@@ -165,7 +165,15 @@ Use `txTests -mode snomed -suite sct-ecl` with the pinned runner and package on 
 
 With these controls, the initial `sct-ecl` comparison passed 23 cases with the default `en-GB` import and 32 with `en-US`. The latter matched all 2,207 distinct expected expansion displays.
 
-**Verified private result, 14 December 2026.** Rebuild as above with `ndjson --include-inactive --locale en-US --refsets all` so that active association membership is available for inactive sources. The database contained 2,238 concepts, 29 historical associations and 29 association memberships. The unmodified `sct-ecl` suite passed all 103 cases (runner exit 0): 35 expansion cases, 36 concept validations and 32 [post-coordinated validations](ecl.md#post-coordinated-codings). This includes the expected error responses. The public `general` gate retained 571 passes, 26 failures and three expected skips. Structural R4 validation reported zero errors across eight resources with the existing warning baseline.
+**Verified private result, 14 December 2026.** Rebuild as above with `ndjson --include-inactive --locale en-US --refsets all` so that active association membership is available for inactive sources. The database contained 2,238 concepts, 29 historical associations and 29 association memberships. The unmodified `sct-ecl` suite passed all 103 cases (runner exit 0): 35 expansion cases, 36 concept validations and 32 [post-coordinated validations](ecl.md#post-coordinated-codings). This includes the expected error responses. Structural R4 validation reported zero errors across eight resources with the existing warning baseline.
+
+**Private regression gate.** On an authorised workstation, build `sct` and populate the Validator cache using the public gate. Save the pinned `hl7.fhir.uv.tx-ecosystem#1.9.3` package archive locally. Run with Python 3.12 or newer:
+
+```sh
+python3 benchmarks/fhir-private-snomed.py --db .private/edition.db --suite .private/tx-ecosystem-1.9.3.tgz
+```
+
+The gate checks the archived inputs against their hashes, the loaded edition, coverage counts, the original count preflight and the exact 103 test identities. It requires a completed TestReport, one passing action per case and runner exit zero. It refuses CI and databases outside `.private/`. Logs, a manifest with the binary and database hashes, and the runner's report stay in a fresh private directory. Verify source provenance separately before building the database.
 
 This evidence covers the pinned requests, test edition, dialect and server settings. It does not establish full HL7 conformance, ECL grammar coverage or unrestricted compositional-grammar validity. Keep both dialect profiles, the licensed source, derived artefacts and raw private reports on the authorised workstation.
 

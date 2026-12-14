@@ -51,7 +51,7 @@ Human-led stages. See [design gates and acceptance tests](refset-discovery.md) a
 - [~] `R99` Extend [named guarantees](named-guarantees.md) to every promised command and format. Test hostile HOME/XDG, config and terminal conditions and unexpected writes with isolated child processes.
 - [ ] `R100` Explain ECL evaluation stages, predicates, bound values, artefact identity and capability requirements. Verify agreement with normal expansion ([Q11](queries.md#q11); [R98-R100 acceptance](ods-inspired-assurance.md)).
 - [~] `R17` Complete independent FHIR conformance evidence through `R17f`.
-  - [~] `R17f` Resolve remaining `general` failures within the [documented safety limits](fhir-conformance.md#fragment-validation) and retain a private regression gate for [the pinned SNOMED profile](fhir-conformance.md#snomed-test-data).
+  - [~] `R17f` Meet the R4 terminology-server capability requirements and resolve the outstanding metadata comparison. Track the [fragment safety decision](fhir-conformance.md#fragment-validation) separately.
 
 ### Benchmarks
 
