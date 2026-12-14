@@ -1088,14 +1088,29 @@ fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
 
 /// Preferred term for a concept that may legitimately be absent from this
 /// edition, so a missing row is `None` rather than an error.
-fn lookup_preferred_term_opt(conn: &Connection, id: &str) -> Result<Option<String>, SctError> {
-    conn.query_row(
-        "SELECT preferred_term FROM concepts WHERE id = ?1",
-        [id],
-        |row| row.get::<_, String>(0),
-    )
-    .optional()
-    .map_err(SctError::query)
+pub(crate) fn lookup_preferred_term_opt(
+    conn: &Connection,
+    id: &str,
+) -> Result<Option<String>, SctError> {
+    conn.prepare_cached("SELECT preferred_term FROM concepts WHERE id = ?1")
+        .map_err(SctError::query)?
+        .query_row([id], |row| row.get(0))
+        .optional()
+        .map_err(SctError::query)
+}
+
+/// Code validation needs the preferred display and activity, but the full
+/// designation list is only evidence for checking a supplied display.
+#[cfg(feature = "serve")]
+pub(crate) fn query_concept_status(
+    conn: &Connection,
+    id: &str,
+) -> Result<Option<(String, bool)>, SctError> {
+    conn.prepare_cached("SELECT preferred_term, active FROM concepts WHERE id = ?1")
+        .map_err(SctError::query)?
+        .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()
+        .map_err(SctError::query)
 }
 
 #[cfg(feature = "serve")]

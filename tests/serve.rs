@@ -373,6 +373,52 @@ fn validate_code_known_and_unknown() {
 }
 
 #[test]
+fn validation_reads_designations_only_for_a_supplied_display() {
+    let (_dir, db) = build_db_with(true);
+    let mut c = conn(&db);
+    let code = "22298006";
+    let preferred = "Myocardial infarction";
+    let members = HashSet::from([code.to_owned()]);
+    let validate = |c: &mut Connection, display: Option<&str>| {
+        [
+            ops::validate_code(c, code, display),
+            ops::validate_code_in_set(c, &members, code, "http://x/ValueSet/test", display),
+            ops::validate_code_in_ecl(c, "<<22298006", code, None, display),
+        ]
+    };
+    for (label, expected) in [
+        (None, true),
+        (Some(preferred), true),
+        (Some("Myocardial infarction (disorder)"), true),
+        (Some("Heart attack"), true),
+        (Some("Asthma"), false),
+    ] {
+        for response in validate(&mut c, label) {
+            let response = response.unwrap();
+            assert_eq!(param_bool(&response, "result"), Some(expected));
+            assert_eq!(param_str(&response, "display"), Some(preferred));
+            assert_eq!(param_str(&response, "message").is_some(), !expected);
+        }
+    }
+
+    // Missing designation evidence must never silently accept or reject a
+    // supplied display. Code-only validation does not depend on that field.
+    c.execute(
+        "UPDATE concepts SET synonyms='invalid JSON' WHERE id=?1",
+        [code],
+    )
+    .unwrap();
+    for response in validate(&mut c, None) {
+        let response = response.unwrap();
+        assert_eq!(param_bool(&response, "result"), Some(true));
+        assert_eq!(param_str(&response, "display"), Some(preferred));
+    }
+    for response in validate(&mut c, Some("Heart attack")) {
+        assert_eq!(response.unwrap_err().status, 500);
+    }
+}
+
+#[test]
 fn subsumes_all_outcomes() {
     let (_d, db) = build_db();
     let c = conn(&db);
