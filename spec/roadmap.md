@@ -46,6 +46,7 @@ Human-led stages. See [design gates and acceptance tests](refset-discovery.md) a
 
 ## Assurance, documentation, and evidence
 
+- [ ] `R120` Before release, make direct and batch FHIR `$subsumes` check closure validity in the same SQLite read snapshot as the relationship query. After a second connection removes a synthetic IS-A edge, both routes still report the old relationship while `$expand` and `$validate-code` reflect the edit. Test invalidation, recursive fallback and a subsequent rebuild without restarting the server.
 - [ ] `R106a` Test the [read-only sidecar policy](named-guarantees.md#1-read-only-database-queries) selected in [Q3](queries.md#q3) across CLI, SDK and FHIR, including concurrent writers, live WAL visibility and read-only directories.
 - [ ] `R98` Define reproducible artefact identity and transformation versions separately from build events. Compare synthetic rebuilds across paths, times and platforms without assuming identical SQLite bytes.
 - [~] `R99` Extend [named guarantees](named-guarantees.md) to every promised command and format. Test hostile HOME/XDG, config and terminal conditions and unexpected writes with isolated child processes.
@@ -81,11 +82,12 @@ Human-led stages. See [design gates and acceptance tests](refset-discovery.md) a
 
 ## Performance experiments
 
-Measure before and after, then weigh gains against complexity and risk.
+Defer further optimisation until a real workload shows a bottleneck. Keep NDJSON canonical and prefer SQLite for queries so users can inspect the database with standard tools. Measure before and after, including the cost to build and maintain any extra files.
 
 - [ ] `R29` Test INTEGER SCTIDs throughout SQLite, including join affinity, FTS5 rowids and migration. Keep non-numeric targets as TEXT.
 - [ ] `R30` Evaluate one-pass SQLite generation from the canonical NDJSON stream. Keep the default artefact and require opt-in for any alternative.
-- [ ] `R31` Test a larger bundled SQLite mmap limit, then compare bitmap/CSR hierarchy indexes with warm mmap plus TCT for ECL and subsumption. Measure build/startup costs, RSS, disk, cold/warm latency and concurrency on laptop and Pi-class hardware. Exclude whole-database memory copies.
+- [ ] `R31` For hierarchy workloads, profile SQLite queries and indexes first. Test a larger mmap limit only on databases that exceed the current limit. If needed, compare an optional, regenerable bitmap/CSR accelerator with warm SQLite plus TCT. Keep the SQLite fallback and verify identical results. Measure build/startup costs, RSS, disk, cold/warm latency and concurrency on laptop and Pi-class hardware. Exclude whole-database memory copies.
+- [ ] `R121` If remote clients are bandwidth-limited, compare opt-in HTTP compression of large expansions with identity encoding on a representative network. Measure transferred bytes, CPU and client latency before choosing a threshold.
 
 ## Specialist and licence-gated extensions
 
