@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Marcus Baw and Baw Medical Ltd
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Operator limits for direct SNOMED expansion requests.
+//! Page limits and release metadata for installed SNOMED expansions.
 use super::{
-    flag, pagination_usize, param, FhirError, DEFAULT_EXPANSION_COUNT, MAX_EXPANSION_COUNT,
+    fhir::SNOMED_SYSTEM, flag, pagination_usize, param, snomed_pin_version, FhirError,
+    DEFAULT_EXPANSION_COUNT, MAX_EXPANSION_COUNT,
 };
+use serde_json::{json, Value};
 
 pub(super) const MAX_PLAIN_PAGE: usize = 5000;
 
@@ -56,6 +58,131 @@ impl ExpansionOptions {
         };
         Ok(pagination_usize(params, "count", default)?.min(limit))
     }
+}
+
+/// An enumerated set can be closed. A SNOMED expression can describe more
+/// than the pre-coordinated concept IDs available to this server.
+#[derive(Clone, Copy)]
+pub(super) enum Scope {
+    Enumerated,
+    Constraint,
+    Whole,
+}
+
+impl Scope {
+    pub(super) fn ecl(expression: Option<&str>) -> Self {
+        if expression.is_some() {
+            Self::Constraint
+        } else {
+            Self::Whole
+        }
+    }
+}
+
+/// Describe an expansion only after the caller has verified every release pin.
+pub(super) fn describe(
+    out: &mut Value,
+    conn: &rusqlite::Connection,
+    release: Option<&str>,
+    params: &[(String, String)],
+    definition: Option<&Value>,
+    scope: Scope,
+    active_only: bool,
+) -> Result<(), FhirError> {
+    let pins = params.iter().filter(|(k, v)| {
+        matches!(k.as_str(), "system-version" | "check-system-version")
+            && snomed_pin_version(v).is_some()
+    });
+    if definition.is_none() && pins.clone().next().is_none() {
+        return Ok(());
+    }
+    let release = release.ok_or_else(|| FhirError::invalid("missing release metadata"))?;
+    let expansion = &mut out["expansion"];
+    let returned = expansion["contains"].as_array().map_or(0, Vec::len);
+    let complete_page = expansion["offset"] == 0 && expansion["total"] == returned;
+    let controls = expansion["parameter"]
+        .as_array_mut()
+        .expect("expansion parameters");
+    // A server default is not a client-supplied count. Keep reporting the
+    // effective page size when the server limited or paged the result.
+    if complete_page && param(params, "count").is_none() && param(params, "offset").is_none() {
+        controls.retain(|p| p["name"] != "count");
+    }
+    for (name, pin) in pins {
+        controls.push(json!({"name":name,"valueUri":pin}));
+    }
+    controls
+        .push(json!({"name":"used-codesystem","valueUri":format!("{SNOMED_SYSTEM}|{release}")}));
+    if returned == 0 {
+        expansion
+            .as_object_mut()
+            .expect("expansion object")
+            .remove("contains");
+    }
+    if !matches!(scope, Scope::Enumerated) && !flag(params, "excludePostCoordinated") {
+        let mut extensions = vec![
+            json!({"url":"http://hl7.org/fhir/StructureDefinition/valueset-unclosed","valueBoolean":true}),
+        ];
+        if matches!(scope, Scope::Whole) {
+            extensions.push(json!({
+                "url":"http://hl7.org/fhir/StructureDefinition/valueset-unclosed-reason",
+                "valueString":format!("The code System '{SNOMED_SYSTEM}' has a grammar and so has infinite members")
+            }));
+        }
+        expansion["extension"] = Value::Array(extensions);
+    }
+    let provenance =
+        crate::provenance::read_sqlite(conn).map_err(|e| FhirError::exception(e.to_string()))?;
+    let fingerprint = provenance
+        .as_ref()
+        .and_then(|p| p.content_fingerprint.as_deref());
+    let mut selectors: Vec<_> = params
+        .iter()
+        .filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                "count"
+                    | "offset"
+                    | "allowMaximumSizeExpansion"
+                    | "includeDefinition"
+                    | "activeOnly"
+            )
+        })
+        .collect();
+    selectors.sort_unstable();
+    expansion["identifier"] = json!(identifier(&(
+        "sct-installed-v1",
+        release,
+        fingerprint,
+        definition,
+        selectors,
+        active_only,
+        &expansion["total"]
+    ))?);
+    Ok(())
+}
+
+/// Content-addressed UUIDv8. Callers omit paging controls and timestamps so
+/// pages of the same expansion share an identifier.
+pub(super) fn identifier(inputs: &impl serde::Serialize) -> Result<String, FhirError> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::digest(
+        serde_json::to_vec(inputs).map_err(|e| FhirError::exception(e.to_string()))?,
+    );
+    hash[6] = (hash[6] & 15) | 0x80;
+    hash[8] = (hash[8] & 63) | 0x80;
+    let hex = format!(
+        "{:032x}",
+        u128::from_be_bytes(hash[..16].try_into().expect("SHA-256 prefix"))
+    );
+    Ok(format!(
+        "urn:uuid:{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
 }
 
 #[cfg(test)]

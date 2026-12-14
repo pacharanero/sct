@@ -1237,42 +1237,22 @@ impl Set<'_> {
                 controls.push(json!({"name":key,"valueBoolean":flag(params,key)}));
             }
         }
-        // Content-addressed UUIDv8: pages from the same expansion share an
-        // identifier, even though their offsets and timestamps differ.
-        use sha2::{Digest, Sha256};
-        let mut hash = Sha256::digest(
-            serde_json::to_vec(&(
-                "sct-expansion-v6",
-                &needle,
-                nested,
-                &requested,
-                self.definition,
-                self.systems
-                    .iter()
-                    .map(|s| (s.source, s.supplement))
-                    .collect::<Vec<_>>(),
-                &self.order,
-                language,
-                tags,
-                active,
-                designations,
-            ))
-            .map_err(|_| invalid())?,
-        );
-        hash[6] = (hash[6] & 15) | 0x80;
-        hash[8] = (hash[8] & 63) | 0x80;
-        let hex = format!(
-            "{:032x}",
-            u128::from_be_bytes(hash[..16].try_into().expect("SHA-256 prefix"))
-        );
-        let identifier = format!(
-            "urn:uuid:{}-{}-{}-{}-{}",
-            &hex[..8],
-            &hex[8..12],
-            &hex[12..16],
-            &hex[16..20],
-            &hex[20..32]
-        );
+        let identifier = super::expansion::identifier(&(
+            "sct-expansion-v6",
+            &needle,
+            nested,
+            &requested,
+            self.definition,
+            self.systems
+                .iter()
+                .map(|s| (s.source, s.supplement))
+                .collect::<Vec<_>>(),
+            &self.order,
+            language,
+            tags,
+            active,
+            designations,
+        ))?;
         result["expansion"] = json!({"identifier":identifier,"timestamp":chrono::Utc::now().to_rfc3339(),"total":total,"parameter":controls});
         if !unpaged {
             result["expansion"]["offset"] = json!(offset);

@@ -114,10 +114,7 @@ unsupported routes, and two metadata comparisons failed. The `sct-ecl` suite's
 committed 22-concept synthetic fixture, so those results must not be reported as
 "0% ECL conformance".
 
-That baseline predates the shipped standard POST boundary and supported inline
-SNOMED ValueSet subset. It remains historical evidence for why the boundary was
-built, not a current interoperability result; the official suite must be rerun
-against the exact licensed test subontology before reporting any semantic score.
+That baseline predates the shipped POST and inline ValueSet support. The private rerun on the pinned test subontology passed 32 of 103 `sct-ecl` cases with US English preferred terms. The count check returned all 2,238 concepts with historical expansions enabled. The suite compares response shape, displays and diagnostics as well as membership, so its pass rate does not measure ECL accuracy alone.
 
 The local runner remains useful because benchmark evidence needs a stable,
 reproducible workload on developer machines, deployments and CI. The detailed

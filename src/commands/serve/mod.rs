@@ -1116,11 +1116,19 @@ async fn expand(
             ops::apply_designation_filter(&mut out, &designation_tokens);
             ops::apply_expansion_properties(c, &mut out, &properties)?;
             if pinned {
-                // The ValueSet version and the release used to evaluate it are
-                // different identities. Only report the checked database pin.
-                let release = loaded_version.as_deref().ok_or_else(|| FhirError::invalid("missing release metadata"))?;
-                let controls = out["expansion"]["parameter"].as_array_mut().expect("expansion parameters");
-                controls.push(serde_json::json!({"name":"used-codesystem","valueUri":format!("{}|{release}",fhir::SNOMED_SYSTEM)}));
+                let scope = match &value_set.target {
+                    InlineValueSetTarget::Ecl(ecl) => expansion::Scope::ecl(ecl.as_deref()),
+                    InlineValueSetTarget::Members(_) => expansion::Scope::Enumerated,
+                };
+                expansion::describe(
+                    &mut out,
+                    c,
+                    loaded_version.as_deref(),
+                    &params,
+                    Some(&definition),
+                    scope,
+                    active_only,
+                )?;
                 for field in ["url", "version", "status", "experimental", "date"] {
                     if let Some(value) = definition.get(field) {
                         out[field] = value.clone();
@@ -1194,6 +1202,17 @@ async fn expand(
         };
         ops::apply_designation_filter(&mut out, &designation_tokens);
         ops::apply_expansion_properties(c, &mut out, &properties)?;
+        if let ExpandTarget::Ecl(ecl) = &target {
+            expansion::describe(
+                &mut out,
+                c,
+                loaded_version.as_deref(),
+                &params,
+                None,
+                expansion::Scope::ecl(ecl.as_deref()),
+                active_only,
+            )?;
+        }
         if include_definition {
             let definition = match &target {
                 ExpandTarget::Refsets => fhir::implicit_refsets_valueset_definition(),
@@ -1757,6 +1776,17 @@ fn run_operation(
                 expanded.and_then(|mut out| {
                     ops::apply_designation_filter(&mut out, &designation_tokens);
                     ops::apply_expansion_properties(conn, &mut out, &properties)?;
+                    if let ExpandTarget::Ecl(ecl) = &target {
+                        expansion::describe(
+                            &mut out,
+                            conn,
+                            release_version,
+                            &params,
+                            None,
+                            expansion::Scope::ecl(ecl.as_deref()),
+                            active_only,
+                        )?;
+                    }
                     if include_definition {
                         let definition = match &target {
                             ExpandTarget::Refsets => fhir::implicit_refsets_valueset_definition(),

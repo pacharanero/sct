@@ -116,6 +116,8 @@ Each supplied release must match the database's recorded version exactly. A full
 
 When an inline ValueSet pins the installed release, read `expansion.parameter` named `used-codesystem` for the system and release actually used. The top-level `ValueSet.version` still identifies the definition. Validation returns the checked `code`, `system` and release `version` alongside `result`. Read `result` to determine validity.
 
+Pinned SNOMED expansions share an `expansion.identifier` across pages. Check it before combining pages. For whole-system and ECL expansions, `valueset-unclosed` warns that the server enumerates pre-coordinated identifiers only. Even a complete page of those identifiers cannot enumerate every possible post-coordinated expression. An explicit list of codes does not carry this warning.
+
 These refusals apply equally to type-level expansion (including a stored canonical URL), stored-ID expansion, and supported batch expansion entries. A refused parameter is rejected even when its value is empty, before pagination or value-set resolution; the response is an `OperationOutcome`, never an expansion.
 
 ```bash

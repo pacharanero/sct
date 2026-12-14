@@ -151,6 +151,8 @@ For pinned inline ValueSets, `installed_inline_versions_are_enforced_before_expa
 
 `operator_limits_bound_plain_pages_and_keep_enrichment_capped` and `maximum_expansion_accepts_a_boolean_and_respects_explicit_counts` cover `allowMaximumSizeExpansion`. The operator controls the maximum. Clients still need to check totals and retrieve further pages before treating a result as complete.
 
+`pinned_snomed_pages_share_identity_but_not_membership_controls` checks that paging preserves the expansion identifier, changing the activity filter changes it, and a count-only response identifies the release used. `valueset-unclosed` distinguishes the available pre-coordinated identifiers from the wider set of possible SNOMED expressions.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

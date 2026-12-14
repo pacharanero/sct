@@ -2567,6 +2567,57 @@ fn operation_boundary_rejects_unknown_and_malformed_query_parameters() {
 }
 
 #[test]
+fn pinned_snomed_pages_share_identity_but_not_membership_controls() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let release = "http://snomed.info/sct|2026-01-01";
+    let expand = |mut params: Vec<Value>| {
+        params.push(json!({"name":"system-version","valueUri":release}));
+        let (status, body) = fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$expand"),
+            &operation_parameters(params),
+        );
+        assert_eq!(status, 200, "{body}");
+        body["expansion"].clone()
+    };
+    let url = json!({"name":"url","valueUri":"http://snomed.info/sct?fhir_vs"});
+    let all = expand(vec![url.clone()]);
+    assert!(all["identifier"].as_str().unwrap().starts_with("urn:uuid:"));
+    assert!(result_parameter(&all, "count").is_none());
+    for key in ["used-codesystem", "system-version"] {
+        assert_eq!(result_parameter(&all, key).unwrap()["valueUri"], release);
+    }
+    assert!(all["extension"].as_array().unwrap().iter().any(|e| e["url"]
+        == "http://hl7.org/fhir/StructureDefinition/valueset-unclosed"
+        && e["valueBoolean"] == true));
+    let totals = expand(vec![url.clone(), json!({"name":"count","valueInteger":0})]);
+    assert_eq!(totals["identifier"], all["identifier"]);
+    assert_eq!(totals["total"], all["total"]);
+    assert!(totals.get("contains").is_none());
+    assert_eq!(
+        result_parameter(&totals, "count").unwrap()["valueInteger"],
+        0
+    );
+    let page = expand(vec![
+        url.clone(),
+        json!({"name":"count","valueInteger":1}),
+        json!({"name":"offset","valueInteger":1}),
+    ]);
+    assert_eq!(page["identifier"], all["identifier"]);
+    assert_eq!(page["contains"][0], all["contains"][1]);
+    let historical = expand(vec![url, json!({"name":"activeOnly","valueBoolean":false})]);
+    assert_ne!(historical["identifier"], all["identifier"]);
+    let listed = expand(vec![
+        json!({"name":"valueSet","resource":{"resourceType":"ValueSet","status":"active","compose":{"include":[{"system":"http://snomed.info/sct","concept":[{"code":"22298006"}]}]}}}),
+    ]);
+    assert!(listed.get("extension").is_none());
+    assert_eq!(listed["contains"][0]["display"], "Myocardial infarction");
+}
+
+#[test]
 fn maximum_expansion_accepts_a_boolean_and_respects_explicit_counts() {
     use serde_json::json;
     let base = start_server();
