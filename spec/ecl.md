@@ -1,6 +1,6 @@
 # ECL - Expression Constraint Language for `sct`
 
-**Status:** Shipped (v0.5.0 onward). The parser and evaluator (hierarchy, refset, boolean, wildcard, and ungrouped attribute refinement) power `sct ecl`, `sct codelist add --ecl`, and `sct serve` ValueSet expansion. Deferred items (cardinality, reverse/dotted attributes, exact role-group semantics, and whole-AST SQL compilation) remain future work - see §5 and §9.
+**Status:** Shipped (v0.5.0 onward). The parser and evaluator power `sct ecl`, `sct codelist add --ecl` and `sct serve` ValueSet expansion and validation. See §5 for the supported subset.
 **Scope:** Parse and evaluate SNOMED CT Expression Constraint Language (ECL) against a local `sct` SQLite database, returning the set of matching concept SCTIDs. First consumer: `sct codelist add --ecl "<<73211009"`.
 **Audience:** A coding agent (and Marcus) implementing this in the `sct` repo.
 
@@ -94,6 +94,8 @@ Operators on a focus concept:
 | `>>123` | ancestors or self | ancestors ∪ `{123}` (self only if loaded) |
 | `<!123` | children (direct) | `concept_isa` one hop down |
 | `>!123` | parents (direct) | `concept_isa` one hop up |
+| `<<!123`, `>>!123` | children or self, parents or self | one hop plus the loaded focus |
+| `123 . 456` | dotted projection | distinct loaded destinations of matching relationships, one hop per dot |
 | `^123` | members of refset 123 | `refset_members` |
 
 Concept references may carry an optional `\|term\|` label: `73211009 |Diabetes mellitus|`. It plays no part in set evaluation (the id alone decides membership), but `R69` (shipped) checks it against the concept's actual descriptions - the FSN with and without its semantic tag, the preferred term, and every synonym, case-insensitively - when the database is available. A mismatch prints a stderr warning naming the supplied term and the concept's actual term(s), so a human reading the expression is not reassured by a label that is silently wrong; if the supplied term happens to be another concept's actual term, that concept is named too, since a transposed identifier is the likeliest way to arrive here. This is a warning, not a validation failure - a concept's preferred term legitimately changes between releases, and a saved codelist or ECL expression must not break on upgrade - so the expression still evaluates normally either way. Implementation: the term is retained through lexing (`src/ecl/lex.rs`) into `Expr::Concept`'s second field (`src/ecl/ast.rs`) and checked in `src/ecl/terms.rs` at evaluation time (`src/ecl/eval.rs`), so every caller of `evaluate`/`evaluate_with_tct` gets it - `sct ecl expand`, `sct codelist add --ecl`, and `sct serve` `$expand`'s general path. The FHIR server's SQL fast path for a bare hierarchy/refset expression (`simple_op` in `src/commands/serve/ops.rs`) bypasses the full evaluator for performance and therefore skips this check; a mismatched annotation there simply evaluates silently, same as before `R69`.
@@ -113,7 +115,7 @@ Refinement (attribute constraints) on a focus, comma = conjunction:
 <<373873005 : 363698007 = <<57809008 , 411116001 = <<385268001
 ```
 
-The attribute *name* and *value* are themselves expressions (`363698007`, `<<39057004`, `*`). Attribute grouping with `{ ... }` is accepted by the parser but refused at evaluation time with a clear error until exact role-group semantics exist (`R92` - see §6).
+The attribute *name* and *value* are themselves expressions (`363698007`, `<<39057004`, `*`). Use `{ ... }` for a single role group. Prefix an attribute or group with `[min..max]` or `[min..*]` to override its default `[1..*]`. Dotted paths accept up to 200 steps. Parenthesise a refined source before projecting it.
 
 History supplements (ECL 2.0), which add the inactive concepts historically associated with the result set:
 
@@ -137,7 +139,7 @@ The three profiles are the ECL specification's (§6.11), and differ only in whic
 Notes on the implementation:
 
 - A supplement belongs to its **immediately preceding subexpression**, including that subexpression's unary operator, as defined by the normative [ECL syntax and order of operation](https://docs.snomed.org/snomed-ct-specifications/snomed-ct-expression-constraint-language/design/5-syntax-specification). Attribute names and values are subexpressions too: `A : attribute = B {{ + HISTORY }}` supplements **B**, not the refined result. Parenthesise the whole expression to supplement its result: `(A : attribute = B) {{ + HISTORY }}` or `(A OR B) {{ + HISTORY }}`.
-- Unary scope is preserved: `<<(A OR B) {{ + HISTORY }}` supplements the descendants-or-self result, whereas `<<(A {{ + HISTORY }})` takes descendants-or-self of the supplemented operand. Supplements before `:` refine the supplemented focus; those inside an attribute group affect only the preceding attribute name/value. A suffix directly after a closing attribute-group brace is invalid unless the whole refined expression is parenthesised. These binding rules describe the grammar the parser accepts; any expression containing an attribute group still fails at evaluation with the `R92` unsupported-construct error regardless of where the history suffix binds.
+- Unary scope is preserved: `<<(A OR B) {{ + HISTORY }}` supplements the descendants-or-self result, whereas `<<(A {{ + HISTORY }})` takes descendants-or-self of the supplemented operand. Supplements before `:` refine the supplemented focus; those inside an attribute group affect only the preceding attribute name/value. A suffix directly after a closing attribute-group brace is invalid unless the whole refined expression is parenthesised.
 - Each subexpression accepts one optional history supplement. Adjacent duplicate suffixes are rejected; explicitly nested `(A {{ + HISTORY }}) {{ + HISTORY }}` remains valid and subject to the normal parenthesis-depth limit. This also prevents flat suffix chains from constructing unbounded recursive ASTs.
 - `HISTORY-MAX` reads the live `<900000000000522004 |Historical association reference set|` hierarchy as well as the built-in list, so a reference set added by a future release is followed rather than silently skipped.
 - Inside `HISTORY (...)`, a bare concept id names its reference set whether or not the concept is in the loaded `concepts` table (matching the named profiles, which read `concept_history` regardless). The rule holds at every depth of `AND`/`OR`/`MINUS`, so `HISTORY (A)`, `(A AND A)`, `(A OR A)` and `(A MINUS B)` agree. Hierarchy operators and other forms are evaluated against the loaded build.
@@ -146,7 +148,7 @@ Notes on the implementation:
 - The supplement deliberately returns **inactive** concepts, so its results are outside the active substrate the rest of ECL works over. `sct serve`'s `$expand` filters to active concepts by default; pass `activeOnly=false` to see supplemented results.
 - Requires the `history` companion marker, which `sct ndjson --refsets all` writes whenever it discovers an Association reference set file (the default `simple` mode excludes them). The check reads the provenance-bound marker, never table existence or row count: `sct sqlite` always creates `concept_history`. A declared companion with zero records is loaded-but-empty and valid; a database without the marker (including one built before the marker existed) fails the request with rebuild guidance. The same check guards every surface that *explicitly* requests history: `sct map --forward-history` and the SDK/MCP equivalents, `Snomed::history`, and the dedicated `sct history` command. Ordinary concept lookup's optional history enrichment stays lenient and simply shows nothing, so `sct lookup`, FHIR `$lookup`, and the MCP concept tool keep working against a default build.
 
-**Deferred (clear "unsupported ECL construct" error, not silent mis-evaluation):** cardinality `[1..*]`, reverse attributes `R`, dotted attributes `.`, attribute groups `{ ... }` (`R92` - parsed and preserved through the AST, but refused at evaluation time until exact role-group semantics exist; see §6), nested member-of in values beyond one level, and the other `{{ … }}` filters (description, member, and concept filters).
+**Unsupported:** reverse attributes `R`, nested role groups, concrete values, nested member-of in values beyond one level and the other `{{ … }}` filters (description, member and concept filters).
 
 ---
 
@@ -161,7 +163,9 @@ Notes on the implementation:
   1. evaluate `focus`, `attr` (a set of type SCTIDs - usually one), `value` (a set of destination SCTIDs).
   2. `SELECT DISTINCT source_id FROM concept_relationships WHERE type_id IN (attr)` then keep rows whose `destination_id ∈ value`; the surviving `source_id`s, intersected with `focus`, are the result.
   3. multiple comma-separated constraints intersect.
-  4. `!=` negates the value test. Attribute groups `{…}` are refused at evaluation time with a clear "unsupported ECL construct" error (`R92`), not evaluated as a flat conjunction - see the deferred-constructs list in §5. Evaluating a group as a flat conjunction would silently match a concept whose required attributes are split across different relationship groups; `sct serve` reports this as a 400 `OperationOutcome`, not a 500. Group-aware (role-group) semantics are future work.
+  4. `!=` negates the value test on each relationship of a matching type. `[0..0]` tests absence, including on concepts with no relationships.
+  5. When a refinement uses groups or cardinalities, resolve the operands once and read the indexed rows for one source at a time. Outside braces count matching rows across all groups. Within braces evaluate each positive `group_num` independently, then count the matching groups. Group zero contains ungrouped rows. A site in group 1 and morphology in group 2 cannot satisfy a conjunction inside one pair of braces (`R92`). Nested groups return a typed error.
+  6. Dotted paths follow concept-valued attributes, deduplicate destinations and apply the evaluation budget at each step. Neither dotted projection nor counted refinement changes the database.
 
 `attr` sets are small (typically one type), keeping the `IN` list bounded; value membership is tested in Rust. This is the pragmatic v1; the scale path is whole-AST SQL compilation.
 
@@ -192,7 +196,7 @@ The same engine backs `sct serve`'s `ValueSet/$expand` and is the planned compil
 
 Slice 1 (this work): the data-pipeline change (schema v4 + `concept_relationships`), the `src/ecl/` engine (lex + parse + eval) for the §5 grammar, and the `codelist add --ecl` wiring, with tests.
 
-Later: cardinality and grouped semantics; reverse/dotted attributes; whole-AST SQL compilation for scale; SCT-QL → ECL lowering; ECL *output* (compile SCT-QL or codelists *to* ECL text for interoperability).
+Later: reverse attributes; whole-AST SQL compilation for scale; SCT-QL → ECL lowering.
 
 ---
 

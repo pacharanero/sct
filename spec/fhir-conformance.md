@@ -109,11 +109,11 @@ The released corpus also needs ordinary test-fixture scrutiny. The baseline audi
 
 ### ECL language evidence
 
-The ECL 2.3 formal repository supplies 121 positive examples but no complete executable conformance or negative-syntax suite. The current parser accepts 42 of the 121 examples. The principal unsupported families are cardinality, description/concept filters, dotted and reverse attributes, concrete values, comments, alternate identifiers, and top/bottom constraints.
+The ECL 2.3 formal repository supplies 121 positive examples but no complete executable conformance or negative-syntax suite. The earlier parser accepted 42 examples before the direct inclusive, cardinality and dotted operators shipped. Unsupported families include description/concept filters, reverse attributes, concrete values, comments, alternate identifiers and top/bottom constraints.
 
 This count is a support inventory, not a conformance percentage. A partial implementation may correctly refuse a valid construct it does not claim. The gate needs a checked-in support manifest that says which pinned examples must parse and which must fail with a specific unsupported-construct error. Repository-owned negative cases and exact semantic result sets over the synthetic fixture cover the boundaries the official positive examples cannot.
 
-Grouped attribute refinements are parsed and preserved, but the shared evaluator now refuses them explicitly until exact role-group semantics exist (`R92`). CLI, SDK, codelist, and FHIR regression tests prove they cannot be flattened into an ordinary conjunction; FHIR reports the refusal as an HTTP 400 `OperationOutcome`. No conformance claim may count grouped cases as supported before group-aware evaluation ships.
+The shared evaluator matches grouped constraints within one positive RF2 group and counts matching groups separately from individual relationships (`R92`). CLI, SDK, codelist and FHIR regressions distinguish split groups from a shared group. Nested groups return an HTTP 400 `OperationOutcome`. See [ECL semantics](ecl.md#6-evaluation-semantics).
 
 ### Fragment validation
 

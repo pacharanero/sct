@@ -964,8 +964,7 @@ fn eval_ecl(
 }
 
 /// Turn an ECL evaluation error into the right FHIR status: a malformed SCTID
-/// is `invalid` (400); a refused-but-well-formed construct - currently just a
-/// grouped refinement, see
+/// is `invalid` (400); a refused construct such as nested groups - see
 /// [`UnsupportedConstructError`](crate::ecl::eval::UnsupportedConstructError) -
 /// is also `invalid` (400), naming the construct rather than a generic 500;
 /// exceeding the result cap is `too-costly` (403) so the client knows to
@@ -1475,7 +1474,7 @@ fn body_sql(op: Op, tct: bool, active_only: bool) -> (String, String) {
                 format!("{cte} SELECT a.id FROM a {join} ORDER BY a.id LIMIT ?2 OFFSET ?3"),
             )
         }
-        (Op::ChildOf, _) => {
+        (Op::ChildOf | Op::ChildOrSelfOf, _) => {
             let join = if active_only {
                 "JOIN concepts ac ON ac.id = ci.child_id AND ac.active = 1"
             } else {
@@ -1489,7 +1488,7 @@ fn body_sql(op: Op, tct: bool, active_only: bool) -> (String, String) {
                 ),
             )
         }
-        (Op::ParentOf, _) => {
+        (Op::ParentOf | Op::ParentOrSelfOf, _) => {
             let join = if active_only {
                 "JOIN concepts ac ON ac.id = ci.parent_id AND ac.active = 1"
             } else {
@@ -1609,7 +1608,9 @@ fn expand_simple(
 ) -> Result<Value, FhirError> {
     let include_self = matches!(
         op,
-        None | Some(Op::DescendantOrSelfOf) | Some(Op::AncestorOrSelfOf)
+        None | Some(
+            Op::DescendantOrSelfOf | Op::AncestorOrSelfOf | Op::ChildOrSelfOf | Op::ParentOrSelfOf
+        )
     );
     // Self only counts/is returned when it exists, and (when `active_only`) is
     // active - so `activeOnly=false` can surface an inactive focus concept

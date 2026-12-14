@@ -9,7 +9,7 @@ local, read-only, SNOMED CT-focused subset rather than a standards-complete drop
 > `CodeSystem/$lookup` / `$validate-code` / `$subsumes`, and `ValueSet/$expand` are implemented in
 > `src/commands/serve/` with hand-rolled FHIR JSON. **The "biggest gap" below - ECL - is closed:**
 > `$expand` runs the shared [`sct` ECL engine](../ecl.md) (`crate::ecl`), so the documented hierarchy,
-> refset `^`, boolean, and ungrouped attribute-refinement subset works. **Stored/named ValueSets are also shipped (§4 below):**
+> refset `^`, boolean and attribute-refinement subset works. **Stored/named ValueSets are also shipped (§4 below):**
 > `--codelists <dir>` serves `.codelist` files (composition resolved) as ValueSets via
 > `GET /ValueSet`, `GET /ValueSet/{id}`, `/$expand`, and `ValueSet/$validate-code`. A list's
 > front-matter `canonical_url` overrides the derived `{base}/ValueSet/{id}` when set, and
@@ -103,11 +103,9 @@ Ontoserver's commercial value is largely its Expression Constraint Language (ECL
 | `* : 246075003 = 372687004` | attribute filter | **Supported** (schema-v4 `concept_relationships`) |
 | `< 373873005 \|Pharmaceutical\| : 411116001 = <<17234001` | complex attribute | **Supported** |
 
-**Update (resolved):** the ECL engine was built (`src/ecl/`, `crate::ecl`) and `$expand` now uses
-it directly, so the rows above are supported. The remaining ECL gaps are the genuinely rare
-constructs the engine defers (cardinality `[1..*]`, reverse `R`, dotted attributes) - see
-[`spec/ecl.md`](../ecl.md) §5. `sct serve` is no longer blocked from replacing Ontoserver on ECL
-grounds for the common-to-advanced subset.
+`$expand` and `$validate-code` use the shared evaluator, including direct inclusive
+hierarchy operators, role groups, cardinalities and dotted projection. See
+[`spec/ecl.md`](../ecl.md) §5 for the supported subset and exclusions.
 
 ### 2. Reference set membership and payload families
 
@@ -524,7 +522,7 @@ WHERE id = ?1
 ### Subtypes (`<<` / `<`) and supertypes (`>>` / `>`)
 
 A `$expand` whose ValueSet is a single hierarchy or refset operator on one
-concept (`<<`, `<`, `>>`, `>`, `<!`, `>!`, `^`, or a bare concept), with no text
+concept (`<<`, `<`, `>>`, `>`, `<!`, `<<!`, `>!`, `>>!`, `^`, or a bare concept), with no text
 filter, takes a fast path that never materialises the full id set in Rust: an
 indexed `COUNT` for `expansion.total` and an index-ordered `LIMIT`/`OFFSET` for
 the page. When the transitive-closure table (`concept_ancestors`, from `sct tct`

@@ -157,6 +157,8 @@ For pinned inline ValueSets, `installed_inline_versions_are_enforced_before_expa
 
 `inline_constraint_non_members_keep_the_verified_display` checks that a known concept outside an ECL constraint returns its preferred term alongside a negative result and a versioned membership issue, for both individual and batch validation.
 
+`group_boundaries_preserved_across_interfaces` moves the same morphology into a different RF2 group. The grouped query loses its match in the SDK, CLI, codelist and FHIR paths. An ungrouped conjunction still matches. `group_zero_is_not_a_role_group` and `counted_relationships_are_distinct_from_counted_groups` check absence, repeated attributes and group counts. These results depend on the completeness of the loaded concept-valued relationships. A zero count on an incomplete release cannot establish clinical absence.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

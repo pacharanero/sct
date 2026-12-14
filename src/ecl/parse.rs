@@ -53,6 +53,12 @@ fn parse_mode(input: &str, strict: bool) -> Result<Expr> {
     };
     let e = p.parse_or()?;
     if let Some(s) = p.peek() {
+        if matches!(s.tok, Tok::Cardinality(..)) {
+            bail!(
+                "cardinality must precede an attribute or group at position {}",
+                s.pos
+            );
+        }
         bail!(
             "unexpected trailing token after expression at position {}",
             s.pos
@@ -167,6 +173,16 @@ impl Parser {
     }
     fn parse_refined(&mut self) -> Result<Expr> {
         let focus = self.parse_sub()?;
+        if self.peek_tok() == Some(&Tok::Dot) {
+            let mut path = vec![];
+            while self.eat(&Tok::Dot) {
+                if path.len() >= MAX_DEPTH {
+                    bail!("too many dotted attribute steps");
+                }
+                path.push(self.parse_sub()?);
+            }
+            return Ok(Expr::Dotted(Box::new(focus), path));
+        }
         Ok(if self.eat(&Tok::Colon) {
             let refinement = self.parse_refinement()?;
             Expr::Refined(Box::new(focus), refinement)
@@ -250,6 +266,8 @@ impl Parser {
             Some(Tok::Anc) => Some(Op::AncestorOf),
             Some(Tok::Child) => Some(Op::ChildOf),
             Some(Tok::Parent) => Some(Op::ParentOf),
+            Some(Tok::ChildOrSelf) => Some(Op::ChildOrSelfOf),
+            Some(Tok::ParentOrSelf) => Some(Op::ParentOrSelfOf),
             Some(Tok::Member) => Some(Op::MemberOf),
             _ => None,
         };
@@ -311,9 +329,22 @@ impl Parser {
         Ok(balance_refinement(true, terms))
     }
     fn parse_refine_atom(&mut self) -> Result<Refinement> {
+        if let Some(&Tok::Cardinality(min, max)) = self.peek_tok() {
+            self.idx += 1;
+            let inner = self.parse_attribute_or_group()?;
+            return Ok(Refinement::Cardinality {
+                min,
+                max,
+                inner: Box::new(inner),
+            });
+        }
+        self.parse_attribute_or_group()
+    }
+
+    fn parse_attribute_or_group(&mut self) -> Result<Refinement> {
         if self.eat(&Tok::LBrace) {
             self.enter()?;
-            let inner = self.parse_refine_and();
+            let inner = self.parse_refinement();
             self.exit();
             let inner = inner?;
             if !self.eat(&Tok::RBrace) {
@@ -402,6 +433,9 @@ mod tests {
         match expr {
             Expr::Wildcard | Expr::Concept(_, _) => 1,
             Expr::Op(_, inner) => 1 + expr_depth(inner),
+            Expr::Dotted(inner, path) => {
+                1 + expr_depth(inner).max(path.iter().map(expr_depth).max().unwrap_or_default())
+            }
             Expr::Bool(_, left, right) => 1 + expr_depth(left).max(expr_depth(right)),
             Expr::Refined(focus, refinement) => {
                 1 + expr_depth(focus).max(refinement_depth(refinement))
@@ -419,7 +453,9 @@ mod tests {
             Refinement::And(left, right) | Refinement::Or(left, right) => {
                 1 + refinement_depth(left).max(refinement_depth(right))
             }
-            Refinement::Group(inner) => 1 + refinement_depth(inner),
+            Refinement::Group(inner) | Refinement::Cardinality { inner, .. } => {
+                1 + refinement_depth(inner)
+            }
         }
     }
 

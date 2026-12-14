@@ -199,11 +199,11 @@ sct codelist add cv.codelist --ecl "<<404684003 : 363698007 = <<39057004"  # att
 sct codelist add x.codelist  --ecl "^447562003"                       # members of a refset
 ```
 
-Supported operators: `<` `<<` `>` `>>` (descendants/ancestors, with/without self), `<!` `>!` (children/parents), `^` (refset member), `AND` `OR` `MINUS`, parentheses, `*` (wildcard), and ungrouped attribute refinement (`focus : type = value`, comma-conjoined, with `!=`). Optional `|term|` annotations are accepted and ignored.
+Supported operators include `<` `<<` `>` `>>` (descendants/ancestors), `<!` `<<!` `>!` `>>!` (children/parents), `^` (refset membership), `AND` `OR` `MINUS`, parentheses, `*` (wildcard), attribute refinement, groups, cardinalities and dotted projection. Optional `|term|` annotations do not change membership.
 
 Hierarchy and refset expressions work on any database built by `sct sqlite`. **Attribute refinement** (the `:` operator) requires a database built with a current `sct` (schema v4+), which adds the `concept_relationships` table - rebuild with `sct ndjson` then `sct sqlite` if you see a message to that effect.
 
-Not yet supported (clear error, never silent mis-evaluation): cardinality `[min..max]`, reverse `R` and dotted `.` attributes, and attribute groups `{ }` (parsed but refused at evaluation time until exact role-group semantics exist). See [`spec/ecl.md`](https://github.com/pacharanero/sct/blob/main/spec/ecl.md).
+Use braces to require attributes in the same role group. A comma alone allows matches across different groups. See [ECL examples and limits](ecl.md).
 
 ### `sct codelist search <file> <query>`
 
