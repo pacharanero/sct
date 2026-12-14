@@ -297,7 +297,8 @@ POST /ValueSet/$expand
 | `url` | Parsed for a stored or implicit SNOMED ValueSet URL; optional when an inline `valueSet` is supplied |
 | `valueSet` | POST only: an inline SNOMED ValueSet with mandatory R4 `status`, using a whole-system include, one `constraint =` ECL filter, or extensional concept include/exclude groups. Refused if combined with `url` or if unsupported resource or compose elements are present |
 | `filter` | FTS5 search applied after ECL hierarchical filter |
-| `count` | Page size; default 100, max 1000 |
+| `count` | Page size; default 100, max 1000. Plain direct whole-system and ECL requests can use `--snomed-page-size` and `--max-snomed-page-size` up to an absolute 5000-entry ceiling |
+| `allowMaximumSizeExpansion` | Optional boolean compatibility control for installed expansions. With no explicit count, request the maximum page size. Never overrides a count, response ceiling or evaluation budget |
 | `offset` | Pagination offset; default 0 |
 | `includeDesignations` | Include synonyms in each expansion entry; default false |
 | `designation` | Repeatable; selects *which* designations come back once designations are included - a `system\|code` or bare description-type code (`900000000000003001` FSN, `900000000000013009` Synonym), `*` for all, or a BCP-47 language tag (`en`/`en-*` matches everything, since `sct` serves one English locale; any other language tag matches nothing). Presence implies `includeDesignations=true` even if that parameter was absent or false |

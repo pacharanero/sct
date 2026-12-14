@@ -638,6 +638,33 @@ pub fn expand(
     deadline: Option<Instant>,
     display_language: Option<&str>,
 ) -> Result<Value, FhirError> {
+    expand_installed_page(
+        conn,
+        ecl,
+        filter,
+        count.min(super::MAX_EXPANSION_COUNT),
+        offset,
+        include_designations,
+        active_only,
+        deadline,
+        display_language,
+    )
+}
+
+/// Only the direct HTTP handler can request a larger plain page. SDK and
+/// batch callers retain the original limit through `expand`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn expand_installed_page(
+    conn: &mut Connection,
+    ecl: Option<&str>,
+    filter: Option<&str>,
+    count: usize,
+    offset: usize,
+    include_designations: bool,
+    active_only: bool,
+    deadline: Option<Instant>,
+    display_language: Option<&str>,
+) -> Result<Value, FhirError> {
     expand_inner(
         conn,
         ecl,
@@ -744,7 +771,11 @@ fn expand_inner(
     let conn = &*guard.conn;
     let _snapshot = crate::ecl::eval::ReadSnapshot::begin(conn)
         .map_err(|error| FhirError::exception(format!("starting database read: {error:#}")))?;
-    let count = count.min(1000);
+    let count = count.min(if include_designations {
+        super::MAX_EXPANSION_COUNT
+    } else {
+        super::expansion::MAX_PLAIN_PAGE
+    });
 
     // Fast path: a single hierarchy/refset ECL with no text filter is answered
     // by two cheap SQL queries - an indexed COUNT and an index-ordered page -

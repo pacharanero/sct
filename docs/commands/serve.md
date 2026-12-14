@@ -26,6 +26,8 @@ sct serve [--db <FILE>] [--port <PORT>] [--host <HOST>] [--fhir-base <PATH>] [--
 | `--fst <FILE>` | `snomed.fst` beside the database, if present | FST index (from `sct fst build`) powering the `GET /autocomplete` endpoint. |
 | `--read-only` | on | The server never writes; the flag documents that intent. |
 | `--include-inactive-by-default` | off | Include loaded inactive concepts in implicit and inline SNOMED expansions for historical review. An explicit `activeOnly` takes precedence. |
+| `--snomed-page-size <N>` | 100 | Default page size for direct, plain SNOMED whole-system and ECL expansions (1 to 1,000). |
+| `--max-snomed-page-size <N>` | 1,000 | Maximum page size for those expansions (1,000 to 5,000). |
 | `--cors-origin <ORIGIN>` | none (repeatable) | Send CORS headers for this origin, so a browser page served from it can call this server directly. See [CORS for direct browser access](#cors-for-direct-browser-access). |
 
 For non-loopback deployments, require a reverse proxy or equivalent network gateway and prevent clients from reaching the `sct` listener directly. Configure the gateway to limit concurrent connections, header-read time and idle keep-alive time; the server's 30-second request timeout starts only after headers reach the router. Configure authentication and per-client rate limits at that boundary as appropriate. `sct serve` provides neither authentication nor per-client quotas, and the bundled Caddy configuration does not configure rate limiting or these connection limits. CORS is not access control.
@@ -257,6 +259,8 @@ curl 'http://localhost:8080/ValueSet/$expand?url=http://snomed.info/sct?fhir_vs=
 Databases built with the current `sct sqlite` include a covering index for active-concept counts and pages. At startup the server warns if it cannot find an index starting with `(active, id)`. Older databases remain readable but can be slower for whole-system expansion; rebuild the derived SQLite artefact from its canonical NDJSON to obtain the index. The server never modifies the database to add it.
 
 For a historical review server, build the NDJSON with `--include-inactive` and run `sct serve --include-inactive-by-default`. The server marks known inactive entries with `inactive=true`. Selecting this default changes both counts and pages. Clients can still request `activeOnly=true`. The server cannot recover inactive concepts omitted during import.
+
+`allowMaximumSizeExpansion=true` requests the server's maximum page size when `count` is absent. Send it as `valueBoolean` in POST `Parameters`. An explicit `count` takes precedence, including `count=0` for a total only. The server caps larger requests. Only direct whole-system and ECL requests without designations or properties can use the configured larger pages. Batch entries, stored sets, listed codes and enriched pages retain the 1,000-entry ceiling. The flag does not lift evaluation limits or guarantee a complete expansion.
 
 For `ValueSet/$validate-code`, a simple hierarchy such as `<<404684003` can use the transitive closure to check one code without loading all clinical findings. The intermediate result limit still applies when the server needs to evaluate a compound expression or traverse a hierarchy without a usable closure.
 

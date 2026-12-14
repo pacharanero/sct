@@ -2567,6 +2567,55 @@ fn operation_boundary_rejects_unknown_and_malformed_query_parameters() {
 }
 
 #[test]
+fn maximum_expansion_accepts_a_boolean_and_respects_explicit_counts() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let url = format!("{base}/ValueSet/$expand");
+    let post = |flag: Value, count: Option<u32>| {
+        let mut entries = vec![
+            json!({"name":"url","valueUri":"http://snomed.info/sct?fhir_vs"}),
+            flag,
+        ];
+        if let Some(n) = count {
+            entries.push(json!({"name":"count","valueInteger":n}));
+        }
+        fhir_request(&agent, "POST", &url, &operation_parameters(entries))
+    };
+    for (flag, count, expected) in [
+        (false, None, 100),
+        (true, None, 1000),
+        (true, Some(0), 0),
+        (true, Some(1), 1),
+        (true, Some(3000), 1000),
+    ] {
+        let (status, out) = post(
+            json!({"name":"allowMaximumSizeExpansion","valueBoolean":flag}),
+            count,
+        );
+        assert_eq!(status, 200, "{out}");
+        let exp = &out["expansion"];
+        let size = exp["parameter"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "count")
+            .unwrap();
+        assert_eq!(size["valueInteger"], expected);
+        assert!(exp["total"].as_u64().unwrap() > 1);
+        assert!(codes(&out).len() <= expected);
+    }
+    assert_eq!(
+        post(
+            json!({"name":"allowMaximumSizeExpansion","valueString":"true"}),
+            None
+        )
+        .0,
+        400
+    );
+}
+
+#[test]
 fn installed_inline_versions_are_enforced_before_expansion_and_validation() {
     use serde_json::json;
     let base = start_server();

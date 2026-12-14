@@ -9,6 +9,8 @@
 //! lives in [`ops`] as pure functions; the handlers here are thin transport.
 
 mod batch_validate;
+mod expansion;
+pub use expansion::ExpansionOptions;
 pub mod fhir;
 pub mod ops;
 pub mod pool;
@@ -100,10 +102,8 @@ pub struct Args {
     #[arg(long, default_value_t = 0)]
     pub pool_size: usize,
 
-    /// Include loaded inactive concepts in installed SNOMED expansions unless
-    /// the client specifies activeOnly=true. For historical data review.
-    #[arg(long)]
-    pub include_inactive_by_default: bool,
+    #[command(flatten)]
+    pub expansion: ExpansionOptions,
 
     /// Send CORS headers for this origin (repeatable), so a browser page
     /// served from it can call this server directly. Matched exactly against
@@ -121,7 +121,7 @@ pub struct Args {
 
 #[derive(Clone)]
 struct AppState {
-    include_inactive_by_default: bool,
+    expansion: ExpansionOptions,
     /// Warm pool of read-only connections shared by every DB-backed operation.
     pool: Arc<ConnectionPool>,
     /// Immutable release metadata loaded once when the pool opens.
@@ -202,7 +202,7 @@ pub fn run(args: Args) -> Result<()> {
         args.pool_size,
         args.cors_origins,
         listener,
-        args.include_inactive_by_default,
+        args.expansion,
     )
 }
 
@@ -280,7 +280,7 @@ pub fn serve_listener_with_public_url(
         pool_size,
         cors_origins,
         listener,
-        false,
+        ExpansionOptions::default(),
     )
 }
 
@@ -293,7 +293,7 @@ fn serve_configured_listener(
     pool_size: usize,
     cors_origins: Vec<String>,
     listener: std::net::TcpListener,
-    include_inactive_by_default: bool,
+    expansion: ExpansionOptions,
 ) -> Result<()> {
     let base = normalise_base(urls.fhir_base);
     let addr = listener.local_addr().context("listener address")?;
@@ -341,7 +341,7 @@ fn serve_configured_listener(
     let release_version = pool.with(|conn| ops::release_version(conn)).map(Arc::from);
     eprintln!("  connection pool: {pool_size} warm read-only connection(s)");
     let state = AppState {
-        include_inactive_by_default,
+        expansion,
         translate_available,
         pool: Arc::new(pool),
         release_version,
@@ -1054,7 +1054,7 @@ async fn expand(
         ));
     }
     let (count, offset, include_designations, active_only) =
-        match installed_pagination(&params, st.include_inactive_by_default) {
+        match installed_pagination(&params, st.expansion.include_inactive_by_default) {
             Ok(v) => v,
             Err(e) => return fhir_err(e),
         };
@@ -1067,6 +1067,10 @@ async fn expand(
     let display_language = param(&params, "displayLanguage").map(str::to_string);
     let version_pins = version_pins(&params);
     let include_definition = flag(&params, "includeDefinition");
+    let snomed_count = match st.expansion.page_size(&params, count) {
+        Ok(count) => count,
+        Err(e) => return fhir_err(e),
+    };
 
     if let Some(value_set) = input.inline_value_set {
         let value_set = match parse_inline_value_set(value_set, st.release_version.as_deref()) {
@@ -1088,11 +1092,11 @@ async fn expand(
         return run_db(&st, move |c| {
             ops::check_system_versions_against(loaded_version.as_deref(), &version_pins)?;
             let mut out = match &value_set.target {
-                InlineValueSetTarget::Ecl(ecl) => ops::expand(
+                InlineValueSetTarget::Ecl(ecl) => ops::expand_installed_page(
                     c,
                     ecl.as_deref(),
                     filter.as_deref(),
-                    count,
+                    snomed_count,
                     offset,
                     include_designations,
                     active_only,
@@ -1176,11 +1180,11 @@ async fn expand(
                 include_designations,
                 display_language.as_deref(),
             )?,
-            ExpandTarget::Ecl(ecl) => ops::expand(
+            ExpandTarget::Ecl(ecl) => ops::expand_installed_page(
                 c,
                 ecl.as_deref(),
                 filter.as_deref(),
-                count,
+                snomed_count,
                 offset,
                 include_designations,
                 active_only,
@@ -1501,7 +1505,7 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
     let registry = st.registry.clone();
     let tct_available = st.tct_available;
     let release_version = st.release_version.clone();
-    let include_inactive_by_default = st.include_inactive_by_default;
+    let include_inactive_by_default = st.expansion.include_inactive_by_default;
     // One deadline for the whole batch (one HTTP request, one 30s budget) -
     // not recomputed per entry, so entries later in the Bundle don't each get
     // a fresh 30 seconds.
@@ -2190,6 +2194,7 @@ const EXPAND_PARAMETERS: &[OperationParameter] = &[
     operation_parameter("date", "valueDateTime", false),
     operation_parameter("offset", "valueInteger", false),
     operation_parameter("count", "valueInteger", false),
+    operation_parameter("allowMaximumSizeExpansion", "valueBoolean", false),
     operation_parameter("includeDesignations", "valueBoolean", false),
     operation_parameter("designation", "valueString", true),
     operation_parameter("includeDefinition", "valueBoolean", false),
@@ -3533,15 +3538,19 @@ fn installed_pagination(
 }
 
 /// Parse and validate the common `count` / `offset` / `includeDesignations` /
-/// `activeOnly` expansion params. `count` is capped centrally so all HTTP and
-/// batch routes report the same effective page size; `ops` retains its own
-/// cap as defence in depth. `activeOnly` defaults to true, per
+/// `activeOnly` expansion params. Standard pages are capped here. Only plain
+/// direct installed expansions can use an operator-selected higher limit.
+/// `ops` also enforces the absolute cap. `activeOnly` defaults to true, per
 /// `spec/commands/serve.md`; it applies to implicit and inline SNOMED
 /// expansions. A stored `.codelist` ValueSet's fixed member list
 /// (`ops::expand_members`) deliberately does not honour it.
 fn pagination(params: &[(String, String)]) -> Result<(usize, usize, bool, bool), FhirError> {
-    let count =
-        pagination_usize(params, "count", DEFAULT_EXPANSION_COUNT)?.min(MAX_EXPANSION_COUNT);
+    let default = if flag(params, "allowMaximumSizeExpansion") {
+        MAX_EXPANSION_COUNT
+    } else {
+        DEFAULT_EXPANSION_COUNT
+    };
+    let count = pagination_usize(params, "count", default)?.min(MAX_EXPANSION_COUNT);
     let offset = pagination_usize(params, "offset", 0)?;
     if i64::try_from(offset).is_err() {
         return Err(FhirError::invalid("`offset` is too large"));
@@ -4477,7 +4486,7 @@ mod tests {
         Connection::open(&path).unwrap();
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let mut state = AppState {
-            include_inactive_by_default: false,
+            expansion: ExpansionOptions::default(),
             pool: Arc::new(ConnectionPool::open(&path, 1, 1024).unwrap()),
             release_version: None,
             tct_available: false,
