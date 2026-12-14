@@ -1822,6 +1822,17 @@ pub fn validate_code_in_ecl(
     deadline: Option<Instant>,
     display: Option<&str>,
 ) -> Result<Value, FhirError> {
+    validate_constraint(conn, ecl, code, deadline, display, None)
+}
+
+pub(super) fn validate_constraint(
+    conn: &mut Connection,
+    ecl: &str,
+    code: &str,
+    deadline: Option<Instant>,
+    display: Option<&str>,
+    canonical: Option<&str>,
+) -> Result<Value, FhirError> {
     check_budget(deadline)?;
     let guard = DeadlineGuard::install(conn, deadline)?;
     let conn = &*guard.conn;
@@ -1846,6 +1857,15 @@ pub fn validate_code_in_ecl(
         .any(|id| id.to_string() == code),
     };
     if !present {
+        if let Some(url) = canonical {
+            let preferred = fetch_concept(conn, code)?.map(|c| c.preferred_term);
+            return Ok(super::transient::outside_constraint(
+                url,
+                code,
+                display,
+                preferred.as_deref(),
+            ));
+        }
         return Ok(parameters(vec![
             json!({ "name": "result", "valueBoolean": false }),
             json!({ "name": "message",

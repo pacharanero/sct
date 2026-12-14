@@ -222,6 +222,10 @@ fn parse_item(entry: &Value, transient: bool) -> Result<(OperationInput, Option<
 pub(super) enum Target<'a> {
     Members(HashSet<String>, String),
     Ecl(Option<String>),
+    InlineConstraint {
+        expression: String,
+        canonical: String,
+    },
     Transient(Box<transient::Set<'a>>),
 }
 
@@ -241,7 +245,18 @@ impl Target<'_> {
                 InlineValueSetTarget::Members(m) => {
                     Self::Members(m.into_iter().map(|(id, _)| id).collect(), set.canonical)
                 }
-                InlineValueSetTarget::Ecl(e) => Self::Ecl(e),
+                InlineValueSetTarget::Ecl(Some(expression)) => {
+                    let mut canonical = set.canonical;
+                    if let Some(version) = set.definition["version"].as_str() {
+                        canonical.push('|');
+                        canonical.push_str(version);
+                    }
+                    Self::InlineConstraint {
+                        expression,
+                        canonical,
+                    }
+                }
+                InlineValueSetTarget::Ecl(None) => Self::Ecl(None),
             });
         }
         let url=url.ok_or_else(||FhirError::invalid("`url` or inline `valueSet` parameter is required (the ValueSet to validate against)"))?;
@@ -280,6 +295,17 @@ impl Target<'_> {
             |code, display| {
                 let mut response = match self {
                     Self::Members(m, url) => ops::validate_code_in_set(c, m, code, url, display),
+                    Self::InlineConstraint {
+                        expression,
+                        canonical,
+                    } => ops::validate_constraint(
+                        c,
+                        expression,
+                        code,
+                        Some(deadline),
+                        display,
+                        Some(canonical),
+                    ),
                     Self::Ecl(Some(ecl)) => {
                         ops::validate_code_in_ecl(c, ecl, code, Some(deadline), display)
                     }

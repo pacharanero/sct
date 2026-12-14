@@ -2567,6 +2567,57 @@ fn operation_boundary_rejects_unknown_and_malformed_query_parameters() {
 }
 
 #[test]
+fn inline_constraint_non_members_keep_the_verified_display() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let system = "http://snomed.info/sct";
+    let set = json!({"resourceType":"ValueSet","status":"active","url":"urn:diabetes","version":"1","compose":{"include":[{"system":system,"filter":[{"property":"constraint","op":"=","value":"<<73211009"}]}]}});
+    let subject = vec![
+        json!({"name":"code","valueCode":"22298006"}),
+        json!({"name":"system","valueUri":system}),
+        json!({"name":"display","valueString":"Incorrect"}),
+    ];
+    for batch in [false, true] {
+        let mut params = vec![json!({"name":"valueSet","resource":set})];
+        let op = if batch {
+            params.push(json!({"name":"validation","resource":{"resourceType":"Parameters","parameter":subject}}));
+            "batch-validate-code"
+        } else {
+            params.extend(subject.clone());
+            "validate-code"
+        };
+        let (http, out) = fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/${op}"),
+            &operation_parameters(params),
+        );
+        assert_eq!(http, 200, "{out}");
+        let result = if batch {
+            &out["parameter"][0]["resource"]
+        } else {
+            &out
+        };
+        assert_eq!(
+            result_parameter(result, "result").unwrap()["valueBoolean"],
+            false
+        );
+        assert_eq!(
+            result_parameter(result, "display").unwrap()["valueString"],
+            "Myocardial infarction"
+        );
+        let issue = &result_parameter(result, "issues").unwrap()["resource"]["issue"][0];
+        assert_eq!(issue["details"]["coding"][0]["code"], "not-in-vs");
+        assert_eq!(issue["expression"][0], "code");
+        assert!(issue["details"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("urn:diabetes|1"));
+    }
+}
+
+#[test]
 fn inline_ecl_rejects_ambiguous_operators_and_invalid_concept_ids() {
     use serde_json::json;
     let base = start_server();

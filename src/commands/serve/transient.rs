@@ -1401,6 +1401,35 @@ impl Candidate<'_> {
     }
 }
 
+/// A code can have a known display in the installed release but fail the
+/// supplied constraint. Report the display independently of membership.
+pub(super) fn outside_constraint(
+    url: &str,
+    code: &str,
+    given: Option<&str>,
+    preferred: Option<&str>,
+) -> Value {
+    let coding = Candidate {
+        system: fhir::SNOMED_SYSTEM,
+        code,
+        display: given,
+        version: None,
+        path: String::new(),
+    };
+    let mut issue = coding.non_member(url);
+    issue.as_object_mut().unwrap().remove("location");
+    // validate_any checks the first part when considering another coding.
+    let mut parts = vec![json!({"name":"result","valueBoolean":false})];
+    if let Some(display) = preferred {
+        parts.push(json!({"name":"display","valueString":display}));
+    }
+    parts.push(json!({"name":"message","valueString":issue["details"]["text"]}));
+    parts.push(
+        json!({"name":"issues","resource":{"resourceType":"OperationOutcome","issue":[issue]}}),
+    );
+    fhir::parameters(parts)
+}
+
 fn validation_result(mut parts: Vec<Value>, issues: Vec<Value>, valid: bool) -> Value {
     if !issues.is_empty() {
         let messages = issues
