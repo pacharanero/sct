@@ -205,7 +205,11 @@ if [[ ${1:-} == --tx-general ]]; then
   jq -e --slurpfile required "$FIXTURES/general-passes.json" '
     if ($required | length) != 1 or ($required[0] | type) != "array" or ($required[0] | length) == 0
     then error("missing HL7 general regression baseline") else . end |
-    ($required[0] - .passing_ids) as $lost |
+    # Several actions share a name. Array subtraction would silently accept
+    # a single pass where two are required.
+    def counts: reduce .[] as $id ({}; .[$id] += 1);
+    (.passing_ids | counts) as $actual |
+    ($required[0] | counts | to_entries | map(select(($actual[.key] // 0) < .value) | .key)) as $lost |
     if $lost == [] then true else error("HL7 regressions: \($lost)") end' "$tx/summary.json" >/dev/null
   exit 0
 fi

@@ -28,6 +28,8 @@ const CASES: &[(&str, &[&str])] = &[
     ("<<404684003 : 363698007 = 74281007 {{ + HISTORY (900000000000526001) }}", MI),
     ("(<<404684003 : 363698007 = 74281007) {{ + HISTORY (900000000000526001) }}", WITH_HISTORY),
     ("(<<404684003 : 363698007 = 74281007) {{ + HISTORY (900000000000527005) }}", MI),
+    ("<<404684003 : { 363698007 = 74281007 {{ + HISTORY-MOD }}, 116676008 = 55641003 }", MI),
+    ("(<<404684003 : { 363698007 = 74281007, 116676008 = 55641003 }) {{ + HISTORY-MOD }}", WITH_HISTORY),
 ];
 
 fn build(tct: bool) -> (tempfile::TempDir, PathBuf) {
@@ -111,6 +113,8 @@ fn history_binding_sdk_and_cli() {
     for tct in [false, true] {
         let (dir, db) = build(tct);
         let sdk = Snomed::open(&db).unwrap();
+        // MemberOf returns the inactive source, not the active replacement.
+        assert_eq!(sdk.expand("^900000000000526001").unwrap(), ["9468002"]);
         for &(expression, expected) in CASES {
             check(
                 &mut failures,
@@ -184,17 +188,105 @@ fn history_binding_fhir_preserves_active_only() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// R92: a grouped refinement (`{ ... }`) must be refused rather than
-/// silently flattened into a conjunction, regardless of where a history
-/// supplement binds relative to the group - replaces two former CASES
-/// entries that asserted the flattened result was correct.
-const GROUPED_WITH_HISTORY: &[&str] = &[
-    "<<404684003 : { 363698007 = 74281007 {{ + HISTORY-MOD }}, 116676008 = 55641003 }",
-    "(<<404684003 : { 363698007 = 74281007, 116676008 = 55641003 }) {{ + HISTORY-MOD }}",
+/// R92: move one real fixture row to a different group. Only the grouped
+/// query should lose the match and hence its historical source.
+#[test]
+fn group_boundaries_preserved_across_interfaces() {
+    let grouped =
+        "<<404684003 : { 363698007 = 74281007 {{ + HISTORY-MOD }}, 116676008 = 55641003 }";
+    let flat = "<<404684003 : 363698007 = 74281007, 116676008 = 55641003";
+    for tct in [false, true] {
+        let (dir, db) = build(tct);
+        for split in [false, true] {
+            if split {
+                let c = Connection::open(&db).unwrap();
+                assert_eq!(c.execute("UPDATE concept_relationships SET group_num=2 WHERE source_id='22298006' AND type_id='116676008'",[]).unwrap(),1);
+            }
+            let sdk = Snomed::open(&db).unwrap();
+            let expected = if split { &[][..] } else { MI };
+            assert_eq!(sdk.expand(grouped).unwrap(), expected);
+            assert_eq!(sdk.expand(flat).unwrap(), MI);
+            #[cfg(feature = "serve")]
+            {
+                use sct_rs::commands::serve::ops;
+                let mut conn =
+                    Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+                let vs = ops::expand(
+                    &mut conn,
+                    Some(grouped),
+                    None,
+                    100,
+                    0,
+                    false,
+                    true,
+                    None,
+                    None,
+                )
+                .unwrap();
+                assert_eq!(vs["expansion"]["total"], expected.len());
+                let result =
+                    ops::validate_code_in_ecl(&mut conn, grouped, MI[0], None, None).unwrap();
+                assert_eq!(result["parameter"][0]["valueBoolean"], !split);
+            }
+            let codelist = dir.path().join(format!("group-{split}.codelist"));
+            let run = |args: &[&str]| {
+                Command::new(env!("CARGO_BIN_EXE_sct"))
+                    .args(args)
+                    .current_dir(dir.path())
+                    .env("SCT_DATA_HOME", dir.path())
+                    .output()
+                    .unwrap()
+            };
+            let path = codelist.to_str().unwrap();
+            let database = db.to_str().unwrap();
+            let out = run(&[
+                "ecl", "expand", grouped, "--format", "json", "--db", database,
+            ]);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                serde_json::from_slice::<Vec<String>>(&out.stdout).unwrap(),
+                expected
+            );
+            assert!(run(&[
+                "codelist",
+                "new",
+                path,
+                "--title",
+                "Role groups",
+                "--no-edit"
+            ])
+            .status
+            .success());
+            let out = run(&["codelist", "add", path, "--ecl", grouped, "--db", database]);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let list = sct_rs::sdk::read_codelist(&codelist).unwrap();
+            assert_eq!(
+                list.body
+                    .iter()
+                    .filter_map(|line| line.sctid())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+}
+
+// Never flatten a nested group even when its contents would otherwise match.
+const NESTED_WITH_HISTORY: &[&str] = &[
+    "<<404684003 : { { 363698007 = 74281007 {{ + HISTORY-MOD }} }, 116676008 = 55641003 }",
+    "(<<404684003 : { 363698007 = 74281007, { 116676008 = 55641003 } }) {{ + HISTORY-MOD }}",
 ];
 
 #[test]
-fn grouped_refinement_is_rejected_by_sdk_and_cli() {
+fn nested_groups_are_rejected_by_sdk_and_cli() {
     let mut failures = Vec::new();
     for tct in [false, true] {
         let (dir, db) = build(tct);
@@ -214,7 +306,7 @@ fn grouped_refinement_is_rejected_by_sdk_and_cli() {
             String::from_utf8_lossy(&created.stderr)
         );
         let original_codelist = std::fs::read(&codelist).unwrap();
-        for &expression in GROUPED_WITH_HISTORY {
+        for &expression in NESTED_WITH_HISTORY {
             match sdk.expand(expression) {
                 Ok(ids) => failures.push(format!(
                     "SDK tct={tct}: {expression}: expected an error, got {ids:?}"
@@ -311,14 +403,14 @@ fn grouped_refinement_is_rejected_by_sdk_and_cli() {
 
 #[cfg(feature = "serve")]
 #[test]
-fn grouped_refinement_is_a_client_error_over_fhir() {
+fn nested_groups_are_a_client_error_over_fhir() {
     use sct_rs::commands::serve::ops;
 
     let mut failures = Vec::new();
     for tct in [false, true] {
         let (_dir, db) = build(tct);
         let mut conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        for &expression in GROUPED_WITH_HISTORY {
+        for &expression in NESTED_WITH_HISTORY {
             for active_only in [false, true] {
                 let context = format!("FHIR tct={tct} active_only={active_only}: {expression}");
                 match ops::expand(
@@ -367,7 +459,7 @@ fn grouped_refinement_is_a_client_error_over_fhir() {
             }
 
             let error = ops::validate_code_in_ecl(&mut conn, expression, "22298006", None, None)
-                .expect_err("grouped implicit ECL ValueSet should be refused");
+                .expect_err("nested groups should be refused");
             if error.status != 400
                 || error.code != "invalid"
                 || !error.diagnostics.contains("unsupported ECL construct")

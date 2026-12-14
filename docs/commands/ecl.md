@@ -110,9 +110,13 @@ The same heuristic is available directly from a `.codelist` file via `sct codeli
 | Refset member | `^447562003` | members of the reference set |
 | Boolean | `A AND B`, `A OR B`, `A MINUS B` | intersection / union / difference |
 | Refinement | `<<404684003 : 363698007 = <<39057004` | ungrouped attribute constraint (comma-conjoined, `!=`) |
+| Direct neighbours or self | `<<!73211009`, `>>!73211009` | direct children or parents, plus the focus |
+| Role group | `<<404684003 : { 363698007 = 74281007, 116676008 = 55641003 }` | both attributes in the same positive relationship group |
+| Cardinality | `<<404684003 : [1..1] { [2..*] 363698007 = * }` | exactly one group with at least two finding sites |
+| Projection | `<<404684003 . 363698007` | distinct finding sites of matching concepts |
 | History supplement | `<<195967001 {{ + HISTORY-MOD }}` | add the inactive concepts historically associated with the result |
 
-Optional `|term|` annotations are accepted and ignored. **Attribute refinement** (the `:` operator) needs a database built with schema v4+ (which adds the `concept_relationships` table); hierarchy and refset queries work on any database. Not yet supported (clear error, never silent mis-evaluation): cardinality `[min..max]`, reverse `R` and dotted `.` attributes, attribute groups `{ }` (parsed but refused at evaluation time until exact role-group semantics exist), and the other `{{ … }}` filters. See [`spec/ecl.md`](https://github.com/pacharanero/sct/blob/main/spec/ecl.md).
+Optional `|term|` annotations do not change membership. Refinement and projection need a schema v4+ database with concept-valued relationships. Outside braces, cardinality counts matching rows across the concept, including group zero. Inside braces it counts within each group. `[0..0]` tests absence in the loaded data. Reverse attributes, nested groups, concrete values and non-history filters are unsupported. See [`spec/ecl.md`](https://github.com/pacharanero/sct/blob/main/spec/ecl.md).
 
 ## History supplements
 
@@ -140,6 +144,6 @@ sct ecl expand "<<404684003 : 363698007 = 74281007 {{ + HISTORY-MOD }}"
 sct ecl expand "(<<404684003 : 363698007 = 74281007) {{ + HISTORY-MOD }}"
 ```
 
-Only one history suffix is allowed per subexpression. An attribute group `{ ... }` is refused at evaluation time regardless of where a history suffix binds around it - see the refinement table above.
+Only one history suffix is allowed per subexpression. To include historical sources of a grouped match, parenthesise the entire refined expression before appending the suffix. A suffix on an attribute value expands only that value.
 
 Supplements need historical association data, which comes from `sct ndjson --refsets all` - the default `simple` mode excludes the Association reference set files. If the database never loaded them you get an error with rebuild guidance, not an empty result; a build whose Association files were present but empty is valid and simply adds nothing.

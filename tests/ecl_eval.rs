@@ -236,22 +236,73 @@ fn refinement_conjunction_of_two_attribute_types() {
 }
 
 #[test]
-fn refinement_attribute_group_is_refused_not_flattened() {
+fn group_zero_is_not_a_role_group() {
     let (db, _d) = build_db();
-    // The same two constraints as `refinement_conjunction_of_two_attribute_types`,
-    // which still return the known concept 22298006 (Myocardial infarction)
-    // when ungrouped: wrapping them in `{ ... }` must not silently flatten
-    // into the same conjunction (R92) - it must refuse explicitly, through
-    // the shared evaluator that both the CLI and SDK call.
-    let err = ecl::expand_path(
+    assert!(expand(
         &db,
-        "<<404684003 : { 363698007 = 74281007, 116676008 = 55641003 }",
+        "<<404684003 : { 363698007 = 74281007, 116676008 = 55641003 }"
     )
-    .unwrap_err();
-    assert!(
-        format!("{err:#}").contains("unsupported ECL construct"),
-        "expected an unsupported-construct error, got: {err:#}"
+    .is_empty());
+    assert_eq!(
+        expand(&db, "22298006 : [0..0] { * = * }, [2..2] * = *"),
+        ["22298006"]
     );
+    assert_eq!(expand(&db, "73211009 : [0..0] 363698007 = *"), ["73211009"]);
+}
+
+#[test]
+fn counted_relationships_are_distinct_from_counted_groups() {
+    let (db, _d) = build_db();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("UPDATE concept_relationships SET group_num=1;
+        INSERT INTO concept_relationships VALUES ('22298006','363698007','55641003',1),('22298006','363698007','74281007',4),('74281007','116676008','55641003',0);").unwrap();
+    for (constraint, matched) in [
+        ("[3..*] 363698007 = *", true),
+        ("[1..2] 363698007 = *", false),
+        ("[2..2] { 363698007 = * }", true),
+        ("[1..1] { [1..1] 363698007 = * }", true),
+        (
+            "[1..1] { [2..2] 363698007 = *, [0..0] 116676008 = * }",
+            false,
+        ),
+        (
+            "[1..1] { [1..1] 363698007 = *, [0..0] 116676008 = * }",
+            true,
+        ),
+        ("[2..2] { 363698007 != 74281007 OR 116676008 = * }", false),
+        ("[1..1] { 363698007 != 74281007 OR 116676008 = * }", true),
+    ] {
+        assert_eq!(
+            !expand(&db, &format!("22298006 : {constraint}")).is_empty(),
+            matched,
+            "{constraint}"
+        );
+    }
+    assert_eq!(
+        expand(&db, "22298006 . 363698007"),
+        ["55641003", "74281007"]
+    );
+    assert_eq!(expand(&db, "22298006 . * . 116676008"), ["55641003"]);
+    assert!(expand(&db, "22298006 . 116676008 . *").is_empty());
+    for invalid in [
+        "22298006 .",
+        "22298006 : [0..1] [0..1] * = *",
+        "22298006 : [2..1] * = *",
+    ] {
+        assert!(ecl::parse(invalid).is_err());
+    }
+}
+
+#[test]
+fn inclusive_direct_operators_only_traverse_one_edge() {
+    let (db, _d) = build_db();
+    assert_eq!(
+        expand(&db, "<<!73211009"),
+        ["44054006", "46635009", "73211009"]
+    );
+    assert_eq!(expand(&db, ">>!46635009"), ["46635009", "73211009"]);
+    assert!(!expand(&db, "<<!404684003").contains(&"46635009".into()));
+    assert!(expand(&db, "<<!99999999").is_empty());
 }
 
 #[test]

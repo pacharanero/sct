@@ -69,7 +69,7 @@ Promise ([`roadmap.md`](roadmap.md), `R17`; [`output-boundaries.md`](output-boun
 
 Existing tests by real surface:
 
-- ECL: `refinement_attribute_group_is_refused_not_flattened`, `unsupported_ecl_errors_clearly`, `grouped_refinement_is_rejected_by_sdk_and_cli`, `grouped_refinement_is_a_client_error_over_fhir`, lexer refusal tests for unsupported filters, and `compression_rejects_malformed_input_on_stdin_and_in_arguments`.
+- ECL: `group_boundaries_preserved_across_interfaces`, `group_zero_is_not_a_role_group`, `counted_relationships_are_distinct_from_counted_groups`, `nested_groups_are_rejected_by_sdk_and_cli`, `nested_groups_are_a_client_error_over_fhir`, `unsupported_ecl_errors_clearly`, lexer refusal tests for unsupported filters, and `compression_rejects_malformed_input_on_stdin_and_in_arguments`.
 - Evidence gates: `simple_build_refuses_explicit_history_requests`, `sct_history_command_refuses_a_build_without_association_evidence`, and `simple_build_refuses_classification_maps_but_keeps_legacy_maps`.
 - Builds: `all_mode_refuses_to_silently_drop_companion_streams_on_stdout` and `unsupported_filters_and_profiles_are_refused_by_name`.
 - FHIR: the parameter-disposition tests in `tests/fhir_conformance.rs`, `every_implicit_valueset_form_resolves_or_is_refused`, `expand_property_unknown_name_is_refused`, `http_expand_refuses_a_body_it_cannot_read_rather_than_expanding_everything`, and `commands::serve::tests::expand_refuses_inputs_it_would_otherwise_silently_ignore`.

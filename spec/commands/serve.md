@@ -9,7 +9,7 @@ local, read-only, SNOMED CT-focused subset rather than a standards-complete drop
 > `CodeSystem/$lookup` / `$validate-code` / `$subsumes`, and `ValueSet/$expand` are implemented in
 > `src/commands/serve/` with hand-rolled FHIR JSON. **The "biggest gap" below - ECL - is closed:**
 > `$expand` runs the shared [`sct` ECL engine](../ecl.md) (`crate::ecl`), so the documented hierarchy,
-> refset `^`, boolean, and ungrouped attribute-refinement subset works. **Stored/named ValueSets are also shipped (§4 below):**
+> refset `^`, boolean and attribute-refinement subset works. **Stored/named ValueSets are also shipped (§4 below):**
 > `--codelists <dir>` serves `.codelist` files (composition resolved) as ValueSets via
 > `GET /ValueSet`, `GET /ValueSet/{id}`, `/$expand`, and `ValueSet/$validate-code`. A list's
 > front-matter `canonical_url` overrides the derived `{base}/ValueSet/{id}` when set, and
@@ -103,11 +103,9 @@ Ontoserver's commercial value is largely its Expression Constraint Language (ECL
 | `* : 246075003 = 372687004` | attribute filter | **Supported** (schema-v4 `concept_relationships`) |
 | `< 373873005 \|Pharmaceutical\| : 411116001 = <<17234001` | complex attribute | **Supported** |
 
-**Update (resolved):** the ECL engine was built (`src/ecl/`, `crate::ecl`) and `$expand` now uses
-it directly, so the rows above are supported. The remaining ECL gaps are the genuinely rare
-constructs the engine defers (cardinality `[1..*]`, reverse `R`, dotted attributes) - see
-[`spec/ecl.md`](../ecl.md) §5. `sct serve` is no longer blocked from replacing Ontoserver on ECL
-grounds for the common-to-advanced subset.
+`$expand` and `$validate-code` use the shared evaluator, including direct inclusive
+hierarchy operators, role groups, cardinalities and dotted projection. See
+[`spec/ecl.md`](../ecl.md) §5 for the supported subset and exclusions.
 
 ### 2. Reference set membership and payload families
 
@@ -149,6 +147,8 @@ and `check-system-version`'s error condition as the value set specifying a *diff
 a canonical with nothing after the pipe asserts nothing to disagree with. See the governing
 invariant under `R17` below and
 [`check_lookup_system`/`check_lookup_version`/`check_system_versions`](../../src/commands/serve/ops.rs).
+
+For installed SNOMED ValueSet operations, accept the ecosystem runner's `system-version` `valueUri` only for `http://snomed.info/sct|<non-empty version>`. Compare the complete identifier against the release metadata. Check every inline include and exclude version before calculating membership. A shared version check precedes the batch loop. The runner may attach one well-formed correlation `uuid` to an inline resource. It cannot select a release.
 
 Ontoserver can host multiple editions and versions concurrently and route requests accordingly.
 `sct serve` is explicitly single-edition. A multi-instance deployment (one process per edition)
@@ -295,11 +295,12 @@ POST /ValueSet/$expand
 | `url` | Parsed for a stored or implicit SNOMED ValueSet URL; optional when an inline `valueSet` is supplied |
 | `valueSet` | POST only: an inline SNOMED ValueSet with mandatory R4 `status`, using a whole-system include, one `constraint =` ECL filter, or extensional concept include/exclude groups. Refused if combined with `url` or if unsupported resource or compose elements are present |
 | `filter` | FTS5 search applied after ECL hierarchical filter |
-| `count` | Page size; default 100, max 1000 |
+| `count` | Page size; default 100, max 1000. Plain direct whole-system and ECL requests can use `--snomed-page-size` and `--max-snomed-page-size` up to an absolute 5000-entry ceiling |
+| `allowMaximumSizeExpansion` | Optional boolean compatibility control for installed expansions. With no explicit count, request the maximum page size. Never overrides a count, response ceiling or evaluation budget |
 | `offset` | Pagination offset; default 0 |
 | `includeDesignations` | Include synonyms in each expansion entry; default false |
 | `designation` | Repeatable; selects *which* designations come back once designations are included - a `system\|code` or bare description-type code (`900000000000003001` FSN, `900000000000013009` Synonym), `*` for all, or a BCP-47 language tag (`en`/`en-*` matches everything, since `sct` serves one English locale; any other language tag matches nothing). Presence implies `includeDesignations=true` even if that parameter was absent or false |
-| `activeOnly` | Filter implicit and inline expansions to `concepts.active = 1`; default true. Stored `.codelist` membership remains fixed across editions |
+| `activeOnly` | Filter implicit and inline expansions to `concepts.active = 1`; default true unless the operator selected `--include-inactive-by-default`. Explicit values override either default. Stored `.codelist` membership remains fixed across editions |
 | `property` | Repeatable (R5). `parent`/`child`/`ancestor` (`valueCoding`), `inactive`, `moduleId`, `effectiveTime`, or `*`; adds `expansion.property` legend and `contains[].property`. Unknown names are refused with 400 |
 | `excludeNested` | Accepted, no effect: expansions are always flat, so `contains` never nests |
 | `displayLanguage` | Resolved, not routed: `sct` loads one undifferentiated English locale per DB (`--locale` at `sct ndjson` build time selects the preferred-term dialect but is not persisted), so a request whose primary BCP-47 subtag is `en` is honoured verbatim and anything else falls back to bare `en`; the resolved value is echoed back on `expansion.parameter` (omitted entirely when the client didn't ask), never silently ignored |
@@ -521,7 +522,7 @@ WHERE id = ?1
 ### Subtypes (`<<` / `<`) and supertypes (`>>` / `>`)
 
 A `$expand` whose ValueSet is a single hierarchy or refset operator on one
-concept (`<<`, `<`, `>>`, `>`, `<!`, `>!`, `^`, or a bare concept), with no text
+concept (`<<`, `<`, `>>`, `>`, `<!`, `<<!`, `>!`, `>>!`, `^`, or a bare concept), with no text
 filter, takes a fast path that never materialises the full id set in Rust: an
 indexed `COUNT` for `expansion.total` and an index-ordered `LIMIT`/`OFFSET` for
 the page. When the transitive-closure table (`concept_ancestors`, from `sct tct`
@@ -724,7 +725,7 @@ Deliverables:
 ## Non-goals
 
 - XML serialisation (`application/fhir+xml`)
-- SNOMED CT post-coordination or expression evaluation (NNF, etc.)
+- General SNOMED CT expression classification, normal forms and full MRCM validation. ECL ValueSets support [bounded structural membership](../ecl.md#post-coordinated-codings).
 - Write operations (create/update/delete resources)
 - SMART on FHIR / OAuth2 (defer to reverse proxy)
 - `ConceptMap/$closure`

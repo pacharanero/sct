@@ -42,6 +42,7 @@ pub(super) async fn handle(
                     | "valueSet"
                     | "valueSetVersion"
                     | "default-valueset-version"
+                    | "useSupplement"
                     | "system-version"
                     | "check-system-version"
                     | "force-system-version"
@@ -70,13 +71,13 @@ pub(super) async fn handle(
         )?;
         validate_operation_values(OperationKind::ValueSetValidateCode, &shared.params)?;
         if shared.params.iter().any(|(k, _)| {
-            k != "url"
+            !matches!(k.as_str(), "url" | "system-version")
                 && (resources.is_empty()
                     || !matches!(
                         k.as_str(),
                         "valueSetVersion"
                             | "default-valueset-version"
-                            | "system-version"
+                            | "useSupplement"
                             | "check-system-version"
                             | "force-system-version"
                             | "displayLanguage"
@@ -85,20 +86,29 @@ pub(super) async fn handle(
             return Err(FhirError::invalid("unsupported shared batch parameter"));
         }
         let url = param(&shared.params, "url");
+        let pinned = inline_release_requested(&shared.params, shared.inline_value_set.as_ref());
         let target = if resources.is_empty() {
             if lenient.is_some() {
                 return Err(FhirError::invalid(
                     "lenient display checks require transient resources",
                 ));
             }
-            Target::resolve(&registry, url, shared.inline_value_set.take())?
+            check_installed_validation_versions(version.as_deref(), &shared.params)?;
+            Target::resolve(
+                &registry,
+                url,
+                shared.inline_value_set.take(),
+                version.as_deref(),
+            )?
         } else {
-            if shared.inline_value_set.is_some() {
-                return Err(FhirError::invalid(
-                    "conflicting valueSet and tx-resource selectors",
-                ));
-            }
-            Target::Transient(transient::Set::new(&shared.params, &resources, &registry)?)
+            Target::Transient(Box::new(transient::Set::new(
+                &shared.params,
+                &resources,
+                &registry,
+                OperationKind::ValueSetValidateCode,
+                &headers,
+                shared.inline_value_set.as_ref(),
+            )?))
         };
         let mut output = Vec::with_capacity(items.len());
         for item in items {
@@ -112,7 +122,7 @@ pub(super) async fn handle(
                     if mode.is_some() {
                         return Err(FhirError::invalid("unsupported lenient-display-validation"));
                     }
-                    target.validate(conn, &input, version.as_deref(), deadline)
+                    target.validate(conn, &input, version.as_deref(), pinned, deadline)
                 }
             });
             let resource = match result {
@@ -189,7 +199,11 @@ fn parse_item(entry: &Value, transient: bool) -> Result<(OperationInput, Option<
             Some(
                 "code" | "coding" | "codeableConcept" | "display" | "system" | "systemVersion",
             ) => entries.push(p),
-            Some("abstract") if transient => entries.push(p),
+            Some("abstract" | "activeOnly" | "inferSystem" | "valueset-membership-only")
+                if transient =>
+            {
+                entries.push(p)
+            }
             _ => return Err(FhirError::invalid("unexpected validation parameter")),
         }
     }
@@ -208,7 +222,11 @@ fn parse_item(entry: &Value, transient: bool) -> Result<(OperationInput, Option<
 pub(super) enum Target<'a> {
     Members(HashSet<String>, String),
     Ecl(Option<String>),
-    Transient(transient::Set<'a>),
+    InlineConstraint {
+        expression: String,
+        canonical: String,
+    },
+    Transient(Box<transient::Set<'a>>),
 }
 
 impl Target<'_> {
@@ -216,17 +234,29 @@ impl Target<'_> {
         registry: &ValueSetRegistry,
         url: Option<&str>,
         inline: Option<Value>,
+        loaded_version: Option<&str>,
     ) -> Result<Self, FhirError> {
         if let Some(v) = inline {
             if url.is_some() {
                 return Err(FhirError::invalid("conflicting ValueSet selectors: supply either `url` or inline `valueSet`, not both"));
             }
-            let set = parse_inline_value_set(v)?;
+            let set = parse_inline_value_set(v, loaded_version)?;
             return Ok(match set.target {
                 InlineValueSetTarget::Members(m) => {
                     Self::Members(m.into_iter().map(|(id, _)| id).collect(), set.canonical)
                 }
-                InlineValueSetTarget::Ecl(e) => Self::Ecl(e),
+                InlineValueSetTarget::Ecl(Some(expression)) => {
+                    let mut canonical = set.canonical;
+                    if let Some(version) = set.definition["version"].as_str() {
+                        canonical.push('|');
+                        canonical.push_str(version);
+                    }
+                    Self::InlineConstraint {
+                        expression,
+                        canonical,
+                    }
+                }
+                InlineValueSetTarget::Ecl(None) => Self::Ecl(None),
             });
         }
         let url=url.ok_or_else(||FhirError::invalid("`url` or inline `valueSet` parameter is required (the ValueSet to validate against)"))?;
@@ -250,28 +280,55 @@ impl Target<'_> {
         c: &mut Connection,
         input: &OperationInput,
         version: Option<&str>,
+        pinned: bool,
         deadline: Instant,
     ) -> Result<Value, FhirError> {
         let params = &input.params;
         ops::check_lookup_system(param(params, "system"))?;
-        ops::check_lookup_version_against(
-            version,
-            "systemVersion",
-            param(params, "systemVersion"),
-        )?;
+        check_installed_validation_versions(version, params)?;
         let code = param(params, "code")
             .ok_or_else(|| FhirError::invalid("`code` parameter is required"))?;
         validate_any(
             code,
             param(params, "display"),
             &input.alternatives,
-            |code, display| match self {
-                Self::Members(m, url) => ops::validate_code_in_set(c, m, code, url, display),
-                Self::Ecl(Some(ecl)) => {
-                    ops::validate_code_in_ecl(c, ecl, code, Some(deadline), display)
+            |code, display| {
+                let mut response = match self {
+                    Self::Members(m, url) => ops::validate_code_in_set(c, m, code, url, display),
+                    Self::InlineConstraint {
+                        expression,
+                        canonical,
+                    } => ops::validate_constraint(
+                        c,
+                        expression,
+                        code,
+                        Some(deadline),
+                        display,
+                        Some(canonical),
+                    ),
+                    Self::Ecl(Some(ecl)) => {
+                        ops::validate_code_in_ecl(c, ecl, code, Some(deadline), display)
+                    }
+                    Self::Ecl(None) => ops::validate_code(c, code, display),
+                    Self::Transient(_) => Err(FhirError::invalid("unexpected transient set")),
+                }?;
+                // Attach the identity of this alternative, not the first code
+                // supplied by the caller. Preserve result as the first item.
+                let expression = code.contains(':')
+                    && matches!(self, Self::InlineConstraint { .. } | Self::Ecl(Some(_)));
+                if expression || (pinned && version.is_some()) {
+                    let parts = response["parameter"]
+                        .as_array_mut()
+                        .expect("validation parameters");
+                    parts.extend([
+                        json!({"name":"code","valueCode":code}),
+                        json!({"name":"system","valueUri":fhir::SNOMED_SYSTEM}),
+                    ]);
+                    if let Some(release) = version {
+                        parts.push(json!({"name":"version","valueString":release}));
+                    }
                 }
-                Self::Ecl(None) => ops::validate_code(c, code, display),
-                Self::Transient(_) => Err(FhirError::invalid("unexpected transient set")),
+                Ok(response)
             },
         )
     }

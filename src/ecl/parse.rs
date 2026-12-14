@@ -29,6 +29,18 @@ const MAX_CHAIN_TERMS: usize = 10_000;
 
 /// Parse an ECL expression into an [`Expr`].
 pub fn parse(input: &str) -> Result<Expr> {
+    parse_mode(input, false)
+}
+
+/// Validate the strict grammar of an inline FHIR constraint before selecting
+/// either the indexed or general evaluation path. The CLI also accepts legacy
+/// precedence and synthetic identifiers.
+#[cfg(feature = "serve")]
+pub(crate) fn validate_inline(input: &str) -> Result<()> {
+    parse_mode(input, true).map(drop)
+}
+
+fn parse_mode(input: &str, strict: bool) -> Result<Expr> {
     let tokens = lex(input)?;
     if tokens.is_empty() {
         bail!("empty ECL expression");
@@ -37,9 +49,16 @@ pub fn parse(input: &str) -> Result<Expr> {
         tokens,
         idx: 0,
         depth: 0,
+        strict,
     };
     let e = p.parse_or()?;
     if let Some(s) = p.peek() {
+        if matches!(s.tok, Tok::Cardinality(..)) {
+            bail!(
+                "cardinality must precede an attribute or group at position {}",
+                s.pos
+            );
+        }
         bail!(
             "unexpected trailing token after expression at position {}",
             s.pos
@@ -49,6 +68,7 @@ pub fn parse(input: &str) -> Result<Expr> {
 }
 
 struct Parser {
+    strict: bool,
     tokens: Vec<Spanned>,
     idx: usize,
     depth: usize,
@@ -96,6 +116,33 @@ impl Parser {
     }
 
     fn parse_or(&mut self) -> Result<Expr> {
+        if self.strict {
+            let mut terms = vec![self.parse_refined()?];
+            let op = match self.peek_tok() {
+                Some(Tok::And) => BoolOp::And,
+                Some(Tok::Or) => BoolOp::Or,
+                Some(Tok::Minus) => BoolOp::Minus,
+                _ => return Ok(terms.pop().unwrap()),
+            };
+            while matches!(self.peek_tok(), Some(Tok::And | Tok::Or | Tok::Minus)) {
+                if !matches!(
+                    (op, self.peek_tok()),
+                    (BoolOp::And, Some(Tok::And))
+                        | (BoolOp::Or, Some(Tok::Or))
+                        | (BoolOp::Minus, Some(Tok::Minus))
+                ) || (op == BoolOp::Minus && terms.len() > 1)
+                {
+                    bail!(
+                        "parenthesise mixed boolean operators or repeated MINUS {}",
+                        self.pos_hint()
+                    );
+                }
+                self.idx += 1;
+                ensure_chain_capacity(terms.len())?;
+                terms.push(self.parse_refined()?);
+            }
+            return Ok(balance_expr(op, terms));
+        }
         let mut terms = vec![self.parse_and()?];
         while self.eat(&Tok::Or) {
             ensure_chain_capacity(terms.len())?;
@@ -126,6 +173,16 @@ impl Parser {
     }
     fn parse_refined(&mut self) -> Result<Expr> {
         let focus = self.parse_sub()?;
+        if self.peek_tok() == Some(&Tok::Dot) {
+            let mut path = vec![];
+            while self.eat(&Tok::Dot) {
+                if path.len() >= MAX_DEPTH {
+                    bail!("too many dotted attribute steps");
+                }
+                path.push(self.parse_sub()?);
+            }
+            return Ok(Expr::Dotted(Box::new(focus), path));
+        }
         Ok(if self.eat(&Tok::Colon) {
             let refinement = self.parse_refinement()?;
             Expr::Refined(Box::new(focus), refinement)
@@ -209,6 +266,8 @@ impl Parser {
             Some(Tok::Anc) => Some(Op::AncestorOf),
             Some(Tok::Child) => Some(Op::ChildOf),
             Some(Tok::Parent) => Some(Op::ParentOf),
+            Some(Tok::ChildOrSelf) => Some(Op::ChildOrSelfOf),
+            Some(Tok::ParentOrSelf) => Some(Op::ParentOrSelfOf),
             Some(Tok::Member) => Some(Op::MemberOf),
             _ => None,
         };
@@ -238,7 +297,13 @@ impl Parser {
             Some(Spanned {
                 tok: Tok::Sctid(s, term),
                 ..
-            }) => Ok(Expr::Concept(s, term)),
+            }) => {
+                #[cfg(feature = "serve")]
+                if self.strict && !crate::sctid::is_concept_id(&s) {
+                    bail!("invalid SNOMED CT concept identifier {s}");
+                }
+                Ok(Expr::Concept(s, term))
+            }
             Some(s) => bail!("expected a concept id or '*' at position {}", s.pos),
             None => bail!("unexpected end of expression; expected a concept id or '*'"),
         }
@@ -261,9 +326,22 @@ impl Parser {
         Ok(balance_refinement(true, terms))
     }
     fn parse_refine_atom(&mut self) -> Result<Refinement> {
+        if let Some(&Tok::Cardinality(min, max)) = self.peek_tok() {
+            self.idx += 1;
+            let inner = self.parse_attribute_or_group()?;
+            return Ok(Refinement::Cardinality {
+                min,
+                max,
+                inner: Box::new(inner),
+            });
+        }
+        self.parse_attribute_or_group()
+    }
+
+    fn parse_attribute_or_group(&mut self) -> Result<Refinement> {
         if self.eat(&Tok::LBrace) {
             self.enter()?;
-            let inner = self.parse_refine_and();
+            let inner = self.parse_refinement();
             self.exit();
             let inner = inner?;
             if !self.eat(&Tok::RBrace) {
@@ -352,6 +430,9 @@ mod tests {
         match expr {
             Expr::Wildcard | Expr::Concept(_, _) => 1,
             Expr::Op(_, inner) => 1 + expr_depth(inner),
+            Expr::Dotted(inner, path) => {
+                1 + expr_depth(inner).max(path.iter().map(expr_depth).max().unwrap_or_default())
+            }
             Expr::Bool(_, left, right) => 1 + expr_depth(left).max(expr_depth(right)),
             Expr::Refined(focus, refinement) => {
                 1 + expr_depth(focus).max(refinement_depth(refinement))
@@ -369,7 +450,9 @@ mod tests {
             Refinement::And(left, right) | Refinement::Or(left, right) => {
                 1 + refinement_depth(left).max(refinement_depth(right))
             }
-            Refinement::Group(inner) => 1 + refinement_depth(inner),
+            Refinement::Group(inner) | Refinement::Cardinality { inner, .. } => {
+                1 + refinement_depth(inner)
+            }
         }
     }
 

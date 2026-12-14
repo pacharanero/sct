@@ -51,6 +51,12 @@ pub fn validate_syntax(id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A canonical concept SCTID, excluding description and relationship partitions.
+#[cfg(feature = "serve")]
+pub(crate) fn is_concept_id(s: &str) -> bool {
+    is_valid_sctid(s) && !s.starts_with('0') && matches!(&s[s.len() - 3..s.len() - 1], "00" | "10")
+}
+
 /// True if `s` is a syntactically plausible, check-digit-valid SCTID: 6-18
 /// ASCII digits whose last digit is the correct Verhoeff check digit over the
 /// rest. Does not check that the concept exists in any database.

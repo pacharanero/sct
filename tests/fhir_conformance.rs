@@ -696,9 +696,20 @@ fn discovery_reports_real_release_and_supported_expansion_controls() {
     let terms: Value = serde_json::from_str(&body).unwrap();
     let parameters = terms["expansion"]["parameter"].as_array().unwrap();
     assert!(parameters.iter().any(|p| p["name"] == "activeOnly"));
-    assert!(!parameters
-        .iter()
-        .any(|p| p["name"] == "tx-resource" || p["name"] == "force-system-version"));
+    assert_eq!(terms["expansion"]["hierarchical"], true);
+    for name in [
+        "tx-resource",
+        "force-system-version",
+        "default-valueset-version",
+        "useSupplement",
+    ] {
+        assert!(
+            parameters
+                .iter()
+                .any(|p| p["name"] == name && p["documentation"].is_string()),
+            "{name}"
+        );
+    }
     let (status, body) = get(&format!(
         "{base}/$versions?_format=json&nocache=1797157104770"
     ));
@@ -886,12 +897,21 @@ fn transient_versions_are_shared_across_imports_and_batch_items() {
     }
     for (selector, control, expected) in [
         ("free", "system-version", "second"),
+        ("free", "check-system-version", "second"),
         ("fixed", "system-version", "first"),
         ("fixed", "force-system-version", "second"),
     ] {
         let (status, out) = post("expand", vec![select(selector), pin(control, "1.2.2")]);
         assert_eq!(status, 200, "{out}");
         assert_eq!(out["expansion"]["contains"][0]["code"], expected);
+        assert_eq!(
+            out["expansion"]["parameter"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == control),
+            expected == "second"
+        );
     }
     let (status, out) = post(
         "batch-validate-code",
@@ -992,6 +1012,19 @@ fn transient_abstract_flags_and_nested_property_pages() {
         )
     };
     let all = json!({"system":system});
+    let tree =
+        json!({"system":system,"filter":[{"property":"concept","op":"is-a","value":"parent"}]});
+    let (_, nested) = post("expand", tree.clone(), vec![]);
+    assert_eq!(
+        nested["expansion"]["contains"][0]["contains"][1]["code"],
+        "unknown"
+    );
+    let (_, flat) = post(
+        "expand",
+        tree,
+        vec![json!({"name":"excludeNested","valueBoolean":true})],
+    );
+    assert_eq!(flat["expansion"]["contains"][2]["code"], "unknown");
     let mut controls = vec![
         json!({"name":"property","valueString":"group"}),
         json!({"name":"excludeNested","valueBoolean":false}),
@@ -1002,8 +1035,16 @@ fn transient_abstract_flags_and_nested_property_pages() {
     assert_eq!(expansion["total"], 3);
     let parent = &expansion["contains"][0];
     assert_eq!(parent["abstract"], true);
-    assert_eq!(parent["contains"][0]["property"][0]["valueBoolean"], false);
-    assert!(parent["contains"][1].get("property").is_none());
+    assert!(expansion.get("property").is_none());
+    assert_eq!(
+        expansion["extension"][0]["url"],
+        "http://hl7.org/fhir/5.0/StructureDefinition/extension-ValueSet.expansion.property"
+    );
+    let property = &parent["contains"][0]["extension"][0];
+    assert_eq!(property["url"],"http://hl7.org/fhir/5.0/StructureDefinition/extension-ValueSet.expansion.contains.property");
+    assert_eq!(property["extension"][0]["valueCode"], "group");
+    assert_eq!(property["extension"][1]["valueBoolean"], false);
+    assert!(parent["contains"][1].get("extension").is_none());
     controls.push(json!({"name":"offset","valueInteger":1}));
     let (_, page) = post("expand", all.clone(), controls);
     assert_eq!(page["expansion"]["identifier"], expansion["identifier"]);
@@ -1032,6 +1073,1044 @@ fn transient_abstract_flags_and_nested_property_pages() {
             .unwrap()
             .iter()
             .any(|p| p["name"] == "result" && p["valueBoolean"] == allowed));
+    }
+}
+
+#[test]
+fn transient_language_precedence_and_unsupported_extensions() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:lang","caseSensitive":true,"content":"complete","status":"active","language":"en","concept":[{"code":"1","display":"Tree","designation":[{"language":"de","value":"Baum"},{"language":"fr","value":"Arbre"}]}]});
+    let post = |extension: Option<&str>, explicit: Option<&str>| {
+        let mut vs = json!({"resourceType":"ValueSet","url":"urn:trees","status":"active","language":"en","compose":{"include":[{"system":"urn:lang"}]}});
+        if let Some(name) = extension {
+            vs["compose"]["extension"] = json!([{"url":"http://hl7.org/fhir/StructureDefinition/valueset-expansion-parameter","extension":[{"url":"name","valueCode":name},{"url":"value","valueCode":"fr"}]}]);
+        }
+        let mut items = vec![
+            json!({"name":"includeDesignations","valueBoolean":true}),
+            json!({"name":"url","valueUri":"urn:trees"}),
+            json!({"name":"tx-resource","resource":vs}),
+            json!({"name":"tx-resource","resource":cs}),
+        ];
+        if let Some(lang) = explicit {
+            items.push(json!({"name":"displayLanguage","valueCode":lang}));
+        }
+        let response = agent
+            .post(format!("{base}/ValueSet/$expand"))
+            .header("Content-Type", "application/fhir+json")
+            .header("Accept-Language", "de")
+            .send(operation_parameters(items))
+            .unwrap();
+        let body: Value =
+            serde_json::from_str(&response.into_body().read_to_string().unwrap()).unwrap();
+        body
+    };
+    for (ext, explicit, display) in [
+        (None, None, "Baum"),
+        (None, Some("de,*; q=0"), "Baum"),
+        (Some("displayLanguage"), None, "Arbre"),
+        (Some("displayLanguage"), Some("en"), "Tree"),
+    ] {
+        let out = post(ext, explicit);
+        assert_eq!(out["expansion"]["contains"][0]["display"], display, "{out}");
+    }
+    let strict = post(None, Some("es, *;q=0"));
+    let member = &strict["expansion"]["contains"][0];
+    assert!(member.get("display").is_none());
+    assert_eq!(member["designation"][0]["value"], "Tree");
+    assert_eq!(
+        post(None, Some("es, *;q=2"))["resourceType"],
+        "OperationOutcome"
+    );
+    assert_eq!(
+        post(Some("unsupported"), None)["resourceType"],
+        "OperationOutcome"
+    );
+}
+
+#[test]
+fn transient_fragment_never_confirms_an_absent_code() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let post = |compose: Value, op: &str, inputs: Vec<Value>| {
+        let cs = json!({"resourceType":"CodeSystem","url":"urn:partial","content":"fragment","status":"active","caseSensitive":true,"concept":[{"code":"x"}]});
+        let vs = json!({"resourceType":"ValueSet","url":"urn:visible","status":"active","compose":compose});
+        let mut entries = vec![
+            json!({"name":"url","valueUri":"urn:visible"}),
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"tx-resource","resource":vs}),
+        ];
+        entries.extend(inputs);
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/${op}"),
+            &operation_parameters(entries),
+        )
+    };
+    let all = json!({"include":[{"system":"urn:partial"}]});
+    let (status, body) = post(all.clone(), "expand", vec![]);
+    assert_eq!(status, 200, "{body}");
+    let annotations = body["expansion"]["extension"].as_array().unwrap();
+    assert!(annotations.iter().any(|e| e["url"]
+        == "http://hl7.org/fhir/StructureDefinition/valueset-unclosed"
+        && e["valueBoolean"] == true));
+    assert!(annotations.iter().any(|e| e["valueString"]
+        .as_str()
+        .is_some_and(|v| v.contains("urn:partial"))));
+    assert!(body["expansion"]["parameter"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "used-fragment" && p["valueUri"] == "urn:partial"));
+    let coding =
+        |code: &str| json!({"name":"coding","valueCoding":{"system":"urn:partial","code":code}});
+    let (_, known) = post(all.clone(), "validate-code", vec![coding("x")]);
+    assert!(known["parameter"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == true));
+    let concept = json!({"name":"codeableConcept","valueCodeableConcept":{"coding":[{"system":"urn:partial","code":"y"}]}});
+    let code = json!({"name":"code","valueCode":"y"});
+    let cases = [
+        (
+            vec![
+                code.clone(),
+                json!({"name":"system","valueUri":"urn:partial"}),
+            ],
+            "code",
+        ),
+        (
+            vec![code, json!({"name":"inferSystem","valueBoolean":true})],
+            "code",
+        ),
+        (vec![coding("y")], "Coding.code"),
+        (vec![concept.clone()], "CodeableConcept.coding[0].code"),
+        (
+            vec![
+                concept,
+                json!({"name":"valueset-membership-only","valueBoolean":true}),
+            ],
+            "CodeableConcept.coding[0].code",
+        ),
+    ];
+    let check = |unknown: &Value, path: &str| {
+        assert_eq!(unknown["resourceType"], "OperationOutcome", "{unknown}");
+        assert!(unknown.get("parameter").is_none());
+        assert_eq!(unknown["issue"][0]["expression"][0], path);
+        assert!(unknown["issue"][0]["diagnostics"]
+            .as_str()
+            .unwrap()
+            .contains("fragment"));
+    };
+    let mut batch = vec![];
+    for (inputs, path) in &cases {
+        let (status, unknown) = post(all.clone(), "validate-code", inputs.clone());
+        assert_eq!(status, 400);
+        check(&unknown, path);
+        batch.push(json!({"name":"validation","resource":{"resourceType":"Parameters","parameter":inputs}}));
+    }
+    batch.push(json!({"name":"validation","resource":{"resourceType":"Parameters","parameter":[coding("x")]}}));
+    let (status, results) = post(all, "batch-validate-code", batch);
+    assert_eq!(status, 200, "{results}");
+    for (index, (_, path)) in cases.iter().enumerate() {
+        check(&results["parameter"][index]["resource"], path);
+    }
+    assert_eq!(results["parameter"][cases.len()]["resource"], known);
+    assert_eq!(
+        post(
+            json!({"include":[{"system":"urn:partial"}],"exclude":[{"system":"urn:partial"}]}),
+            "expand",
+            vec![]
+        )
+        .0,
+        400
+    );
+}
+
+#[test]
+fn transient_translation_preserves_direction_and_rejects_unsafe_edges() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = |url: &str, code: &str| json!({"resourceType":"CodeSystem","url":url,"status":"active","content":"complete","caseSensitive":true,"concept":[{"code":code}]});
+    let map = json!({"resourceType":"ConceptMap","url":"urn:map","version":"1","status":"active","group":[{"source":"urn:from","target":"urn:to","element":[{"code":"a","target":[{"code":"b","equivalence":"narrower"}]}]}]});
+    let post = |reverse: bool, maps: Vec<Value>| {
+        let mut params = vec![
+            json!({"name":"sourceSystem","valueUri":"urn:from"}),
+            json!({"name":"targetSystem","valueUri":"urn:to"}),
+            if reverse {
+                json!({"name":"targetCode","valueCode":"b"})
+            } else {
+                json!({"name":"sourceCode","valueCode":"a"})
+            },
+        ];
+        for r in maps
+            .into_iter()
+            .chain([cs("urn:from", "a"), cs("urn:to", "b")])
+        {
+            params.push(json!({"name":"tx-resource","resource":r}));
+        }
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ConceptMap/$translate"),
+            &operation_parameters(params),
+        )
+    };
+    for reverse in [false, true] {
+        let (status, result) = post(reverse, vec![map.clone()]);
+        assert_eq!(status, 200, "{result}");
+        let parts = result["parameter"][0]["part"].as_array().unwrap();
+        assert!(parts
+            .iter()
+            .any(|p| p["name"] == "concept" && p["valueCoding"]["code"] == "b"));
+        assert!(parts.iter().any(|p| p["valueCode"] == "narrower"));
+        assert_eq!(
+            parts
+                .iter()
+                .any(|p| p["name"] == "source" && p["valueCoding"]["code"] == "a"),
+            reverse
+        );
+    }
+    assert_eq!(post(false, vec![map.clone(), map.clone()]).0, 400);
+    let mut conditional = map.clone();
+    conditional["group"][0]["element"][0]["target"][0]["dependsOn"] =
+        json!([{"property":"urn:condition","value":"required"}]);
+    assert_eq!(post(false, vec![conditional]).0, 400);
+    let mut scoped = map;
+    scoped["sourceUri"] = json!("urn:empty");
+    let empty = json!({"resourceType":"ValueSet","url":"urn:empty","status":"active","compose":{"include":[{"system":"urn:from"}],"exclude":[{"system":"urn:from"}]}});
+    assert_eq!(post(true, vec![scoped, empty]).0, 400);
+}
+
+#[test]
+fn transient_inline_fragments_are_private_to_the_owner() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:letters","content":"complete","status":"active","caseSensitive":true,"concept":[{"code":"a"},{"code":"b"}]});
+    let child = json!({"resourceType":"ValueSet","id":"one","status":"active","compose":{"include":[{"system":"urn:letters","concept":[{"code":"b"}]}]}});
+    let mut vs = json!({"resourceType":"ValueSet","status":"active","contained":[child],"compose":{"include":[{"valueSet":["#one"]}]}});
+    let post = |v: &Value| {
+        let entries = vec![
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"valueSet","resource":v}),
+        ];
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$expand"),
+            &operation_parameters(entries),
+        )
+    };
+    let (status, body) = post(&vs);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["expansion"]["total"], 1);
+    assert_eq!(body["expansion"]["contains"][0]["code"], "b");
+    vs["contained"] = json!([child, child]);
+    assert_eq!(post(&vs).0, 400);
+    vs.as_object_mut().unwrap().remove("contained");
+    assert_eq!(post(&vs).0, 400);
+}
+
+#[test]
+fn transient_historical_designations_cannot_become_the_preferred_display() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let status = |s: &str| json!([{"url":"http://hl7.org/fhir/StructureDefinition/structuredefinition-standards-status","valueCode":s}]);
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:terms","status":"active","content":"complete","language":"en","caseSensitive":true,"concept":[{"code":"x","display":"Current","extension":status("deprecated"),"designation":[{"language":"es","value":"Anterior","extension":status("withdrawn")}]}]});
+    let post = |path: &str, mut entries: Vec<Value>| {
+        entries.push(json!({"name":"tx-resource","resource":cs}));
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/{path}"),
+            &operation_parameters(entries),
+        )
+    };
+    let (http, result) = post(
+        "CodeSystem/$validate-code",
+        vec![
+            json!({"name":"coding","valueCoding":{"system":"urn:terms","code":"x","display":"Anterior"}}),
+        ],
+    );
+    assert_eq!(http, 200, "{result}");
+    let parts = result["parameter"].as_array().unwrap();
+    assert!(parts
+        .iter()
+        .any(|p| p["name"] == "display" && p["valueString"] == "Current"));
+    assert!(parts
+        .iter()
+        .any(|p| p["name"] == "status" && p["valueCode"] == "deprecated"));
+    assert!(result.to_string().contains("INACTIVE_DISPLAY_FOUND"));
+    let (_, exp) = post(
+        "ValueSet/$expand",
+        vec![
+            json!({"name":"url","valueUri":"urn:set"}),
+            json!({"name":"tx-resource","resource":{"resourceType":"ValueSet","status":"active","url":"urn:set","compose":{"include":[{"system":"urn:terms"}]}}}),
+            json!({"name":"includeDesignations","valueBoolean":true}),
+            json!({"name":"displayLanguage","valueCode":"es"}),
+        ],
+    );
+    let item = &exp["expansion"]["contains"][0];
+    assert_eq!(item["display"], "Current");
+    assert_eq!(item["designation"][0]["extension"], status("withdrawn"));
+    let (http, bad) = post(
+        "CodeSystem/$validate-code",
+        vec![
+            json!({"name":"coding","valueCoding":{"system":"urn:extra","code":"x"}}),
+            json!({"name":"tx-resource","resource":{"resourceType":"CodeSystem","status":"active","url":"urn:extra","content":"supplement","supplements":"urn:terms"}}),
+        ],
+    );
+    assert_eq!(http, 200, "{bad}");
+    assert!(bad["parameter"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == false));
+    assert!(bad.to_string().contains("CODESYSTEM_CS_NO_SUPPLEMENT"));
+}
+
+#[test]
+fn transient_code_system_operations_use_only_the_selected_definition() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:tree","version":"1","name":"Tree","status":"active","content":"complete","caseSensitive":true,"language":"en","concept":[{"code":"root","concept":[{"code":"leaf","display":"Leaf","definition":"Terminal node"}]}]});
+    let post = |op: &str, code: &str, version: &str| {
+        let entries = vec![
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"coding","valueCoding":{"system":"urn:tree","code":code,"version":version}}),
+        ];
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/CodeSystem/${op}"),
+            &operation_parameters(entries),
+        )
+    };
+    let (status, body) = post("lookup", "leaf", "1");
+    assert_eq!(status, 200, "{body}");
+    let parts = body["parameter"].as_array().unwrap();
+    assert!(parts
+        .iter()
+        .any(|p| p["name"] == "definition" && p["valueString"] == "Terminal node"));
+    assert!(parts.iter().any(|p| p["name"] == "property"
+        && p["part"][0]["valueCode"] == "parent"
+        && p["part"][1]["valueCode"] == "root"));
+    assert_eq!(post("lookup", "leaf", "2").0, 400);
+    assert_eq!(post("lookup", "unknown", "1").0, 404);
+    for (code, expected) in [("leaf", true), ("unknown", false)] {
+        let (status, body) = post("validate-code", code, "1");
+        assert_eq!(status, 200, "{body}");
+        assert!(body["parameter"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == expected));
+        assert!(!body.to_string().contains("not-in-vs"));
+    }
+}
+
+#[test]
+fn transient_unpaged_expansion_never_returns_a_partial_set() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let post = |size: usize, mut entries: Vec<Value>| {
+        let codes = (0..size)
+            .map(|i| json!({"code":format!("x{i}"),"definition":format!("Definition {i}")}))
+            .collect::<Vec<_>>();
+        entries.extend([json!({"name":"url","valueUri":"urn:set"}),json!({"name":"tx-resource","resource":{"resourceType":"ValueSet","url":"urn:set","status":"active","compose":{"include":[{"system":"urn:items"}]}}}),json!({"name":"tx-resource","resource":{"resourceType":"CodeSystem","url":"urn:items","caseSensitive":true,"content":"complete","status":"active","concept":codes}})]);
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$expand"),
+            &operation_parameters(entries),
+        )
+    };
+    let (status, full) = post(1000, vec![]);
+    assert_eq!(status, 200);
+    assert_eq!(
+        full["expansion"]["contains"].as_array().unwrap().len(),
+        1000
+    );
+    let (status, refused) = post(1001, vec![]);
+    assert_eq!(status, 403);
+    assert_eq!(refused["issue"][0]["code"], "too-costly");
+    assert!(refused.get("expansion").is_none());
+    let (status, last) = post(
+        1001,
+        vec![
+            json!({"name":"count","valueInteger":1}),
+            json!({"name":"offset","valueInteger":1000}),
+            json!({"name":"property","valueString":"definition"}),
+        ],
+    );
+    assert_eq!(status, 200);
+    assert_eq!(last["expansion"]["total"], 1001);
+    assert_eq!(
+        last["expansion"]["contains"][0]["extension"][0]["extension"][1]["valueString"],
+        "Definition 1000"
+    );
+}
+
+#[test]
+fn transient_whole_value_filters_agree_and_reject_malformed_constraints() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:labels","status":"active","caseSensitive":true,"content":"complete","property":[{"code":"tag","type":"code","uri":"urn:tag"}],"concept":[{"code":"a1","property":[{"code":"tag","valueCode":"red"}]},{"code":"a12","property":[{"code":"tag","valueCode":"reddish"}]},{"code":"b"}]});
+    let post = |filters: Value, code: Option<&str>| {
+        let vs = json!({"resourceType":"ValueSet","url":"urn:filtered","status":"active","compose":{"include":[{"system":"urn:labels","filter":filters}]}});
+        let mut entries = vec![
+            json!({"name":"url","valueUri":"urn:filtered"}),
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"tx-resource","resource":vs}),
+        ];
+        let operation = if let Some(code) = code {
+            entries
+                .push(json!({"name":"coding","valueCoding":{"system":"urn:labels","code":code}}));
+            "validate-code"
+        } else {
+            "expand"
+        };
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/${operation}"),
+            &operation_parameters(entries),
+        )
+    };
+    let filter = json!({"property":"code","op":"regex","value":"a[0-9]|b"});
+    for op in ["=", "regex"] {
+        let filters = json!([filter,{"property":"tag","op":op,"value":"red"}]);
+        let (status, page) = post(filters.clone(), None);
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["expansion"]["total"], 1);
+        assert_eq!(page["expansion"]["contains"][0]["code"], "a1");
+        for (code, expected) in [("a1", true), ("a12", false), ("b", false)] {
+            let (_, body) = post(filters.clone(), Some(code));
+            assert!(body["parameter"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "result" && p["valueBoolean"] == expected));
+        }
+    }
+    let (_, body) = post(json!([filter,{"property":"tag","op":"="}]), None);
+    assert_eq!(
+        body["issue"][0]["expression"][0],
+        "ValueSet.compose.include[0].filter[1]"
+    );
+    assert_eq!(
+        post(json!([{"property":"code","op":"regex","value":"["}]), None).0,
+        400
+    );
+    assert_eq!(post(json!(vec![filter; 17]), None).0, 403);
+}
+
+#[test]
+fn transient_default_language_fallback_is_explicit() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:lang","status":"active","content":"complete","caseSensitive":true,"language":"en","concept":[{"code":"a","display":"Tree","designation":[{"language":"en","value":"Sapling"},{"language":"fr","value":"Arbre"}]}]});
+    let vs = json!({"resourceType":"ValueSet","url":"urn:set","status":"active","compose":{"include":[{"system":"urn:lang"}]}});
+    for (language, text, result, severity) in [
+        ("de", "Tree", true, "information"),
+        ("de", "Sapling", true, "information"),
+        ("de", "Arbre", false, "error"),
+        ("fr", "Tree", false, "error"),
+    ] {
+        let entries = vec![
+            json!({"name":"url","valueUri":"urn:set"}),
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"tx-resource","resource":vs}),
+            json!({"name":"displayLanguage","valueCode":language}),
+            json!({"name":"codeableConcept","valueCodeableConcept":{"coding":[{"system":"urn:lang","code":"a","display":text}]}}),
+        ];
+        let (status, body) = fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$validate-code"),
+            &operation_parameters(entries),
+        );
+        assert_eq!(status, 200, "{body}");
+        let parts = body["parameter"].as_array().unwrap();
+        assert!(parts
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == result));
+        let issue = &parts.iter().find(|p| p["name"] == "issues").unwrap()["resource"]["issue"][0];
+        assert_eq!(issue["severity"], severity);
+        assert_eq!(issue["expression"][0], "CodeableConcept.coding[0].display");
+    }
+}
+
+#[test]
+fn transient_missing_dependency_never_uses_partial_membership() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:letters","version":"1","content":"complete","status":"active","caseSensitive":true,"concept":[{"code":"a","display":"Alpha"}]});
+    for missing in [
+        json!({"valueSet":["urn:missing"]}),
+        json!({"system":"urn:letters","version":"2"}),
+    ] {
+        let vs = json!({"resourceType":"ValueSet","url":"urn:partial","status":"active","compose":{"include":[{"system":"urn:letters"}],"exclude":[missing]}});
+        let mut entries = vec![
+            json!({"name":"url","valueUri":"urn:partial"}),
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"tx-resource","resource":vs}),
+        ];
+        let post = |op: &str, params| {
+            fhir_request(
+                &agent,
+                "POST",
+                &format!("{base}/ValueSet/${op}"),
+                &operation_parameters(params),
+            )
+        };
+        let (status, error) = post("expand", entries.clone());
+        assert!(matches!(status, 400 | 404));
+        assert_eq!(error["resourceType"], "OperationOutcome");
+        let coding = json!({"name":"coding","valueCoding":{"system":"urn:letters","version":"1","code":"a"}});
+        let mut batch = entries.clone();
+        batch.push(json!({"name":"validation","resource":{"resourceType":"Parameters","parameter":[coding]}}));
+        entries.push(coding);
+        let (status, body) = post("validate-code", entries);
+        assert_eq!(status, 200, "{body}");
+        let (status, batched) = post("batch-validate-code", batch);
+        assert_eq!(status, 200, "{batched}");
+        assert_eq!(batched["parameter"][0]["resource"], body);
+        let parts = body["parameter"].as_array().unwrap();
+        assert!(parts
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == false));
+        assert!(parts
+            .iter()
+            .any(|p| p["name"] == "issues" && p["resource"]["issue"][0]["code"] == "not-found"));
+    }
+}
+
+#[test]
+fn transient_unknown_system_preserves_the_failed_coding_path() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let post = |system: &str| {
+        let params = vec![
+            json!({"name":"url","valueUri":"urn:set"}),
+            json!({"name":"tx-resource","resource":{"resourceType":"ValueSet","url":"urn:set","status":"active","compose":{"include":[{"system":"urn:known"}]}}}),
+            json!({"name":"tx-resource","resource":{"resourceType":"CodeSystem","url":"urn:known","status":"active","caseSensitive":true,"content":"complete","concept":[{"code":"x"}]}}),
+            json!({"name":"codeableConcept","valueCodeableConcept":{"coding":[{"system":"urn:known","code":"x"},{"system":system,"code":"x"}]}}),
+        ];
+        let (status, body) = fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$validate-code"),
+            &operation_parameters(params),
+        );
+        assert_eq!(status, 200, "{body}");
+        body
+    };
+    for (system, kind) in [("urn:missing", "not-found"), ("urn:set", "invalid-data")] {
+        let body = post(system);
+        let parts = body["parameter"].as_array().unwrap();
+        assert!(parts
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == false));
+        assert_eq!(
+            parts
+                .iter()
+                .any(|p| p["name"] == "x-unknown-system" && p["valueCanonical"] == system),
+            kind == "not-found"
+        );
+        let issues = parts.iter().find(|p| p["name"] == "issues").unwrap()["resource"]["issue"]
+            .as_array()
+            .unwrap();
+        assert!(issues
+            .iter()
+            .any(|i| i["details"]["coding"][0]["code"] == kind
+                && i["expression"][0] == "CodeableConcept.coding[1].system"));
+    }
+}
+
+#[test]
+fn transient_full_validation_checks_alternatives_outside_the_composition() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = |system: &str| json!({"resourceType":"CodeSystem","url":system,"version":"1","status":"active","content":"complete","caseSensitive":true,"concept":[{"code":"ok","display":"Valid"}]});
+    let vs = json!({"resourceType":"ValueSet","url":"urn:one","status":"active","compose":{"include":[{"system":"urn:a"}]}});
+    for (code, display, bad_field) in [
+        ("ok", "Valid", None),
+        ("unknown", "Valid", Some("code")),
+        ("ok", "Wrong", Some("display")),
+    ] {
+        let cc = json!({"coding":[{"system":"urn:a","code":"ok"},{"system":"urn:b","code":code,"display":display}]});
+        let params = vec![
+            json!({"name":"url","valueUri":"urn:one"}),
+            json!({"name":"tx-resource","resource":vs}),
+            json!({"name":"tx-resource","resource":cs("urn:a")}),
+            json!({"name":"tx-resource","resource":cs("urn:b")}),
+            json!({"name":"codeableConcept","valueCodeableConcept":cc}),
+        ];
+        let (http, out) = fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$validate-code"),
+            &operation_parameters(params),
+        );
+        assert_eq!(http, 200, "{out}");
+        let parts = out["parameter"].as_array().unwrap();
+        assert!(
+            parts
+                .iter()
+                .any(|p| p["name"] == "result" && p["valueBoolean"] == bad_field.is_none()),
+            "{out}"
+        );
+        if let Some(field) = bad_field {
+            let errors = parts.iter().find(|p| p["name"] == "issues").unwrap()["resource"]["issue"]
+                .as_array()
+                .unwrap();
+            assert!(errors.iter().any(|i| i["severity"] == "error"
+                && i["expression"][0] == format!("CodeableConcept.coding[1].{field}")));
+        }
+    }
+}
+
+#[test]
+fn transient_membership_only_keeps_coding_identity_and_version() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let post = |subject: Value, membership: bool| {
+        let cs = json!({"resourceType":"CodeSystem","url":"urn:a","version":"1","status":"active","caseSensitive":true,"content":"complete","concept":[{"code":"x","display":"Correct"}]});
+        let vs = json!({"resourceType":"ValueSet","url":"urn:test","status":"active","compose":{"include":[{"system":"urn:a","version":"1"}]}});
+        let params = vec![
+            json!({"name":"url","valueUri":"urn:test"}),
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"tx-resource","resource":vs}),
+            json!({"name":"valueset-membership-only","valueBoolean":membership}),
+            subject,
+        ];
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$validate-code"),
+            &operation_parameters(params),
+        )
+    };
+    let single = json!({"name":"coding","valueCoding":{"code":"x"}});
+    let (status, missing) = post(single.clone(), false);
+    assert_eq!(status, 200, "{missing}");
+    assert!(missing.to_string().contains("Coding.code"));
+    assert!(missing["parameter"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == false));
+    assert_eq!(post(single, true).0, 400);
+    for (version, only, expected) in [("1", false, false), ("1", true, true), ("2", true, false)] {
+        let cc = json!({"coding":[{"system":"urn:b","code":"x"},{"system":"urn:a","version":version,"code":"x","display":"Incorrect"}]});
+        let (status, out) = post(
+            json!({"name":"codeableConcept","valueCodeableConcept":cc}),
+            only,
+        );
+        assert_eq!(status, 200, "{out}");
+        let parts = out["parameter"].as_array().unwrap();
+        assert!(
+            parts
+                .iter()
+                .any(|p| p["name"] == "result" && p["valueBoolean"] == expected),
+            "{out}"
+        );
+        assert!(parts.iter().any(|p| p["valueCodeableConcept"] == cc));
+        if only && !expected {
+            assert!(out.to_string().contains("CodeableConcept.coding[1].code"));
+        }
+    }
+}
+
+#[test]
+fn transient_validation_controls_require_unambiguous_membership() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let post = |code: &str, mut params: Vec<Value>| {
+        let vs = json!({"resourceType":"ValueSet","url":"urn:both","status":"active","compose":{"include":[{"system":"urn:a"},{"system":"urn:b"}]}});
+        params.extend([
+            json!({"name":"url","valueUri":"urn:both"}),
+            json!({"name":"tx-resource","resource":vs}),
+            json!({"name":"code","valueCode":code}),
+            json!({"name":"inferSystem","valueBoolean":true}),
+        ]);
+        for system in ["urn:a", "urn:b"] {
+            let mut concepts = vec![json!({"code":"shared"})];
+            if system == "urn:a" {
+                concepts.push(json!({"code":"old","display":"Old","property":[{"code":"inactive","valueBoolean":true}]}));
+            }
+            params.push(json!({"name":"tx-resource","resource":{"resourceType":"CodeSystem","url":system,"status":"active","caseSensitive":true,"content":"complete","concept":concepts}}));
+        }
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$validate-code"),
+            &operation_parameters(params),
+        )
+    };
+    let (status, ambiguous) = post("shared", vec![]);
+    assert_eq!(status, 200, "{ambiguous}");
+    let parts = ambiguous["parameter"].as_array().unwrap();
+    assert!(parts.iter().all(|p| p["name"] != "system"));
+    assert!(parts
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == false));
+    assert!(ambiguous.to_string().contains("cannot-infer"));
+    assert_eq!(
+        post("old", vec![json!({"name":"system","valueUri":"urn:a"})]).0,
+        400
+    );
+    for (active, lenient, expected) in [
+        (false, false, false),
+        (false, true, true),
+        (true, true, false),
+    ] {
+        let (status, body) = post(
+            "old",
+            vec![
+                json!({"name":"activeOnly","valueBoolean":active}),
+                json!({"name":"lenient-display-validation","valueBoolean":lenient}),
+                json!({"name":"display","valueString":"wrong"}),
+            ],
+        );
+        assert_eq!(status, 200, "{body}");
+        let params = body["parameter"].as_array().unwrap();
+        assert!(params
+            .iter()
+            .any(|p| p["name"] == "system" && p["valueUri"] == "urn:a"));
+        assert!(params
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == expected));
+    }
+    let (_, body) = post("missing", vec![]);
+    assert!(body["parameter"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == false));
+}
+
+#[test]
+fn transient_case_folding_is_system_scoped_and_unambiguous() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let system = "urn:case";
+    let cs = json!({"resourceType":"CodeSystem","url":system,"status":"active","content":"complete","caseSensitive":false,
+        "concept":[{"code":"Root","concept":[{"code":"Child"},{"code":"Sibling"}]}]});
+    let vs = json!({"resourceType":"ValueSet","url":"urn:letters","status":"active","compose":{
+        "include":[{"system":system,"filter":[{"property":"concept","op":"descendent-of","value":"ROOT"}]}],
+        "exclude":[{"system":system,"concept":[{"code":"sibling"}]}]}});
+    let post = |cs: &Value, code: Option<&str>| {
+        let mut params = vec![
+            json!({"name":"url","valueUri":"urn:letters"}),
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"tx-resource","resource":vs}),
+        ];
+        let op = if let Some(code) = code {
+            params.push(json!({"name":"coding","valueCoding":{"system":system,"code":code}}));
+            "validate-code"
+        } else {
+            "expand"
+        };
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/${op}"),
+            &operation_parameters(params),
+        )
+    };
+    let (status, page) = post(&cs, None);
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["expansion"]["total"], 1);
+    assert_eq!(page["expansion"]["contains"][0]["code"], "Child");
+    for (code, canonical, expected) in [("cHILD", "Child", true), ("SIBLING", "Sibling", false)] {
+        let (_, body) = post(&cs, Some(code));
+        let params = body["parameter"].as_array().unwrap();
+        assert!(params
+            .iter()
+            .any(|p| p["name"] == "code" && p["valueCode"] == code));
+        assert!(params
+            .iter()
+            .any(|p| p["name"] == "normalized-code" && p["valueCode"] == canonical));
+        assert!(params
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == expected));
+    }
+    let mut ambiguous = cs.clone();
+    ambiguous["concept"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"code":"child"}));
+    assert_eq!(post(&ambiguous, None).0, 400);
+    let mut exact = cs;
+    exact["caseSensitive"] = json!(true);
+    assert_eq!(post(&exact, None).0, 400);
+}
+
+#[test]
+fn transient_search_filters_members_before_paging() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:local","content":"complete","status":"active","caseSensitive":true,"concept":[
+        {"code":"a","display":"Other"},{"code":"b","display":"Test result"},{"code":"c","designation":[{"language":"en","value":"Test report"}]},{"code":"test-d"},{"code":"test-excluded"}]});
+    let vs = json!({"resourceType":"ValueSet","url":"urn:results","status":"draft","compose":{"include":[{"system":"urn:local"}],"exclude":[{"system":"urn:local","concept":[{"code":"test-excluded"}]}]}});
+    let post = |text: &str, offset: usize, count: usize| {
+        let params = vec![
+            json!({"name":"url","valueUri":"urn:results"}),
+            json!({"name":"tx-resource","resource":cs}),
+            json!({"name":"tx-resource","resource":vs}),
+            json!({"name":"filter","valueString":text}),
+            json!({"name":"offset","valueInteger":offset}),
+            json!({"name":"count","valueInteger":count}),
+        ];
+        let (status, body) = fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$expand"),
+            &operation_parameters(params),
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["status"], "draft");
+        body
+    };
+    let page = post("TEST", 1, 1);
+    assert_eq!(page["expansion"]["total"], 3);
+    assert_eq!(page["expansion"]["contains"][0]["code"], "c");
+    let totals = post("test", 0, 0);
+    assert!(totals["expansion"].get("contains").is_none());
+    assert_eq!(
+        totals["expansion"]["identifier"],
+        page["expansion"]["identifier"]
+    );
+    let empty = post("excluded", 0, 5);
+    assert_eq!(empty["expansion"]["total"], 0);
+    assert_ne!(
+        empty["expansion"]["identifier"],
+        page["expansion"]["identifier"]
+    );
+}
+
+#[test]
+fn transient_supplements_are_additive_and_version_bound() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:base","version":"1","language":"en","status":"active","caseSensitive":true,"content":"complete","concept":[{"code":"x","display":"Tree"}]});
+    let vs = json!({"resourceType":"ValueSet","url":"urn:trees","status":"active","compose":{"include":[{"system":"urn:base"}]}});
+    let supplement = json!({"resourceType":"CodeSystem","status":"active","url":"urn:extra","version":"2","content":"supplement","supplements":"urn:base|1","property":[{"code":"score","type":"integer","uri":"urn:score"}],"concept":[{"code":"x","designation":[{"language":"de","value":"Baum"}],"property":[{"code":"score","valueInteger":12}]}]});
+    let post = |op: &str, s: &Value| {
+        let mut params = vec![
+            json!({"name":"url","valueUri":"urn:trees"}),
+            json!({"name":"useSupplement","valueCanonical":"urn:extra|2"}),
+            json!({"name":"displayLanguage","valueCode":"de"}),
+        ];
+        for r in [&cs, &vs, s] {
+            params.push(json!({"name":"tx-resource","resource":r}));
+        }
+        params.push(if op == "expand" {
+            json!({"name":"property","valueString":"score"})
+        } else {
+            json!({"name":"coding","valueCoding":{"system":"urn:base","code":"x","display":"Baum"}})
+        });
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/${op}"),
+            &operation_parameters(params),
+        )
+    };
+    let (status, body) = post("expand", &supplement);
+    assert_eq!(status, 200, "{body}");
+    let member = &body["expansion"]["contains"][0];
+    assert_eq!(member["display"], "Baum");
+    assert_eq!(member["extension"][0]["extension"][1]["valueInteger"], 12);
+    let (_, checked) = post("validate-code", &supplement);
+    assert!(checked["parameter"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == true));
+    for (path, value) in [
+        ("/supplements", "urn:base|0"),
+        ("/concept/0/code", "new"),
+        ("/property/0/code", "inactive"),
+    ] {
+        let mut bad = supplement.clone();
+        *bad.pointer_mut(path).unwrap() = json!(value);
+        assert_eq!(post("validate-code", &bad).0, 400);
+    }
+}
+
+#[test]
+fn transient_deprecation_warns_without_removing_membership() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = json!({"resourceType":"CodeSystem","url":"urn:status","status":"draft","caseSensitive":true,"content":"complete","concept":[{"code":"old"}]});
+    let vs = json!({"resourceType":"ValueSet","url":"urn:old","status":"active","compose":{"include":[{"system":"urn:status","concept":[{"code":"old","extension":[{"url":"http://hl7.org/fhir/StructureDefinition/valueset-deprecated","valueCode":"true"}]}]}]}});
+    let entries = vec![
+        json!({"name":"url","valueUri":"urn:old"}),
+        json!({"name":"tx-resource","resource":cs}),
+        json!({"name":"tx-resource","resource":vs}),
+        json!({"name":"coding","valueCoding":{"system":"urn:status","code":"old"}}),
+    ];
+    let (status, expanded) = fhir_request(
+        &agent,
+        "POST",
+        &format!("{base}/ValueSet/$expand"),
+        &operation_parameters(entries[..3].to_vec()),
+    );
+    assert_eq!(status, 200, "{expanded}");
+    assert_eq!(
+        expanded["expansion"]["contains"][0]["extension"],
+        vs["compose"]["include"][0]["concept"][0]["extension"]
+    );
+    let (status, out) = fhir_request(
+        &agent,
+        "POST",
+        &format!("{base}/ValueSet/$validate-code"),
+        &operation_parameters(entries),
+    );
+    assert_eq!(status, 200, "{out}");
+    let parts = out["parameter"].as_array().unwrap();
+    assert!(parts
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == true));
+    let issues = parts.iter().find(|p| p["name"] == "issues").unwrap()["resource"]["issue"]
+        .as_array()
+        .unwrap();
+    for (level, word) in [("warning", "deprecated"), ("information", "draft")] {
+        assert!(issues.iter().any(
+            |i| i["severity"] == level && i["details"]["text"].as_str().unwrap().contains(word)
+        ));
+    }
+}
+
+#[test]
+fn transient_core_imports_respect_supplied_identities_and_versions() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let canonical = "http://hl7.org/fhir/ValueSet/administrative-gender";
+    let system = "http://hl7.org/fhir/administrative-gender";
+    let expand = |import: &str, extra: Option<Value>| {
+        let vs = json!({"resourceType":"ValueSet","url":"urn:test:subset","status":"active","compose":{"include":[{"valueSet":[import]}],"exclude":[{"system":system,"concept":[{"code":"unknown"}]}]}});
+        let mut params = vec![
+            json!({"name":"url","valueUri":"urn:test:subset"}),
+            json!({"name":"tx-resource","resource":vs}),
+        ];
+        if let Some(r) = extra {
+            params.push(json!({"name":"tx-resource","resource":r}));
+        }
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$expand"),
+            &operation_parameters(params),
+        )
+    };
+    let (status, result) = expand(canonical, None);
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["expansion"]["total"], 3);
+    assert!(!codes(&result).iter().any(|c| c == "unknown"));
+    assert_ne!(expand(&format!("{canonical}|9.9"), None).0, 200);
+    let shadow = json!({"resourceType":"CodeSystem","status":"active","url":system,"version":"9.9","caseSensitive":true,"content":"complete","concept":[{"code":"x"}]});
+    assert_ne!(expand(canonical, Some(shadow)).0, 200);
+    let (status, result) = expand(canonical, None);
+    assert_eq!(status, 200);
+    assert_eq!(result["expansion"]["total"], 3);
+}
+
+#[test]
+fn transient_whole_release_difference_can_be_version_specific() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let system = "urn:test:editions";
+    let release = |version: &str, extra: &str| json!({"resourceType":"CodeSystem","url":system,"version":version,"status":"active","content":"complete","caseSensitive":true,"concept":[{"code":"common"},{"code":extra}]});
+    for (explicit, expected) in [(false, 1), (true, 2)] {
+        let mut vs = json!({"resourceType":"ValueSet","url":"urn:test:diff","status":"active","compose":{"include":[{"system":system,"version":"2.0.0"}],"exclude":[{"system":system,"version":"1.0.0"}]}});
+        if explicit {
+            vs["compose"]["extension"] = json!([{"url":"http://hl7.org/fhir/StructureDefinition/valueset-expansion-parameter","extension":[{"url":"name","valueCode":"versionsMatch"},{"url":"value","valueString":"false"}]}]);
+        }
+        let mut params = vec![json!({"name":"url","valueUri":"urn:test:diff"})];
+        for r in [vs, release("1.0.0", "old"), release("2.0.0", "new")] {
+            params.push(json!({"name":"tx-resource","resource":r}));
+        }
+        let (status, result) = fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$expand"),
+            &operation_parameters(params),
+        );
+        assert_eq!(status, 200, "{result}");
+        assert_eq!(result["expansion"]["total"], expected);
+        assert!(codes(&result).iter().any(|c| c == "new"));
+    }
+}
+
+#[test]
+fn transient_merge_is_explicit_and_exclusions_stay_in_system() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let cs = |system: &str, v: &str| json!({"resourceType":"CodeSystem","url":system,"status":"active","caseSensitive":true,"content":"complete","version":v,"concept":[{"code":"x","display":v}]});
+    for (merge, exclude, count) in [
+        (false, true, 2),
+        (true, true, 1),
+        (true, false, 2),
+        (false, false, 3),
+    ] {
+        let mut vs = json!({"resourceType":"ValueSet","url":"urn:merged","status":"active","compose":{
+            "extension":[{"url":"http://hl7.org/fhir/StructureDefinition/valueset-expansion-parameter","extension":[{"url":"name","valueCode":"versionsMatch"},{"url":"value","valueString":merge.to_string()}]}],
+            "include":[{"system":"urn:a","version":"1.9.0"},{"system":"urn:a","version":"1.10.0"},{"system":"urn:b"}]}});
+        if exclude {
+            vs["compose"]["exclude"] = json!([{"system":"urn:a","version":"1.9.0"}]);
+        }
+        let mut params = vec![json!({"name":"url","valueUri":"urn:merged"})];
+        for r in [
+            vs,
+            cs("urn:a", "1.10.0"),
+            cs("urn:a", "1.9.0"),
+            cs("urn:b", "1.0.0"),
+        ] {
+            params.push(json!({"name":"tx-resource","resource":r}));
+        }
+        let (status, body) = fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$expand"),
+            &operation_parameters(params),
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["expansion"]["total"], count);
+        let entries = body["expansion"]["contains"].as_array().unwrap();
+        assert_eq!(entries.last().unwrap()["system"], "urn:b");
+        if count >= 2 {
+            assert_eq!(entries[0]["version"], "1.10.0");
+        }
+        if count == 3 {
+            assert_eq!(entries[1]["version"], "1.9.0");
+        }
     }
 }
 
@@ -1069,6 +2148,54 @@ fn transient_overloaded_codes_keep_versions_and_alternatives_separate() {
         )
     };
     let pin = json!({"name":"default-valueset-version","valueCanonical":"urn:versions|1.0.0"});
+    let (status, missing) = post(
+        "expand",
+        vec![json!({"name":"valueSetVersion","valueString":"3.0.0"})],
+    );
+    assert_eq!(status, 404);
+    assert_eq!(
+        missing["issue"][0]["details"]["coding"][0]["code"],
+        "not-found"
+    );
+    assert!(missing["issue"][0]["details"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("urn:versions|3.0.0"));
+    let check = json!({"name":"check-system-version","valueCanonical":"urn:overloaded|1.8.x"});
+    let (status, refused) = post("expand", vec![check.clone()]);
+    assert_eq!(status, 400);
+    assert_eq!(
+        refused["issue"][0]["details"]["coding"][0]["code"],
+        "version-error"
+    );
+    let (status, checked) = post(
+        "validate-code",
+        vec![
+            check,
+            json!({"name":"codeableConcept","valueCodeableConcept":{"coding":[{"system":system,"version":"1.8.0","code":"x"}]}}),
+        ],
+    );
+    assert_eq!(status, 200, "{checked}");
+    let parts = checked["parameter"].as_array().unwrap();
+    assert!(parts
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == false));
+    assert!(parts
+        .iter()
+        .any(|p| p["name"] == "x-caused-by-unknown-system"
+            && p["valueCanonical"] == "urn:overloaded|1.8.0"));
+    let issues = parts.iter().find(|p| p["name"] == "issues").unwrap()["resource"]["issue"]
+        .as_array()
+        .unwrap();
+    for kind in ["not-found", "vs-invalid", "version-error"] {
+        assert!(issues
+            .iter()
+            .any(|i| i["details"]["coding"][0]["code"] == kind
+                && i["expression"][0]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("CodeableConcept.coding[0].")));
+    }
     let (status, page) = post("expand", vec![pin.clone()]);
     assert_eq!(status, 200, "{page}");
     assert_eq!(page["expansion"]["total"], 1);
@@ -1077,7 +2204,41 @@ fn transient_overloaded_codes_keep_versions_and_alternatives_separate() {
     assert_eq!(latest["version"], "2.0.0");
     assert_eq!(latest["expansion"]["contains"][0]["display"], "New");
     let old = json!({"system":system,"version":"1.9.0","code":"x","display":"Old"});
+    let (_, historical) = post(
+        "validate-code",
+        vec![json!({"name":"coding","valueCoding":old})],
+    );
+    let outcome = historical["parameter"].as_array().unwrap();
+    assert!(outcome
+        .iter()
+        .any(|p| p["name"] == "result" && p["valueBoolean"] == true));
+    assert!(outcome
+        .iter()
+        .any(|p| p["name"] == "display" && p["valueString"] == "Old"));
     let new = json!({"system":system,"version":"1.10.0","code":"x","display":"New"});
+    let unknown = json!({"system":system,"code":"missing"});
+    for (codings, index) in [(json!([new, unknown]), 1), (json!([unknown, new]), 0)] {
+        let (status, body) = post(
+            "validate-code",
+            vec![
+                pin.clone(),
+                json!({"name":"codeableConcept","valueCodeableConcept":{"coding":codings}}),
+            ],
+        );
+        assert_eq!(status, 200, "{body}");
+        let parts = body["parameter"].as_array().unwrap();
+        assert!(parts
+            .iter()
+            .any(|p| p["name"] == "result" && p["valueBoolean"] == false));
+        assert!(parts
+            .iter()
+            .any(|p| p["name"] == "code" && p["valueCode"] == "x"));
+        let issues = parts.iter().find(|p| p["name"] == "issues").unwrap()["resource"]["issue"]
+            .as_array()
+            .unwrap();
+        assert!(issues.iter().any(|i| i["severity"] == "error"
+            && i["expression"][0] == format!("CodeableConcept.coding[{index}].code")));
+    }
     for (codings, valid) in [
         (json!([old]), false),
         (json!([old, new]), true),
@@ -1469,6 +2630,452 @@ fn operation_boundary_rejects_unknown_and_malformed_query_parameters() {
 }
 
 #[test]
+fn postcoordinated_validation_checks_components_groups_and_coding_identity() {
+    use serde_json::json;
+    let agent = conformance_agent();
+    for indexed in [false, true] {
+        let (_dir, db) = build_db();
+        let mut c = conn(&db);
+        // The small synthetic edition omits the intermediate range concepts.
+        c.execute_batch("INSERT INTO concepts (id,fsn,preferred_term,synonyms,active,module,effective_time) VALUES
+            ('442083009','Site range','Site range','[]',1,'',''), ('49755003','Morphology range','Morphology range','[]',1,'','');
+            INSERT INTO concept_isa VALUES ('74281007','442083009'),('442083009','123037004'),('55641003','49755003'),('49755003','123037004');").unwrap();
+        if indexed {
+            sct_rs::commands::tct::build(&mut c, false).unwrap();
+        }
+        drop(c);
+        let base = start_server_on(db);
+        let post = |constraint: &str, code: &str, batch: bool, display: Option<&str>| {
+            let system = "http://snomed.info/sct";
+            let set = json!({"resourceType":"ValueSet","status":"active","url":"urn:findings","version":"2","compose":{"include":[{"system":system,"version":"2026-01-01","filter":[{"property":"constraint","op":"=","value":constraint}]}]}});
+            let mut params = vec![
+                json!({"name":"valueSet","resource":set}),
+                json!({"name":"system-version","valueUri":format!("{system}|2026-01-01")}),
+            ];
+            let mut subject = vec![
+                json!({"name":"code","valueCode":code}),
+                json!({"name":"system","valueUri":system}),
+            ];
+            if let Some(d) = display {
+                subject.push(json!({"name":"display","valueString":d}));
+            }
+            let op = if batch {
+                params.push(json!({"name":"validation","resource":{"resourceType":"Parameters","parameter":subject}}));
+                "batch-validate-code"
+            } else {
+                params.extend(subject);
+                "validate-code"
+            };
+            let (status, out) = fhir_request(
+                &agent,
+                "POST",
+                &format!("{base}/ValueSet/${op}"),
+                &operation_parameters(params),
+            );
+            if batch {
+                assert_eq!(status, 200, "{out}");
+                (status, out["parameter"][0]["resource"].clone())
+            } else {
+                (status, out)
+            }
+        };
+        let site = "404684003 : 363698007 = 74281007 |Myocardium structure|";
+        let grouped = "404684003 : {363698007=74281007,116676008=55641003}";
+        let group_query =
+            "<404684003 : [1..1] { [1..1] 363698007 = <<123037004, 116676008 = 55641003 }";
+        for (expression, code, member) in [
+            (group_query, grouped, true),
+            (group_query, site, false),
+            ("<404684003 : 363698007 = *", site, true),
+            ("<404684003 : { 363698007 = * }", site, false),
+            ("<404684003 : [2..*] 363698007 = *", grouped, false),
+            ("* MINUS <<404684003", site, false),
+            ("<<404684003 MINUS <<73211009", site, true),
+            ("<<!404684003", site, false),
+            (">>404684003", site, false),
+            ("404684003", site, false),
+        ] {
+            for batch in [false, true] {
+                let (status, out) = post(expression, code, batch, None);
+                assert_eq!(status, 200, "{out}");
+                assert_eq!(
+                    result_parameter(&out, "result").unwrap()["valueBoolean"],
+                    member,
+                    "{expression}: {out}"
+                );
+                assert_eq!(result_parameter(&out, "code").unwrap()["valueCode"], code);
+                let display = result_parameter(&out, "display").unwrap()["valueString"]
+                    .as_str()
+                    .unwrap();
+                assert!(
+                    display.contains("363698007|Finding site|=74281007|Myocardium structure|"),
+                    "{display}"
+                );
+                if !member {
+                    let issue = &result_parameter(&out, "issues").unwrap()["resource"]["issue"][0];
+                    assert_eq!(issue["details"]["coding"][0]["code"], "not-in-vs");
+                    assert!(issue["details"]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("urn:findings|2"));
+                }
+            }
+        }
+        let (_, incorrect) = post("*", site, false, Some("unverified"));
+        assert_eq!(
+            result_parameter(&incorrect, "result").unwrap()["valueBoolean"],
+            false
+        );
+        for malformed in [
+            "404684003:363698007=74281007|wrong|",
+            "404684003:363698007=55641003",
+            "404684003:363698007=24028007",
+            "404684003:363698007=*",
+            "404684003:363698007=74281007 OR 55641003",
+            "404684003:{363698007=74281007,363698007=74281007}",
+            "404684003:{{363698007=74281007}}",
+            "404684003:404684003=74281007",
+            "22298006:363698007=74281007",
+        ] {
+            let (status, out) = post("*", malformed, false, None);
+            assert_eq!(status, 400, "{malformed}: {out}");
+            assert_eq!(out["resourceType"], "OperationOutcome");
+        }
+    }
+}
+
+#[test]
+fn inline_constraint_non_members_keep_the_verified_display() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let system = "http://snomed.info/sct";
+    let set = json!({"resourceType":"ValueSet","status":"active","url":"urn:diabetes","version":"1","compose":{"include":[{"system":system,"filter":[{"property":"constraint","op":"=","value":"<<73211009"}]}]}});
+    let subject = vec![
+        json!({"name":"code","valueCode":"22298006"}),
+        json!({"name":"system","valueUri":system}),
+        json!({"name":"display","valueString":"Incorrect"}),
+    ];
+    for batch in [false, true] {
+        let mut params = vec![json!({"name":"valueSet","resource":set})];
+        let op = if batch {
+            params.push(json!({"name":"validation","resource":{"resourceType":"Parameters","parameter":subject}}));
+            "batch-validate-code"
+        } else {
+            params.extend(subject.clone());
+            "validate-code"
+        };
+        let (http, out) = fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/${op}"),
+            &operation_parameters(params),
+        );
+        assert_eq!(http, 200, "{out}");
+        let result = if batch {
+            &out["parameter"][0]["resource"]
+        } else {
+            &out
+        };
+        assert_eq!(
+            result_parameter(result, "result").unwrap()["valueBoolean"],
+            false
+        );
+        assert_eq!(
+            result_parameter(result, "display").unwrap()["valueString"],
+            "Myocardial infarction"
+        );
+        let issue = &result_parameter(result, "issues").unwrap()["resource"]["issue"][0];
+        assert_eq!(issue["details"]["coding"][0]["code"], "not-in-vs");
+        assert_eq!(issue["expression"][0], "code");
+        assert!(issue["details"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("urn:diabetes|1"));
+    }
+}
+
+#[test]
+fn inline_ecl_rejects_ambiguous_operators_and_invalid_concept_ids() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    for (expr, status) in [
+        ("<<404684003 OR 22298006 AND 73211009", 400),
+        ("<<404684003 OR (22298006 AND 73211009)", 200),
+        ("<99999999", 400),
+        ("<<", 400),
+    ] {
+        let vs = json!({"resourceType":"ValueSet","status":"active","compose":{"include":[{"system":"http://snomed.info/sct","filter":[{"property":"constraint","op":"=","value":expr}]}]}});
+        for op in ["expand", "validate-code"] {
+            let mut params = vec![json!({"name":"valueSet","resource":vs})];
+            if op == "validate-code" {
+                params.push(json!({"name":"code","valueCode":"22298006"}));
+            }
+            let (http, out) = fhir_request(
+                &agent,
+                "POST",
+                &format!("{base}/ValueSet/${op}"),
+                &operation_parameters(params),
+            );
+            assert_eq!(http, status, "{expr}: {out}");
+            if status == 400 {
+                assert_eq!(
+                    out["issue"][0]["extension"][0]["valueString"],
+                    "INVALID_ECL"
+                );
+                assert!(out["issue"][0]["details"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(expr));
+            }
+        }
+    }
+}
+
+#[test]
+fn pinned_snomed_pages_share_identity_but_not_membership_controls() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let release = "http://snomed.info/sct|2026-01-01";
+    let expand = |mut params: Vec<Value>| {
+        params.push(json!({"name":"system-version","valueUri":release}));
+        let (status, body) = fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$expand"),
+            &operation_parameters(params),
+        );
+        assert_eq!(status, 200, "{body}");
+        body["expansion"].clone()
+    };
+    let url = json!({"name":"url","valueUri":"http://snomed.info/sct?fhir_vs"});
+    let all = expand(vec![url.clone()]);
+    assert!(all["identifier"].as_str().unwrap().starts_with("urn:uuid:"));
+    assert!(result_parameter(&all, "count").is_none());
+    for key in ["used-codesystem", "system-version"] {
+        assert_eq!(result_parameter(&all, key).unwrap()["valueUri"], release);
+    }
+    assert!(all["extension"].as_array().unwrap().iter().any(|e| e["url"]
+        == "http://hl7.org/fhir/StructureDefinition/valueset-unclosed"
+        && e["valueBoolean"] == true));
+    let totals = expand(vec![url.clone(), json!({"name":"count","valueInteger":0})]);
+    assert_eq!(totals["identifier"], all["identifier"]);
+    assert_eq!(totals["total"], all["total"]);
+    assert!(totals.get("contains").is_none());
+    assert_eq!(
+        result_parameter(&totals, "count").unwrap()["valueInteger"],
+        0
+    );
+    let page = expand(vec![
+        url.clone(),
+        json!({"name":"count","valueInteger":1}),
+        json!({"name":"offset","valueInteger":1}),
+    ]);
+    assert_eq!(page["identifier"], all["identifier"]);
+    assert_eq!(page["contains"][0], all["contains"][1]);
+    let historical = expand(vec![url, json!({"name":"activeOnly","valueBoolean":false})]);
+    assert_ne!(historical["identifier"], all["identifier"]);
+    let listed = expand(vec![
+        json!({"name":"valueSet","resource":{"resourceType":"ValueSet","status":"active","compose":{"include":[{"system":"http://snomed.info/sct","concept":[{"code":"22298006"}]}]}}}),
+    ]);
+    assert!(listed.get("extension").is_none());
+    assert_eq!(listed["contains"][0]["display"], "Myocardial infarction");
+}
+
+#[test]
+fn maximum_expansion_accepts_a_boolean_and_respects_explicit_counts() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let url = format!("{base}/ValueSet/$expand");
+    let post = |flag: Value, count: Option<u32>| {
+        let mut entries = vec![
+            json!({"name":"url","valueUri":"http://snomed.info/sct?fhir_vs"}),
+            flag,
+        ];
+        if let Some(n) = count {
+            entries.push(json!({"name":"count","valueInteger":n}));
+        }
+        fhir_request(&agent, "POST", &url, &operation_parameters(entries))
+    };
+    for (flag, count, expected) in [
+        (false, None, 100),
+        (true, None, 1000),
+        (true, Some(0), 0),
+        (true, Some(1), 1),
+        (true, Some(3000), 1000),
+    ] {
+        let (status, out) = post(
+            json!({"name":"allowMaximumSizeExpansion","valueBoolean":flag}),
+            count,
+        );
+        assert_eq!(status, 200, "{out}");
+        let exp = &out["expansion"];
+        let size = exp["parameter"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "count")
+            .unwrap();
+        assert_eq!(size["valueInteger"], expected);
+        assert!(exp["total"].as_u64().unwrap() > 1);
+        assert!(codes(&out).len() <= expected);
+    }
+    assert_eq!(
+        post(
+            json!({"name":"allowMaximumSizeExpansion","valueString":"true"}),
+            None
+        )
+        .0,
+        400
+    );
+}
+
+#[test]
+fn installed_inline_versions_are_enforced_before_expansion_and_validation() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let system = "http://snomed.info/sct";
+    let loaded = "2026-01-01";
+    let pin = |v: &str| json!({"name":"system-version","valueUri":format!("{system}|{v}")});
+    let tree = json!({"include":[{"system":system,"version":loaded,"filter":[{"property":"constraint","op":"=","value":"<<73211009"}]}]});
+    let post = |op: &str, compose: &Value, mut controls: Vec<Value>| {
+        controls.push(json!({"name":"valueSet","resource":{"resourceType":"ValueSet","status":"active","version":"definition-2","compose":compose}}));
+        let subject = vec![
+            json!({"name":"system","valueUri":system}),
+            json!({"name":"code","valueCode":"46635009"}),
+        ];
+        match op {
+            "expand"=>controls.push(json!({"name":"includeDefinition","valueBoolean":true})),
+            "validate-code"=>controls.extend(subject),
+            "batch-validate-code"=>controls.push(json!({"name":"validation","resource":{"resourceType":"Parameters","parameter":subject}})),
+            _=>unreachable!(),
+        }
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/${op}"),
+            &operation_parameters(controls),
+        )
+    };
+    let uuid = json!({"name":"uuid","valueUuid":"urn:uuid:00000000-0000-4000-8000-000000000001"});
+    for op in ["expand", "validate-code", "batch-validate-code"] {
+        let (status, out) = post(op, &tree, vec![pin(loaded), uuid.clone()]);
+        assert_eq!(status, 200, "{op}: {out}");
+        if op == "expand" {
+            assert_eq!(out["compose"], tree);
+            assert_eq!(out["version"], "definition-2");
+            assert!(out["expansion"]["parameter"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "used-codesystem"
+                    && p["valueUri"] == format!("{system}|{loaded}")));
+            assert!(codes(&out).iter().any(|code| code == "46635009"));
+        } else {
+            let result = if op == "validate-code" {
+                &out
+            } else {
+                &out["parameter"][0]["resource"]
+            };
+            assert_eq!(
+                result_parameter(result, "version").unwrap()["valueString"],
+                loaded
+            );
+            assert_eq!(
+                result_parameter(result, "system").unwrap()["valueUri"],
+                system
+            );
+            assert_eq!(
+                result_parameter(result, "code").unwrap()["valueCode"],
+                "46635009"
+            );
+            assert_eq!(
+                result_parameter(result, "result").unwrap()["valueBoolean"],
+                true,
+                "{out}"
+            );
+        }
+        let mut wrong = tree.clone();
+        wrong["include"][0]["version"] = json!("2099-01-01");
+        let (status, err) = post(op, &wrong, vec![pin(loaded), uuid.clone()]);
+        assert_refusal(status, &err, "include[0].version", op);
+        assert!(err["issue"][0]["expression"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("compose.include[0].version"));
+        let (status, err) = post(op, &tree, vec![pin(loaded), pin("2099-01-01")]);
+        assert_refusal(status, &err, "system-version", op);
+        let other = json!({"include":[{"system":system,"version":loaded,"concept":[{"code":"46635009"}]}],"exclude":[{"system":system,"version":"2099-01-01","concept":[{"code":"73211009"}]}]});
+        let (status, err) = post(op, &other, vec![]);
+        assert_refusal(status, &err, "exclude[0].version", op);
+    }
+    assert_eq!(post("expand", &tree, vec![uuid.clone(), uuid]).0, 400);
+    // The release comes from the verified group even without a request pin.
+    // The response identifies the alternative that actually matched.
+    let body = operation_parameters(vec![
+        json!({"name":"valueSet","resource":{"resourceType":"ValueSet","status":"active","compose":tree}}),
+        json!({"name":"codeableConcept","valueCodeableConcept":{"coding":[{"system":system,"code":"22298006"},{"system":system,"code":"46635009"}]}}),
+    ]);
+    let (status, selected) = fhir_request(
+        &agent,
+        "POST",
+        &format!("{base}/ValueSet/$validate-code"),
+        &body,
+    );
+    assert_eq!(status, 200, "{selected}");
+    assert_eq!(
+        result_parameter(&selected, "version").unwrap()["valueString"],
+        loaded
+    );
+    assert_eq!(
+        result_parameter(&selected, "code").unwrap()["valueCode"],
+        "46635009"
+    );
+    assert_eq!(
+        post(
+            "validate-code",
+            &tree,
+            vec![json!({"name":"uuid","valueUuid":"not-a-uuid"})]
+        )
+        .0,
+        400
+    );
+    for bad in [
+        json!(null),
+        json!(123),
+        json!(""),
+        json!(" 2026-01-01"),
+        json!("2026-01-01|other"),
+    ] {
+        let mut invalid = tree.clone();
+        invalid["include"][0]["version"] = bad;
+        assert_eq!(post("expand", &invalid, vec![]).0, 400);
+    }
+    for bad in [
+        pin(""),
+        pin("2026-01-01#other"),
+        pin("2026-01-01|other"),
+        json!({"name":"system-version","valueUri":"http://example.org/other|2026-01-01"}),
+        json!({"name":"system-version","valueString":format!("{system}|{loaded}")}),
+    ] {
+        assert_eq!(post("expand", &tree, vec![bad]).0, 400);
+    }
+    let (status, err) = post(
+        "validate-code",
+        &tree,
+        vec![
+            pin(loaded),
+            json!({"name":"systemVersion","valueString":"2099-01-01"}),
+        ],
+    );
+    assert_refusal(status, &err, "systemVersion", "validate-code");
+}
+
+#[test]
 fn inline_valuesets_share_expansion_and_membership_semantics() {
     let base = start_server();
     let agent = conformance_agent();
@@ -1671,7 +3278,7 @@ fn inline_valuesets_share_expansion_and_membership_semantics() {
                 "status": "active",
                 "compose": {"include": [{
                     "system": "http://snomed.info/sct",
-                    "version": "2026-01-01"
+                    "version": "2099-01-01"
                 }]}
             }),
             ".version",

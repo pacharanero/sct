@@ -453,6 +453,15 @@ pub(crate) struct ConceptDesignations {
     pub effective_time: String,
 }
 
+#[cfg(feature = "serve")]
+impl ConceptDesignations {
+    pub(crate) fn matches(&self, display: &str) -> bool {
+        display == self.preferred_term
+            || display == self.fsn
+            || self.synonyms.iter().any(|s| s == display)
+    }
+}
+
 /// A reference set containing a concept.
 #[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -6,8 +6,7 @@
 //! Whitespace is skipped. A `|term|` annotation immediately after a concept id
 //! is attached to that id's [`Tok::Sctid`] rather than discarded, so it can be
 //! checked against the concept's actual descriptions at evaluation time
-//! (`R69`). Constructs outside the slice 1 grammar (cardinality `[`, dotted
-//! `.`, etc.) produce a clear error rather than being silently mis-tokenised.
+//! (`R69`). Unsupported constructs are rejected rather than silently skipped.
 
 use anyhow::{bail, Result};
 
@@ -23,25 +22,29 @@ pub const UNSUPPORTED_FILTER: &str = "unsupported ECL construct: only history su
 /// (for error messages).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tok {
-    DescOrSelf, // <<
-    Desc,       // <
-    AncOrSelf,  // >>
-    Anc,        // >
-    Child,      // <!
-    Parent,     // >!
-    Member,     // ^
-    Star,       // *
-    Colon,      // :
-    Comma,      // ,
-    Eq,         // =
-    NotEq,      // !=
-    LParen,     // (
-    RParen,     // )
-    LBrace,     // {
-    RBrace,     // }
-    LFilter,    // {{
-    RFilter,    // }}
-    Plus,       // +
+    DescOrSelf,   // <<
+    Desc,         // <
+    AncOrSelf,    // >>
+    Anc,          // >
+    Child,        // <!
+    Parent,       // >!
+    ChildOrSelf,  // <<!
+    ParentOrSelf, // >>!
+    Dot,
+    Cardinality(usize, Option<usize>),
+    Member,  // ^
+    Star,    // *
+    Colon,   // :
+    Comma,   // ,
+    Eq,      // =
+    NotEq,   // !=
+    LParen,  // (
+    RParen,  // )
+    LBrace,  // {
+    RBrace,  // }
+    LFilter, // {{
+    RFilter, // }}
+    Plus,    // +
     /// A concept id, with any immediately-following `|term|` annotation
     /// retained (not discarded) for evaluation-time verification (`R69`).
     Sctid(String, Option<String>),
@@ -91,11 +94,13 @@ pub fn lex(input: &str) -> Result<Vec<Spanned>> {
 
         match c {
             '<' => match peek(1) {
+                Some('<') if peek(2) == Some('!') => push!(Tok::ChildOrSelf, 3),
                 Some('<') => push!(Tok::DescOrSelf, 2),
                 Some('!') => push!(Tok::Child, 2),
                 _ => push!(Tok::Desc, 1),
             },
             '>' => match peek(1) {
+                Some('>') if peek(2) == Some('!') => push!(Tok::ParentOrSelf, 3),
                 Some('>') => push!(Tok::AncOrSelf, 2),
                 Some('!') => push!(Tok::Parent, 2),
                 _ => push!(Tok::Anc, 1),
@@ -196,16 +201,43 @@ pub fn lex(input: &str) -> Result<Vec<Spanned>> {
                     }
                     other => bail!(
                         "unsupported ECL keyword {other:?} at position {start} \
-                         (supported: AND, OR, MINUS; reverse/dotted attributes are not yet implemented)"
+                         (supported: AND, OR, MINUS; reverse attributes are not yet implemented)"
                     ),
                 };
                 out.push(Spanned { tok, pos: start });
                 i = j;
             }
-            '[' | ']' => {
-                bail!("attribute cardinality ('[..]') is not yet supported (position {start})")
+            '[' => {
+                let invalid =
+                    || anyhow::anyhow!("invalid attribute cardinality at position {start}");
+                let end = i
+                    + 1
+                    + chars[i + 1..]
+                        .iter()
+                        .position(|c| *c == ']')
+                        .ok_or_else(invalid)?;
+                let bounds: String = chars[i + 1..end].iter().collect();
+                let (low, high) = bounds.split_once("..").ok_or_else(invalid)?;
+                let number = |s: &str| {
+                    let n = s.trim();
+                    if !n.bytes().all(|b| b.is_ascii_digit()) || (n.starts_with('0') && n.len() > 1)
+                    {
+                        return Err(invalid());
+                    }
+                    n.parse::<usize>().map_err(|_| invalid())
+                };
+                let min = number(low)?;
+                let max = if high.trim() == "*" {
+                    None
+                } else {
+                    Some(number(high)?)
+                };
+                if max.is_some_and(|n| n < min) {
+                    return Err(invalid());
+                }
+                push!(Tok::Cardinality(min, max), end + 1 - start);
             }
-            '.' => bail!("dotted attributes ('.') are not yet supported (position {start})"),
+            '.' => push!(Tok::Dot, 1),
             other if filter_depth > 0 => {
                 bail!("{UNSUPPORTED_FILTER} (found {other:?} at position {start})")
             }
@@ -390,8 +422,17 @@ mod tests {
 
     #[test]
     fn unsupported_constructs_error() {
-        assert!(lex("1:2=3 [0..1]").is_err()); // cardinality
-        assert!(lex("1.2").is_err()); // dotted
+        for invalid in [
+            "[1..0]",
+            "[1..]",
+            "[1...3]",
+            "[01..2]",
+            "[*..3]",
+            "[0..*",
+            "[1..99999999999999999999999]",
+        ] {
+            assert!(lex(invalid).is_err(), "{invalid}");
+        }
         assert!(lex("R 1").is_err()); // reverse keyword
         assert!(lex("73211009 |unterminated").is_err());
         let error = lex("|Diabetes mellitus| 73211009").unwrap_err().to_string();
