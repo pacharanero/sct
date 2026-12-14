@@ -648,6 +648,52 @@ fn expand_deadline_also_bounds_the_simple_fast_path() {
 }
 
 #[test]
+fn pooled_membership_rechecks_external_hierarchy_and_schema_changes() {
+    let (_dir, db) = build_db_with(true);
+    let mut writer = conn(&db);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        serve_listener(db, "/", None, None, 1, Vec::new(), listener).unwrap();
+    });
+    // A single connection exercises the same verified schema on each request.
+    let member = || {
+        let url = format!("http://127.0.0.1:{port}/ValueSet/$validate-code?url=http://snomed.info/sct?fhir_vs=ecl/%3C%3C73211009&system=http://snomed.info/sct&code=46635009");
+        let response: Value = serde_json::from_str(&get_with_retry(&url)).unwrap();
+        param_bool(&response, "result").unwrap()
+    };
+    assert!(member());
+    assert!(member());
+
+    // Ordinary writes do not change SQLite's schema version. The completion
+    // marker must still force a recursive read instead of the stale closure.
+    let delete = "DELETE FROM concept_isa WHERE child_id='46635009' AND parent_id='73211009'";
+    assert_eq!(writer.execute(delete, []).unwrap(), 1);
+    assert!(!member());
+    writer
+        .execute(
+            "INSERT INTO concept_isa(child_id,parent_id) VALUES ('46635009','73211009')",
+            [],
+        )
+        .unwrap();
+    sct_rs::commands::tct::build(&mut writer, false).unwrap();
+    assert!(member());
+
+    // With a missing trigger, DDL is the only signal: the stale closure
+    // continues to claim it is complete after deletion of the source edge.
+    writer
+        .execute_batch("DROP TRIGGER tct_invalidate_isa_delete")
+        .unwrap();
+    assert_eq!(writer.execute(delete, []).unwrap(), 1);
+    assert!(writer
+        .prepare("SELECT 1 FROM concept_ancestors_meta WHERE schema_version=1")
+        .unwrap()
+        .exists([])
+        .unwrap());
+    assert!(!member());
+}
+
+#[test]
 fn membership_matches_bounded_ecl_for_simple_and_compound_sets() {
     for tct in [true, false] {
         let (_dir, db) = build_db_with(tct);

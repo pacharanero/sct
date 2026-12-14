@@ -12,6 +12,7 @@
 //! at the request deadline instead of blocking indefinitely; startup checks
 //! use plain [`with`](ConnectionPool::with).
 
+use crate::ecl::eval::TctSchema;
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use std::path::Path;
@@ -37,8 +38,15 @@ impl std::fmt::Display for PoolTimeout {
 impl std::error::Error for PoolTimeout {}
 
 pub struct ConnectionPool {
-    idle: Mutex<Vec<Connection>>,
+    idle: Mutex<Vec<PooledConnection>>,
     available: Condvar,
+}
+
+// Keep schema evidence on its originating connection, never on a worker
+// thread or in a global map keyed by database path or schema version.
+struct PooledConnection {
+    conn: Connection,
+    tct: TctSchema,
 }
 
 impl ConnectionPool {
@@ -50,10 +58,11 @@ impl ConnectionPool {
         let size = size.max(1);
         let mut idle = Vec::with_capacity(size);
         for _ in 0..size {
-            idle.push(
-                crate::commands::open_db_readonly(path, Some(cache_kib))
+            idle.push(PooledConnection {
+                conn: crate::commands::open_db_readonly(path, Some(cache_kib))
                     .context("opening pooled read-only connection")?,
-            );
+                tct: TctSchema::default(),
+            });
         }
         Ok(Self {
             idle: Mutex::new(idle),
@@ -79,7 +88,7 @@ impl ConnectionPool {
             pool: self,
             conn: Some(conn),
         };
-        f(lease.conn.as_mut().expect("leased connection present"))
+        f(&mut lease.conn.as_mut().expect("leased connection present").conn)
     }
 
     /// Like [`with`](Self::with) but stops waiting for a connection at
@@ -93,15 +102,24 @@ impl ConnectionPool {
         deadline: Instant,
         f: impl FnOnce(&mut Connection) -> T,
     ) -> Result<T, PoolTimeout> {
+        self.with_schema_until(deadline, |conn, _| f(conn))
+    }
+
+    pub(super) fn with_schema_until<T>(
+        &self,
+        deadline: Instant,
+        f: impl FnOnce(&mut Connection, &mut TctSchema) -> T,
+    ) -> Result<T, PoolTimeout> {
         let conn = self.checkout_until(deadline)?;
         let mut lease = Lease {
             pool: self,
             conn: Some(conn),
         };
-        Ok(f(lease.conn.as_mut().expect("leased connection present")))
+        let pooled = lease.conn.as_mut().expect("leased connection present");
+        Ok(f(&mut pooled.conn, &mut pooled.tct))
     }
 
-    fn checkout(&self) -> Connection {
+    fn checkout(&self) -> PooledConnection {
         let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if let Some(conn) = idle.pop() {
@@ -111,7 +129,7 @@ impl ConnectionPool {
         }
     }
 
-    fn checkout_until(&self, deadline: Instant) -> Result<Connection, PoolTimeout> {
+    fn checkout_until(&self, deadline: Instant) -> Result<PooledConnection, PoolTimeout> {
         let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -132,7 +150,7 @@ impl ConnectionPool {
         }
     }
 
-    fn checkin(&self, conn: Connection) {
+    fn checkin(&self, conn: PooledConnection) {
         self.idle
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -145,7 +163,7 @@ impl ConnectionPool {
 /// leased to panicked.
 struct Lease<'p> {
     pool: &'p ConnectionPool,
-    conn: Option<Connection>,
+    conn: Option<PooledConnection>,
 }
 
 impl Drop for Lease<'_> {

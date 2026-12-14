@@ -33,6 +33,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use url::Url;
 
+use crate::ecl::eval::TctSchema;
 use crate::index::query::Index;
 use fhir::FhirError;
 use pool::{ConnectionPool, PoolTimeout};
@@ -1481,8 +1482,8 @@ async fn vs_validate_code(
     };
     let deadline = request_deadline();
     let version = st.release_version.clone();
-    run_db(&st, move |c| {
-        target.validate(c, &input, version.as_deref(), pinned, deadline)
+    run_db_with_schema(&st, move |c, schema| {
+        target.validate(c, schema, &input, version.as_deref(), pinned, deadline)
     })
     .await
 }
@@ -1538,7 +1539,7 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
     let joined =
         spawn_with_permit(slot, move || -> Result<Result<serde_json::Value, FhirError>, PoolTimeout> {
             let _batch_slot = batch_slot;
-            pool.with_until(deadline, |conn| {
+            pool.with_schema_until(deadline, |conn, schema| {
                 // Nested operation guards restore this batch-wide deadline.
                 ops::with_deadline(conn, Some(deadline), |conn| {
             let responses: Vec<serde_json::Value> = entries
@@ -1556,6 +1557,7 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
                     } else {
                         run_operation(
                             conn,
+                            schema,
                             &registry,
                             method,
                             url,
@@ -1595,6 +1597,7 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
 #[allow(clippy::too_many_arguments)]
 fn run_operation(
     conn: &mut Connection,
+    schema: &mut TctSchema,
     registry: &ValueSetRegistry,
     method: &str,
     url: &str,
@@ -1828,12 +1831,14 @@ fn run_operation(
                                 param(&params, "display"),
                             )
                         } else if let Some(ecl) = parse_implicit_ecl(url) {
-                            ops::validate_code_in_ecl(
+                            ops::validate_constraint(
                                 conn,
+                                schema,
                                 &ecl,
                                 code,
                                 Some(deadline),
                                 param(&params, "display"),
+                                None,
                             )
                         } else {
                             Err(FhirError::not_found(format!("ValueSet '{url}' not found")))
@@ -1914,6 +1919,15 @@ async fn run_db<F>(st: &AppState, f: F) -> Response
 where
     F: FnOnce(&mut Connection) -> Result<serde_json::Value, FhirError> + Send + 'static,
 {
+    run_db_with_schema(st, move |conn, _| f(conn)).await
+}
+
+async fn run_db_with_schema<F>(st: &AppState, f: F) -> Response
+where
+    F: FnOnce(&mut Connection, &mut TctSchema) -> Result<serde_json::Value, FhirError>
+        + Send
+        + 'static,
+{
     let deadline = request_deadline();
     // Reject overload rather than building an unbounded async wait queue.
     let Ok(slot) = st.db_slots.clone().try_acquire_owned() else {
@@ -1942,11 +1956,11 @@ fn run_db_blocking<F>(
     f: F,
 ) -> Result<Result<serde_json::Value, FhirError>, PoolTimeout>
 where
-    F: FnOnce(&mut Connection) -> Result<serde_json::Value, FhirError>,
+    F: FnOnce(&mut Connection, &mut TctSchema) -> Result<serde_json::Value, FhirError>,
 {
-    pool.with_until(deadline, |conn| {
+    pool.with_schema_until(deadline, |conn, schema| {
         // Nested operation guards restore this request-wide deadline.
-        ops::with_deadline(conn, Some(deadline), f).and_then(|inner| inner)
+        ops::with_deadline(conn, Some(deadline), |conn| f(conn, schema)).and_then(|inner| inner)
     })
 }
 
@@ -4424,7 +4438,7 @@ mod tests {
         let pool = ConnectionPool::open(&path, 1, 1024).unwrap();
         let started = Instant::now();
         // Let checkout succeed, then spend the budget inside the operation.
-        let result = run_db_blocking(&pool, Instant::now() + Duration::from_secs(1), |conn| {
+        let result = run_db_blocking(&pool, Instant::now() + Duration::from_secs(1), |conn, _| {
             std::thread::sleep(Duration::from_millis(1050));
             conn.query_row(
                 "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt)
@@ -4510,7 +4524,15 @@ mod tests {
             "ConceptMap/$translate?code=22298006",
         ] {
             let (status, outcome) = run_operation(
-                &mut conn, &registry, "GET", url, expired, false, None, false,
+                &mut conn,
+                &mut TctSchema::default(),
+                &registry,
+                "GET",
+                url,
+                expired,
+                false,
+                None,
+                false,
             );
             assert_eq!(status, 408, "{url}");
             assert_eq!(outcome["issue"][0]["code"], "timeout");

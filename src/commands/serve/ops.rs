@@ -1815,11 +1815,20 @@ pub fn validate_code_in_ecl(
     deadline: Option<Instant>,
     display: Option<&str>,
 ) -> Result<Value, FhirError> {
-    validate_constraint(conn, ecl, code, deadline, display, None)
+    validate_constraint(
+        conn,
+        &mut Default::default(),
+        ecl,
+        code,
+        deadline,
+        display,
+        None,
+    )
 }
 
 pub(super) fn validate_constraint(
     conn: &mut Connection,
+    schema: &mut crate::ecl::eval::TctSchema,
     ecl: &str,
     code: &str,
     deadline: Option<Instant>,
@@ -1829,7 +1838,7 @@ pub(super) fn validate_constraint(
     check_budget(deadline)?;
     let guard = DeadlineGuard::install(conn, deadline)?;
     let conn = &*guard.conn;
-    let _snapshot = crate::ecl::eval::ReadSnapshot::begin(conn).map_err(classify_ecl_error)?;
+    let snapshot = crate::ecl::eval::ReadSnapshot::begin(conn).map_err(classify_ecl_error)?;
     let expr = crate::ecl::parse(ecl)
         .map_err(|error| FhirError::invalid(format!("ECL error: {error:#}")))?;
     let limits = crate::ecl::eval::EvalLimits {
@@ -1866,7 +1875,7 @@ pub(super) fn validate_constraint(
         }
         return Ok(parameters(parts));
     }
-    let present = match crate::ecl::eval::indexed_membership(conn, &expr, code)
+    let present = match crate::ecl::eval::indexed_membership(&snapshot, schema, &expr, code)
         .map_err(classify_ecl_error)?
     {
         Some(present) => present,
