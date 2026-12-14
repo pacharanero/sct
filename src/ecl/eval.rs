@@ -91,6 +91,9 @@ pub(crate) fn parse_sctid(id: &str) -> Result<u64> {
 pub(crate) struct EvalLimits {
     pub(crate) max_results: Option<usize>,
     pub(crate) deadline: Option<Instant>,
+    /// Use the SNOMED hierarchy substrate for FHIR ECL wildcards. When
+    /// false, preserve the local SDK's all-active-records convention.
+    pub(crate) rooted_wildcard: bool,
 }
 
 impl EvalLimits {
@@ -240,7 +243,7 @@ fn eval_expr(
     limits: &EvalLimits,
 ) -> Result<IdSet> {
     let result = match expr {
-        Expr::Wildcard => all_concepts(conn, limits),
+        Expr::Wildcard => all_concepts(conn, tct, limits),
         Expr::Concept(id, term) => {
             let sctid = parse_sctid(id)?;
             if let Some(term) = term {
@@ -294,11 +297,26 @@ fn set_from(mut v: Vec<u64>) -> IdSet {
     v.into_iter().collect()
 }
 
-fn all_concepts(conn: &Connection, limits: &EvalLimits) -> Result<IdSet> {
+fn all_concepts(conn: &Connection, tct: &mut Option<bool>, limits: &EvalLimits) -> Result<IdSet> {
     // The id column is TEXT; CAST lets SQLite hand back an integer directly,
     // so no per-row String crosses the FFI boundary.
+    // The whole-system expansion counts loaded records. A wildcard ECL
+    // focus ranges over the active root and its reachable descendants.
+    // Standalone partial databases may not have the SNOMED root at all.
+    let rooted = limits.rooted_wildcard
+        && conn
+            .prepare_cached("SELECT 1 FROM concepts WHERE id='138875005'")?
+            .exists([])?;
+    let sql = if !rooted {
+        "SELECT CAST(id AS INTEGER) FROM concepts WHERE active = 1"
+    } else if tct_status_or_probe(conn, tct)? {
+        "SELECT CAST(id AS INTEGER) FROM concepts WHERE active=1 AND (id='138875005' OR id IN (SELECT descendant_id FROM concept_ancestors WHERE ancestor_id='138875005'))"
+    } else {
+        "WITH RECURSIVE tree(id) AS (SELECT '138875005' UNION SELECT child_id FROM concept_isa JOIN tree ON parent_id=tree.id)
+         SELECT CAST(c.id AS INTEGER) FROM concepts c JOIN tree ON tree.id=c.id WHERE c.active=1"
+    };
     let mut stmt = conn
-        .prepare_cached("SELECT CAST(id AS INTEGER) FROM concepts WHERE active = 1")
+        .prepare_cached(sql)
         .context("preparing wildcard query")?;
     let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
     let mut out = Vec::new();
@@ -1203,6 +1221,7 @@ mod tests {
         let limits = EvalLimits {
             max_results: Some(1),
             deadline: None,
+            rooted_wildcard: false,
         };
         for member_of in [false, true] {
             let error = eval_refset_expr(&conn, &expr, &mut None, &limits, member_of).unwrap_err();

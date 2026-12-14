@@ -153,6 +153,8 @@ For pinned inline ValueSets, `installed_inline_versions_are_enforced_before_expa
 
 `pinned_snomed_pages_share_identity_but_not_membership_controls` checks that paging preserves the expansion identifier, changing the activity filter changes it, and a count-only response identifies the release used. `valueset-unclosed` distinguishes the available pre-coordinated identifiers from the wider set of possible SNOMED expressions.
 
+`inline_ecl_rejects_ambiguous_operators_and_invalid_concept_ids` checks that malformed constraints cannot produce a successful expansion or validation. `ecl_wildcard_uses_the_active_hierarchy_not_detached_records` distinguishes a FHIR ECL wildcard from the whole database with and without closure. `history_binding_sdk_and_cli` checks that association membership returns the source rather than its replacement.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

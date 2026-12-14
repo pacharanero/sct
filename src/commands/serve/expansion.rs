@@ -119,16 +119,32 @@ pub(super) fn describe(
             .expect("expansion object")
             .remove("contains");
     }
+    let mut extensions = vec![];
     if !matches!(scope, Scope::Enumerated) && !flag(params, "excludePostCoordinated") {
-        let mut extensions = vec![
-            json!({"url":"http://hl7.org/fhir/StructureDefinition/valueset-unclosed","valueBoolean":true}),
-        ];
+        extensions.push(json!({"url":"http://hl7.org/fhir/StructureDefinition/valueset-unclosed","valueBoolean":true}));
         if matches!(scope, Scope::Whole) {
             extensions.push(json!({
                 "url":"http://hl7.org/fhir/StructureDefinition/valueset-unclosed-reason",
                 "valueString":format!("The code System '{SNOMED_SYSTEM}' has a grammar and so has infinite members")
             }));
         }
+    }
+    if let Some(members) = expansion.get_mut("contains").and_then(Value::as_array_mut) {
+        use super::transient::properties;
+        let mut inactive = false;
+        for member in members.iter_mut().filter(|m| m["inactive"] == true) {
+            inactive = true;
+            member["extension"] =
+                json!([properties::value("status", "valueCode", &json!("inactive"))]);
+        }
+        if inactive {
+            extensions.push(properties::declaration(
+                "status",
+                "http://hl7.org/fhir/concept-properties#status",
+            ));
+        }
+    }
+    if !extensions.is_empty() {
         expansion["extension"] = Value::Array(extensions);
     }
     let provenance =

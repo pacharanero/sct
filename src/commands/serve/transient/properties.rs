@@ -5,12 +5,12 @@
 //! expansion.property nor contains.property is a native R4 JSON field.
 use super::*;
 
-pub(super) fn declaration(code: &str, uri: &str) -> Value {
+pub(in crate::commands::serve) fn declaration(code: &str, uri: &str) -> Value {
     json!({"url":"http://hl7.org/fhir/5.0/StructureDefinition/extension-ValueSet.expansion.property",
         "extension":[{"url":"code","valueCode":code},{"url":"uri","valueUri":uri}]})
 }
 
-pub(super) fn value(code: &str, field: &str, v: &Value) -> Value {
+pub(in crate::commands::serve) fn value(code: &str, field: &str, v: &Value) -> Value {
     json!({"url":"http://hl7.org/fhir/5.0/StructureDefinition/extension-ValueSet.expansion.contains.property",
         "extension":[{"url":"code","valueCode":code},{"url":"value",(field):v}]})
 }

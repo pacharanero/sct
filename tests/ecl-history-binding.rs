@@ -111,6 +111,8 @@ fn history_binding_sdk_and_cli() {
     for tct in [false, true] {
         let (dir, db) = build(tct);
         let sdk = Snomed::open(&db).unwrap();
+        // MemberOf returns the inactive source, not the active replacement.
+        assert_eq!(sdk.expand("^900000000000526001").unwrap(), ["9468002"]);
         for &(expression, expected) in CASES {
             check(
                 &mut failures,

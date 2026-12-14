@@ -29,6 +29,18 @@ const MAX_CHAIN_TERMS: usize = 10_000;
 
 /// Parse an ECL expression into an [`Expr`].
 pub fn parse(input: &str) -> Result<Expr> {
+    parse_mode(input, false)
+}
+
+/// Validate the strict grammar of an inline FHIR constraint before selecting
+/// either the indexed or general evaluation path. The CLI also accepts legacy
+/// precedence and synthetic identifiers.
+#[cfg(feature = "serve")]
+pub(crate) fn validate_inline(input: &str) -> Result<()> {
+    parse_mode(input, true).map(drop)
+}
+
+fn parse_mode(input: &str, strict: bool) -> Result<Expr> {
     let tokens = lex(input)?;
     if tokens.is_empty() {
         bail!("empty ECL expression");
@@ -37,6 +49,7 @@ pub fn parse(input: &str) -> Result<Expr> {
         tokens,
         idx: 0,
         depth: 0,
+        strict,
     };
     let e = p.parse_or()?;
     if let Some(s) = p.peek() {
@@ -49,6 +62,7 @@ pub fn parse(input: &str) -> Result<Expr> {
 }
 
 struct Parser {
+    strict: bool,
     tokens: Vec<Spanned>,
     idx: usize,
     depth: usize,
@@ -96,6 +110,33 @@ impl Parser {
     }
 
     fn parse_or(&mut self) -> Result<Expr> {
+        if self.strict {
+            let mut terms = vec![self.parse_refined()?];
+            let op = match self.peek_tok() {
+                Some(Tok::And) => BoolOp::And,
+                Some(Tok::Or) => BoolOp::Or,
+                Some(Tok::Minus) => BoolOp::Minus,
+                _ => return Ok(terms.pop().unwrap()),
+            };
+            while matches!(self.peek_tok(), Some(Tok::And | Tok::Or | Tok::Minus)) {
+                if !matches!(
+                    (op, self.peek_tok()),
+                    (BoolOp::And, Some(Tok::And))
+                        | (BoolOp::Or, Some(Tok::Or))
+                        | (BoolOp::Minus, Some(Tok::Minus))
+                ) || (op == BoolOp::Minus && terms.len() > 1)
+                {
+                    bail!(
+                        "parenthesise mixed boolean operators or repeated MINUS {}",
+                        self.pos_hint()
+                    );
+                }
+                self.idx += 1;
+                ensure_chain_capacity(terms.len())?;
+                terms.push(self.parse_refined()?);
+            }
+            return Ok(balance_expr(op, terms));
+        }
         let mut terms = vec![self.parse_and()?];
         while self.eat(&Tok::Or) {
             ensure_chain_capacity(terms.len())?;
@@ -238,7 +279,16 @@ impl Parser {
             Some(Spanned {
                 tok: Tok::Sctid(s, term),
                 ..
-            }) => Ok(Expr::Concept(s, term)),
+            }) => {
+                if self.strict
+                    && (!crate::sctid::is_valid_sctid(&s)
+                        || s.starts_with('0')
+                        || !matches!(&s[s.len() - 3..s.len() - 1], "00" | "10"))
+                {
+                    bail!("invalid SNOMED CT concept identifier {s}");
+                }
+                Ok(Expr::Concept(s, term))
+            }
             Some(s) => bail!("expected a concept id or '*' at position {}", s.pos),
             None => bail!("unexpected end of expression; expected a concept id or '*'"),
         }

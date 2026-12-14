@@ -243,6 +243,8 @@ curl -X POST 'http://localhost:8080/fhir' -H 'Content-Type: application/fhir+jso
 
 ### `$expand` and ECL
 
+Inline SNOMED constraints require valid concept identifiers and parentheses around mixed boolean operators. Invalid constraints return `INVALID_ECL`. A wildcard ECL focus (`*`) uses the active hierarchy under the SNOMED CT root when present. A whole-system expansion also counts detached records. To find historical association members with `^`, import with `--refsets all --include-inactive` and allow inactive results. Membership returns the source of the association.
+
 `$expand` accepts a stored or implicit SNOMED ValueSet URL, or the inline SNOMED subset described above. The text `filter` runs over FTS5; the `ecl/` form and inline `constraint =` filter run the shared [`sct` ECL engine](ecl.md) and therefore support its documented subset: hierarchy (`<<`, `<!`, `>>`, `>!`), refset membership (`^`), boolean (`AND`/`OR`/`MINUS`), and ungrouped attribute refinement (`:`). ECL and `filter` combine (intersection); `filter` is refused for an extensional inline list rather than being ignored.
 
 ```bash

@@ -956,6 +956,7 @@ fn eval_ecl(
     let limits = crate::ecl::eval::EvalLimits {
         max_results: Some(max_results),
         deadline,
+        rooted_wildcard: true,
     };
     crate::ecl::eval::evaluate_bounded(conn, &expr, limits)
         .map(|ids| ids.into_iter().map(|id| id.to_string()).collect())
@@ -1837,6 +1838,7 @@ pub fn validate_code_in_ecl(
             crate::ecl::eval::EvalLimits {
                 max_results: Some(MAX_COMPOUND_ECL_RESULTS),
                 deadline,
+                rooted_wildcard: true,
             },
         )
         .map_err(classify_ecl_error)?

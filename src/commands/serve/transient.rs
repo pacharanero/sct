@@ -10,7 +10,7 @@ mod code_system;
 mod composition;
 pub(super) use code_system::code_system;
 mod display;
-mod properties;
+pub(super) mod properties;
 mod supplement;
 mod translate;
 pub(super) use translate::translate;

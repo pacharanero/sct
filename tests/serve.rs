@@ -957,6 +957,28 @@ fn expand_active_only_filters_the_compound_ecl_path() {
     assert!(contains_codes(&count).is_empty());
 }
 
+#[test]
+fn ecl_wildcard_uses_the_active_hierarchy_not_detached_records() {
+    for tct in [false, true] {
+        let (_dir, db) = build_db_with_inactive(tct, true);
+        let mut c = conn(&db);
+        c.execute("UPDATE concepts SET active=1 WHERE id='9468002'", [])
+            .unwrap();
+        c.execute("DELETE FROM concept_isa WHERE child_id='9468002'", [])
+            .unwrap();
+        if tct {
+            sct_rs::commands::tct::build(&mut c, false).unwrap();
+        }
+        let whole = ops::expand(&mut c, None, None, 100, 0, false, true, None, None).unwrap();
+        assert!(contains_codes(&whole).contains(&"9468002".to_owned()));
+        let rooted = ops::expand(&mut c, Some("*"), None, 100, 0, false, true, None, None).unwrap();
+        assert!(!contains_codes(&rooted).contains(&"9468002".to_owned()));
+        assert!(contains_codes(&rooted).contains(&"22298006".to_owned()));
+        let negative = ops::validate_code_in_ecl(&mut c, "*", "9468002", None, None).unwrap();
+        assert_eq!(negative["parameter"][0]["valueBoolean"], false);
+    }
+}
+
 /// R16: `activeOnly` on the implicit whole-CodeSystem wildcard expansion
 /// (`ecl=None, filter=None`).
 #[test]

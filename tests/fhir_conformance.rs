@@ -2567,6 +2567,44 @@ fn operation_boundary_rejects_unknown_and_malformed_query_parameters() {
 }
 
 #[test]
+fn inline_ecl_rejects_ambiguous_operators_and_invalid_concept_ids() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    for (expr, status) in [
+        ("<<404684003 OR 22298006 AND 73211009", 400),
+        ("<<404684003 OR (22298006 AND 73211009)", 200),
+        ("<99999999", 400),
+        ("<<", 400),
+    ] {
+        let vs = json!({"resourceType":"ValueSet","status":"active","compose":{"include":[{"system":"http://snomed.info/sct","filter":[{"property":"constraint","op":"=","value":expr}]}]}});
+        for op in ["expand", "validate-code"] {
+            let mut params = vec![json!({"name":"valueSet","resource":vs})];
+            if op == "validate-code" {
+                params.push(json!({"name":"code","valueCode":"22298006"}));
+            }
+            let (http, out) = fhir_request(
+                &agent,
+                "POST",
+                &format!("{base}/ValueSet/${op}"),
+                &operation_parameters(params),
+            );
+            assert_eq!(http, status, "{expr}: {out}");
+            if status == 400 {
+                assert_eq!(
+                    out["issue"][0]["extension"][0]["valueString"],
+                    "INVALID_ECL"
+                );
+                assert!(out["issue"][0]["details"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(expr));
+            }
+        }
+    }
+}
+
+#[test]
 fn pinned_snomed_pages_share_identity_but_not_membership_controls() {
     use serde_json::json;
     let base = start_server();

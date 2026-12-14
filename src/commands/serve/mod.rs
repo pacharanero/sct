@@ -3446,6 +3446,14 @@ where
             .and_then(|v| v.as_str())
             .filter(|v| !v.is_empty())
             .ok_or_else(|| invalid("inline ValueSet ECL constraint is empty".to_string()))?;
+        crate::ecl::parse::validate_inline(ecl).map_err(|reason| {
+            let mut error = FhirError::invalid(format!(
+                "Invalid ECL constraint '{}': {reason}",
+                ecl.chars().take(4096).collect::<String>()
+            ));
+            error.terminology = Some(("vs-invalid", "INVALID_ECL"));
+            error
+        })?;
         return Ok(InlineComposeGroup::Ecl(ecl.to_string()));
     }
     let Some(concepts) = concepts else {
