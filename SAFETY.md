@@ -163,6 +163,8 @@ For pinned inline ValueSets, `installed_inline_versions_are_enforced_before_expa
 
 `transient_whole_release_difference_can_be_version_specific` checks the default code difference between two complete releases and the explicit version-specific alternative. `transient_core_imports_respect_supplied_identities_and_versions` checks that a conflicting pin cannot silently select a bundled R4 list. Unknown enumerated members of complete systems are omitted. A fragment still cannot establish absence.
 
+`subsumption_checks_exact_identifiers_in_both_directions` checks that indexed and recursive subsumption require both submitted identifiers to exist, including for equivalence. A numeric alias or a dangling closure row cannot establish a relationship. The indexed query observes one SQLite snapshot and reuses the prepared statement, not previous answers.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

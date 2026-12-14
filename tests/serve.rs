@@ -392,6 +392,53 @@ fn subsumes_all_outcomes() {
 }
 
 #[test]
+fn subsumption_checks_exact_identifiers_in_both_directions() {
+    let (_dir, db) = build_db_with_inactive(true, true);
+    let mut c = conn(&db);
+    for indexed in [false, true] {
+        for (a, b, expected) in [
+            ("46635009", "73211009", "subsumed-by"),
+            ("73211009", "46635009", "subsumes"),
+            ("195967001", "22298006", "not-subsumed"),
+            ("9468002", "9468002", "equivalent"),
+        ] {
+            let out = ops::subsumes_with_tct(&c, a, b, indexed).unwrap();
+            assert_eq!(param_code(&out, "outcome"), Some(expected));
+        }
+        for (a, b, missing) in [
+            ("999999999", "999999999", "999999999"),
+            ("999999999", "888888888", "999999999"),
+            ("046635009", "73211009", "046635009"),
+            ("73211009", "046635009", "046635009"),
+        ] {
+            let error = ops::subsumes_with_tct(&c, a, b, indexed).unwrap_err();
+            assert_eq!(error.status, 404);
+            assert!(error.diagnostics.contains(missing));
+        }
+        let error = ops::subsumes_with_tct(&c, "73211009", "invalid", indexed).unwrap_err();
+        assert_eq!(error.status, 400);
+    }
+
+    // A closure row alone cannot establish the presence of a concept. The
+    // prepared statement must see the caller's snapshot, not a cached answer.
+    let tx = c.transaction().unwrap();
+    tx.execute("DELETE FROM concepts WHERE id = '46635009'", [])
+        .unwrap();
+    assert!(tx
+        .prepare(
+            "SELECT 1 FROM concept_ancestors WHERE ancestor_id=73211009 AND descendant_id=46635009"
+        )
+        .unwrap()
+        .exists([])
+        .unwrap());
+    let error = ops::subsumes_with_tct(&tx, "73211009", "46635009", true).unwrap_err();
+    assert_eq!(error.status, 404);
+    tx.rollback().unwrap();
+    let out = ops::subsumes_with_tct(&c, "73211009", "46635009", true).unwrap();
+    assert_eq!(param_code(&out, "outcome"), Some("subsumes"));
+}
+
+#[test]
 fn expand_ecl_filter_and_combined() {
     let (_d, db) = build_db();
     let mut c = conn(&db);
