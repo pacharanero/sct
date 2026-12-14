@@ -9,6 +9,8 @@
 //! lives in [`ops`] as pure functions; the handlers here are thin transport.
 
 mod batch_validate;
+mod expansion;
+pub use expansion::ExpansionOptions;
 pub mod fhir;
 pub mod ops;
 pub mod pool;
@@ -100,6 +102,9 @@ pub struct Args {
     #[arg(long, default_value_t = 0)]
     pub pool_size: usize,
 
+    #[command(flatten)]
+    pub expansion: ExpansionOptions,
+
     /// Send CORS headers for this origin (repeatable), so a browser page
     /// served from it can call this server directly. Matched exactly against
     /// the request `Origin`; the matching origin is echoed back with `Vary:
@@ -116,6 +121,7 @@ pub struct Args {
 
 #[derive(Clone)]
 struct AppState {
+    expansion: ExpansionOptions,
     /// Warm pool of read-only connections shared by every DB-backed operation.
     pool: Arc<ConnectionPool>,
     /// Immutable release metadata loaded once when the pool opens.
@@ -185,7 +191,7 @@ pub fn run(args: Args) -> Result<()> {
     );
     let codelists = crate::paths::codelist_registry(args.codelists.as_deref());
     let fst = resolve_fst(args.fst.as_deref(), &db);
-    serve_listener_with_public_url(
+    serve_configured_listener(
         db,
         ServeListenerUrls {
             fhir_base: &args.fhir_base,
@@ -196,6 +202,7 @@ pub fn run(args: Args) -> Result<()> {
         args.pool_size,
         args.cors_origins,
         listener,
+        args.expansion,
     )
 }
 
@@ -265,6 +272,29 @@ pub fn serve_listener_with_public_url(
     cors_origins: Vec<String>,
     listener: std::net::TcpListener,
 ) -> Result<()> {
+    serve_configured_listener(
+        db,
+        urls,
+        codelists,
+        fst,
+        pool_size,
+        cors_origins,
+        listener,
+        ExpansionOptions::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve_configured_listener(
+    db: PathBuf,
+    urls: ServeListenerUrls<'_>,
+    codelists: Option<PathBuf>,
+    fst: Option<PathBuf>,
+    pool_size: usize,
+    cors_origins: Vec<String>,
+    listener: std::net::TcpListener,
+    expansion: ExpansionOptions,
+) -> Result<()> {
     let base = normalise_base(urls.fhir_base);
     let addr = listener.local_addr().context("listener address")?;
     let impl_url = advertised_url(urls.public_url, addr, &base)?;
@@ -311,6 +341,7 @@ pub fn serve_listener_with_public_url(
     let release_version = pool.with(|conn| ops::release_version(conn)).map(Arc::from);
     eprintln!("  connection pool: {pool_size} warm read-only connection(s)");
     let state = AppState {
+        expansion,
         translate_available,
         pool: Arc::new(pool),
         release_version,
@@ -786,6 +817,12 @@ async fn lookup(
         Ok(input) => input,
         Err(e) => return fhir_err(e),
     };
+    if !input.resources.is_empty() {
+        return run_db(&st, move |_| {
+            transient::code_system(&input, OperationKind::Lookup)
+        })
+        .await;
+    }
     let params = input.params;
     if let Some(e) = unsupported_lookup_input(&params) {
         return fhir_err(e);
@@ -832,6 +869,12 @@ async fn validate_code(
         Ok(input) => input,
         Err(e) => return fhir_err(e),
     };
+    if !input.resources.is_empty() {
+        return run_db(&st, move |_| {
+            transient::code_system(&input, OperationKind::ValidateCode)
+        })
+        .await;
+    }
     let params = input.params;
     if let Some(e) = unsupported_validate_code_input(&params) {
         return fhir_err(e);
@@ -993,7 +1036,15 @@ async fn expand(
         let registry = st.registry.clone();
         return run_db(&st, move |_| {
             let resources = input.resources.iter().collect::<Vec<_>>();
-            transient::Set::new(&params, &resources, &registry)?.expand(&params)
+            transient::Set::new(
+                &params,
+                &resources,
+                &registry,
+                OperationKind::Expand,
+                &headers,
+                input.inline_value_set.as_ref(),
+            )?
+            .expand(&params)
         })
         .await;
     }
@@ -1002,10 +1053,11 @@ async fn expand(
             "conflicting ValueSet selectors: supply either `url` or inline `valueSet`, not both",
         ));
     }
-    let (count, offset, include_designations, active_only) = match pagination(&params) {
-        Ok(v) => v,
-        Err(e) => return fhir_err(e),
-    };
+    let (count, offset, include_designations, active_only) =
+        match installed_pagination(&params, st.expansion.include_inactive_by_default) {
+            Ok(v) => v,
+            Err(e) => return fhir_err(e),
+        };
     let designation_tokens = params_all(&params, "designation");
     let include_designations = include_designations || !designation_tokens.is_empty();
     let properties = match ops::parse_expand_properties(&params_all(&params, "property")) {
@@ -1015,9 +1067,13 @@ async fn expand(
     let display_language = param(&params, "displayLanguage").map(str::to_string);
     let version_pins = version_pins(&params);
     let include_definition = flag(&params, "includeDefinition");
+    let snomed_count = match st.expansion.page_size(&params, count) {
+        Ok(count) => count,
+        Err(e) => return fhir_err(e),
+    };
 
     if let Some(value_set) = input.inline_value_set {
-        let value_set = match parse_inline_value_set(value_set) {
+        let value_set = match parse_inline_value_set(value_set, st.release_version.as_deref()) {
             Ok(value_set) => value_set,
             Err(e) => return fhir_err(e),
         };
@@ -1029,17 +1085,18 @@ async fn expand(
             ));
         }
         let filter = param(&params, "filter").map(str::to_string);
-        let definition = include_definition.then_some(value_set.definition);
+        let pinned = inline_release_requested(&params, Some(&value_set.definition));
+        let definition = value_set.definition;
         let deadline = request_deadline();
         let loaded_version = st.release_version.clone();
         return run_db(&st, move |c| {
             ops::check_system_versions_against(loaded_version.as_deref(), &version_pins)?;
             let mut out = match &value_set.target {
-                InlineValueSetTarget::Ecl(ecl) => ops::expand(
+                InlineValueSetTarget::Ecl(ecl) => ops::expand_installed_page(
                     c,
                     ecl.as_deref(),
                     filter.as_deref(),
-                    count,
+                    snomed_count,
                     offset,
                     include_designations,
                     active_only,
@@ -1058,7 +1115,27 @@ async fn expand(
             };
             ops::apply_designation_filter(&mut out, &designation_tokens);
             ops::apply_expansion_properties(c, &mut out, &properties)?;
-            if let Some(definition) = definition {
+            if pinned {
+                let scope = match &value_set.target {
+                    InlineValueSetTarget::Ecl(ecl) => expansion::Scope::ecl(ecl.as_deref()),
+                    InlineValueSetTarget::Members(_) => expansion::Scope::Enumerated,
+                };
+                expansion::describe(
+                    &mut out,
+                    c,
+                    loaded_version.as_deref(),
+                    &params,
+                    Some(&definition),
+                    scope,
+                    active_only,
+                )?;
+                for field in ["url", "version", "status", "experimental", "date"] {
+                    if let Some(value) = definition.get(field) {
+                        out[field] = value.clone();
+                    }
+                }
+            }
+            if include_definition {
                 fhir::attach_definition(&mut out, definition);
             }
             Ok(out)
@@ -1111,11 +1188,11 @@ async fn expand(
                 include_designations,
                 display_language.as_deref(),
             )?,
-            ExpandTarget::Ecl(ecl) => ops::expand(
+            ExpandTarget::Ecl(ecl) => ops::expand_installed_page(
                 c,
                 ecl.as_deref(),
                 filter.as_deref(),
-                count,
+                snomed_count,
                 offset,
                 include_designations,
                 active_only,
@@ -1125,6 +1202,17 @@ async fn expand(
         };
         ops::apply_designation_filter(&mut out, &designation_tokens);
         ops::apply_expansion_properties(c, &mut out, &properties)?;
+        if let ExpandTarget::Ecl(ecl) = &target {
+            expansion::describe(
+                &mut out,
+                c,
+                loaded_version.as_deref(),
+                &params,
+                None,
+                expansion::Scope::ecl(ecl.as_deref()),
+                active_only,
+            )?;
+        }
         if include_definition {
             let definition = match &target {
                 ExpandTarget::Refsets => fhir::implicit_refsets_valueset_definition(),
@@ -1285,6 +1373,13 @@ async fn translate(
         Ok(input) => input,
         Err(e) => return fhir_err(e),
     };
+    if !input.resources.is_empty() {
+        let registry = st.registry.clone();
+        return run_db(&st, move |_| {
+            transient::translate(&input, &registry, &headers)
+        })
+        .await;
+    }
     let params = input.params;
     if let Some(e) = unsupported_translate_input(&params) {
         return fhir_err(e);
@@ -1354,7 +1449,15 @@ async fn vs_validate_code(
         let registry = st.registry.clone();
         return run_db(&st, move |_| {
             let resources = input.resources.iter().collect::<Vec<_>>();
-            transient::Set::new(&input.params, &resources, &registry)?.validate(&input, false)
+            transient::Set::new(
+                &input.params,
+                &resources,
+                &registry,
+                OperationKind::ValueSetValidateCode,
+                &headers,
+                input.inline_value_set.as_ref(),
+            )?
+            .validate(&input, false)
         })
         .await;
     }
@@ -1366,10 +1469,12 @@ async fn vs_validate_code(
             "`code` parameter is required".to_string(),
         ));
     }
+    let pinned = inline_release_requested(params, input.inline_value_set.as_ref());
     let target = match batch_validate::Target::resolve(
         &st.registry,
         param(params, "url"),
         input.inline_value_set.take(),
+        st.release_version.as_deref(),
     ) {
         Ok(target) => target,
         Err(e) => return fhir_err(e),
@@ -1377,7 +1482,7 @@ async fn vs_validate_code(
     let deadline = request_deadline();
     let version = st.release_version.clone();
     run_db(&st, move |c| {
-        target.validate(c, &input, version.as_deref(), deadline)
+        target.validate(c, &input, version.as_deref(), pinned, deadline)
     })
     .await
 }
@@ -1419,6 +1524,7 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
     let registry = st.registry.clone();
     let tct_available = st.tct_available;
     let release_version = st.release_version.clone();
+    let include_inactive_by_default = st.expansion.include_inactive_by_default;
     // One deadline for the whole batch (one HTTP request, one 30s budget) -
     // not recomputed per entry, so entries later in the Bundle don't each get
     // a fresh 30 seconds.
@@ -1456,6 +1562,7 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
                             deadline,
                             tct_available,
                             release_version.as_deref(),
+                            include_inactive_by_default,
                         )
                     };
                     serde_json::json!({
@@ -1485,6 +1592,7 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
 /// URL, route it to the matching op, and return `(http_status, resource)` where
 /// `resource` is the operation result or an OperationOutcome. Read-only, so only
 /// `GET` entries are supported.
+#[allow(clippy::too_many_arguments)]
 fn run_operation(
     conn: &mut Connection,
     registry: &ValueSetRegistry,
@@ -1493,6 +1601,7 @@ fn run_operation(
     deadline: Instant,
     tct_available: bool,
     release_version: Option<&str>,
+    include_inactive_by_default: bool,
 ) -> (u16, serde_json::Value) {
     if Instant::now() >= deadline {
         let error = FhirError::timeout(
@@ -1610,10 +1719,11 @@ fn run_operation(
             if let Err(e) = validate_operation_values(OperationKind::Expand, &params) {
                 return (e.status, e.outcome());
             }
-            let (count, offset, desig, active_only) = match pagination(&params) {
-                Ok(v) => v,
-                Err(e) => return (e.status, e.outcome()),
-            };
+            let (count, offset, desig, active_only) =
+                match installed_pagination(&params, include_inactive_by_default) {
+                    Ok(v) => v,
+                    Err(e) => return (e.status, e.outcome()),
+                };
             let designation_tokens = params_all(&params, "designation");
             let desig = desig || !designation_tokens.is_empty();
             let properties = match ops::parse_expand_properties(&params_all(&params, "property")) {
@@ -1666,6 +1776,17 @@ fn run_operation(
                 expanded.and_then(|mut out| {
                     ops::apply_designation_filter(&mut out, &designation_tokens);
                     ops::apply_expansion_properties(conn, &mut out, &properties)?;
+                    if let ExpandTarget::Ecl(ecl) = &target {
+                        expansion::describe(
+                            &mut out,
+                            conn,
+                            release_version,
+                            &params,
+                            None,
+                            expansion::Scope::ecl(ecl.as_deref()),
+                            active_only,
+                        )?;
+                    }
                     if include_definition {
                         let definition = match &target {
                             ExpandTarget::Refsets => fhir::implicit_refsets_valueset_definition(),
@@ -1694,34 +1815,31 @@ fn run_operation(
                 return (e.status, e.outcome());
             }
             match (param(&params, "code"), param(&params, "url")) {
-                (Some(code), Some(url)) => ops::check_lookup_version_against(
-                    release_version,
-                    "systemVersion",
-                    param(&params, "systemVersion"),
-                )
-                .and_then(|()| {
-                    if let Some(vs) = registry.resolve_url(url) {
-                        let members: std::collections::HashSet<String> =
-                            vs.members.iter().map(|(id, _)| id.clone()).collect();
-                        ops::validate_code_in_set(
-                            conn,
-                            &members,
-                            code,
-                            &vs.canonical_url,
-                            param(&params, "display"),
-                        )
-                    } else if let Some(ecl) = parse_implicit_ecl(url) {
-                        ops::validate_code_in_ecl(
-                            conn,
-                            &ecl,
-                            code,
-                            Some(deadline),
-                            param(&params, "display"),
-                        )
-                    } else {
-                        Err(FhirError::not_found(format!("ValueSet '{url}' not found")))
-                    }
-                }),
+                (Some(code), Some(url)) => {
+                    check_installed_validation_versions(release_version, &params).and_then(|()| {
+                        if let Some(vs) = registry.resolve_url(url) {
+                            let members: std::collections::HashSet<String> =
+                                vs.members.iter().map(|(id, _)| id.clone()).collect();
+                            ops::validate_code_in_set(
+                                conn,
+                                &members,
+                                code,
+                                &vs.canonical_url,
+                                param(&params, "display"),
+                            )
+                        } else if let Some(ecl) = parse_implicit_ecl(url) {
+                            ops::validate_code_in_ecl(
+                                conn,
+                                &ecl,
+                                code,
+                                Some(deadline),
+                                param(&params, "display"),
+                            )
+                        } else {
+                            Err(FhirError::not_found(format!("ValueSet '{url}' not found")))
+                        }
+                    })
+                }
                 _ => Err(FhirError::invalid(
                     "missing required parameters 'code' and 'url'".to_string(),
                 )),
@@ -1851,6 +1969,7 @@ fn fhir_ok(body: serde_json::Value) -> Response {
 
 fn overloaded() -> Response {
     let error = FhirError {
+        terminology: None,
         status: 503,
         code: "transient",
         diagnostics: "server is busy; retry later".to_string(),
@@ -1900,6 +2019,7 @@ fn reject_xml(headers: &HeaderMap) -> Option<Response> {
     let a = accept.to_lowercase();
     if a.contains("xml") && !a.contains("json") && !a.contains("*/*") {
         Some(fhir_err(FhirError {
+            terminology: None,
             status: 406,
             code: "not-supported",
             diagnostics: "XML is not supported; request application/fhir+json".into(),
@@ -2059,6 +2179,7 @@ const fn operation_parameter(
 }
 
 const LOOKUP_PARAMETERS: &[OperationParameter] = &[
+    operation_parameter("useSupplement", "valueCanonical", true),
     operation_parameter("code", "valueCode", false),
     operation_parameter("system", "valueUri", false),
     operation_parameter("version", "valueString", false),
@@ -2069,6 +2190,7 @@ const LOOKUP_PARAMETERS: &[OperationParameter] = &[
 ];
 
 const VALIDATE_CODE_PARAMETERS: &[OperationParameter] = &[
+    operation_parameter("useSupplement", "valueCanonical", true),
     operation_parameter("url", "valueUri", false),
     operation_parameter("codeSystem", "resource", false),
     operation_parameter("code", "valueCode", false),
@@ -2091,6 +2213,7 @@ const SUBSUMES_PARAMETERS: &[OperationParameter] = &[
 ];
 
 const EXPAND_PARAMETERS: &[OperationParameter] = &[
+    operation_parameter("useSupplement", "valueCanonical", true),
     operation_parameter("default-valueset-version", "valueCanonical", true),
     operation_parameter("url", "valueUri", false),
     operation_parameter("valueSet", "resource", false),
@@ -2101,6 +2224,7 @@ const EXPAND_PARAMETERS: &[OperationParameter] = &[
     operation_parameter("date", "valueDateTime", false),
     operation_parameter("offset", "valueInteger", false),
     operation_parameter("count", "valueInteger", false),
+    operation_parameter("allowMaximumSizeExpansion", "valueBoolean", false),
     operation_parameter("includeDesignations", "valueBoolean", false),
     operation_parameter("designation", "valueString", true),
     operation_parameter("includeDefinition", "valueBoolean", false),
@@ -2118,6 +2242,11 @@ const EXPAND_PARAMETERS: &[OperationParameter] = &[
 ];
 
 const VALUE_SET_VALIDATE_CODE_PARAMETERS: &[OperationParameter] = &[
+    operation_parameter("inferSystem", "valueBoolean", false),
+    operation_parameter("valueset-membership-only", "valueBoolean", false),
+    operation_parameter("activeOnly", "valueBoolean", false),
+    operation_parameter("lenient-display-validation", "valueBoolean", false),
+    operation_parameter("useSupplement", "valueCanonical", true),
     operation_parameter("default-valueset-version", "valueCanonical", true),
     operation_parameter("system-version", "valueCanonical", true),
     operation_parameter("force-system-version", "valueCanonical", true),
@@ -2138,6 +2267,10 @@ const VALUE_SET_VALIDATE_CODE_PARAMETERS: &[OperationParameter] = &[
 ];
 
 const TRANSLATE_PARAMETERS: &[OperationParameter] = &[
+    operation_parameter("sourceSystem", "valueUri", false),
+    operation_parameter("targetSystem", "valueUri", false),
+    operation_parameter("sourceCode", "valueCode", false),
+    operation_parameter("targetCode", "valueCode", false),
     operation_parameter("url", "valueUri", false),
     operation_parameter("conceptMap", "resource", false),
     operation_parameter("conceptMapVersion", "valueString", false),
@@ -2293,12 +2426,25 @@ fn merge_coding(
                 })
                 .transpose()
         };
-        let system =
-            field("system", "valueUri")?.ok_or_else(|| invalid("valueCoding.system required"))?;
         let code =
             field("code", "valueCode")?.ok_or_else(|| invalid("valueCoding.code required"))?;
         let version = field("version", "valueString")?;
         let display = field("display", "valueString")?;
+        let Some(system) = field("system", "valueUri")? else {
+            // A Coding may omit system in R4. Report it as unverifiable on
+            // request-local ValueSet validation, never infer a meaning for it.
+            if transient
+                && name == "coding"
+                && matches!(op, OperationKind::ValueSetValidateCode)
+                && param(&input.params, system_key).is_none()
+                && param(&input.params, version_key).is_none()
+            {
+                input.params.push((code_key.into(), code.into()));
+                selected = true;
+                continue;
+            }
+            return Err(invalid("valueCoding.system required"));
+        };
         if transient && name == "codeableConcept" {
             if param(&input.params, "system").is_some()
                 || param(&input.params, "systemVersion").is_some()
@@ -2445,7 +2591,11 @@ fn parse_operation_parameters(
         }
         if matches!(
             operation,
-            OperationKind::Expand | OperationKind::ValueSetValidateCode
+            OperationKind::Expand
+                | OperationKind::ValueSetValidateCode
+                | OperationKind::Lookup
+                | OperationKind::ValidateCode
+                | OperationKind::Translate
         ) {
             match name {
                 "tx-resource" => {
@@ -2508,6 +2658,13 @@ fn parse_operation_parameters(
         // Narrow wire compatibility for HL7 ecosystem R5-to-R4 requests.
         // Validate both lexical forms; never erase a canonical version or fragment.
         let compatible = match (operation, name, kind) {
+            (
+                OperationKind::Expand
+                | OperationKind::ExpandInstance
+                | OperationKind::ValueSetValidateCode,
+                "system-version",
+                "valueUri",
+            ) => value.as_str().and_then(snomed_pin_version).is_some(),
             (OperationKind::ValueSetValidateCode, "systemVersion", "valueCode") => true,
             (OperationKind::Expand | OperationKind::ExpandInstance, "property", "valueString") => {
                 true
@@ -2649,13 +2806,12 @@ fn parse_operation_parameters(
         }
     }
 
-    if !resources.is_empty() && inline_value_set.is_some() {
+    // The HL7 runner also tags inline definitions with a correlation UUID.
+    // It is not a selector, cache key or alternative to checking the version.
+    if uuid && resources.is_empty() && inline_value_set.is_none() {
         return Err(FhirError::invalid(
-            "conflicting valueSet and tx-resource selectors",
+            "uuid requires tx-resource or inline valueSet",
         ));
-    }
-    if uuid && resources.is_empty() {
-        return Err(FhirError::invalid("uuid requires tx-resource"));
     }
     let mut input = OperationInput {
         subject: None,
@@ -2953,7 +3109,10 @@ struct InlineValueSet {
 /// Parse the inline ValueSet forms that map exactly to existing server
 /// semantics: the whole loaded SNOMED code system, one ECL constraint, or an
 /// extensional list of SNOMED concepts with optional explicit exclusions.
-fn parse_inline_value_set(value: serde_json::Value) -> Result<InlineValueSet, FhirError> {
+fn parse_inline_value_set(
+    value: serde_json::Value,
+    loaded_version: Option<&str>,
+) -> Result<InlineValueSet, FhirError> {
     let invalid = |message: String| {
         FhirError::invalid(message).at("Parameters.parameter.where(name='valueSet').resource")
     };
@@ -3111,8 +3270,10 @@ fn parse_inline_value_set(value: serde_json::Value) -> Result<InlineValueSet, Fh
         })?,
     };
 
+    let parse_group =
+        |group, kind, index| inline_compose_group(group, kind, index, loaded_version, &invalid);
     if includes.len() == 1 && excludes.is_empty() {
-        let include = inline_compose_group(&includes[0], "include", 0, &invalid)?;
+        let include = parse_group(&includes[0], "include", 0)?;
         if let InlineComposeGroup::Ecl(ecl) = include {
             return Ok(InlineValueSet {
                 target: InlineValueSetTarget::Ecl(Some(ecl)),
@@ -3132,7 +3293,7 @@ fn parse_inline_value_set(value: serde_json::Value) -> Result<InlineValueSet, Fh
     let mut members: Vec<(String, String)> = Vec::new();
     let mut includes_all = false;
     for (index, group) in includes.iter().enumerate() {
-        match inline_compose_group(group, "include", index, &invalid)? {
+        match parse_group(group, "include", index)? {
             InlineComposeGroup::Members(group_members) => {
                 for member in group_members {
                     if !members.iter().any(|(code, _)| code == &member.0) {
@@ -3153,7 +3314,7 @@ fn parse_inline_value_set(value: serde_json::Value) -> Result<InlineValueSet, Fh
     let mut excludes_all = false;
     let mut excluded = std::collections::HashSet::new();
     for (index, group) in excludes.iter().enumerate() {
-        match inline_compose_group(group, "exclude", index, &invalid)? {
+        match parse_group(group, "exclude", index)? {
             InlineComposeGroup::Members(group_members) => {
                 excluded.extend(group_members.into_iter().map(|(code, _)| code));
             }
@@ -3198,6 +3359,7 @@ fn inline_compose_group<F>(
     value: &serde_json::Value,
     kind: &str,
     index: usize,
+    loaded_version: Option<&str>,
     invalid: &F,
 ) -> Result<InlineComposeGroup, FhirError>
 where
@@ -3210,7 +3372,7 @@ where
     })?;
     if let Some(field) = group
         .keys()
-        .find(|field| !matches!(field.as_str(), "system" | "concept" | "filter"))
+        .find(|field| !matches!(field.as_str(), "system" | "version" | "concept" | "filter"))
     {
         return Err(invalid(format!(
             "inline `valueSet.compose.{kind}[{index}].{field}` is not supported"
@@ -3222,6 +3384,25 @@ where
             "inline `valueSet.compose.{kind}[{index}].system` must be {}",
             fhir::SNOMED_SYSTEM
         )));
+    }
+    // The ValueSet's own version is unrelated. Each group selects a release
+    // of the installed CodeSystem, including groups that only exclude codes.
+    if let Some(version) = group.get("version") {
+        let field = format!("valueSet.compose.{kind}[{index}].version");
+        let path = format!(
+            "Parameters.parameter.where(name='valueSet').resource.compose.{kind}[{index}].version"
+        );
+        let requested = version
+            .as_str()
+            .filter(|v| valid_installed_version(v))
+            .ok_or_else(|| {
+                FhirError::invalid(format!(
+                    "inline `{field}` requires a non-empty release identifier"
+                ))
+                .at(&path)
+            })?;
+        ops::check_lookup_version_against(loaded_version, &field, Some(requested))
+            .map_err(|e| e.at(path))?;
     }
     let concepts = group.get("concept");
     let filters = group.get("filter");
@@ -3265,6 +3446,14 @@ where
             .and_then(|v| v.as_str())
             .filter(|v| !v.is_empty())
             .ok_or_else(|| invalid("inline ValueSet ECL constraint is empty".to_string()))?;
+        crate::ecl::parse::validate_inline(ecl).map_err(|reason| {
+            let mut error = FhirError::invalid(format!(
+                "Invalid ECL constraint '{}': {reason}",
+                ecl.chars().take(4096).collect::<String>()
+            ));
+            error.terminology = Some(("vs-invalid", "INVALID_ECL"));
+            error
+        })?;
         return Ok(InlineComposeGroup::Ecl(ecl.to_string()));
     }
     let Some(concepts) = concepts else {
@@ -3376,16 +3565,30 @@ fn pagination_usize(
     }
 }
 
+fn installed_pagination(
+    params: &[(String, String)],
+    include_inactive_by_default: bool,
+) -> Result<(usize, usize, bool, bool), FhirError> {
+    let (count, offset, designations, active_only) = pagination(params)?;
+    let active_only =
+        active_only && (!include_inactive_by_default || param(params, "activeOnly").is_some());
+    Ok((count, offset, designations, active_only))
+}
+
 /// Parse and validate the common `count` / `offset` / `includeDesignations` /
-/// `activeOnly` expansion params. `count` is capped centrally so all HTTP and
-/// batch routes report the same effective page size; `ops` retains its own
-/// cap as defence in depth. `activeOnly` defaults to true, per
+/// `activeOnly` expansion params. Standard pages are capped here. Only plain
+/// direct installed expansions can use an operator-selected higher limit.
+/// `ops` also enforces the absolute cap. `activeOnly` defaults to true, per
 /// `spec/commands/serve.md`; it applies to implicit and inline SNOMED
 /// expansions. A stored `.codelist` ValueSet's fixed member list
 /// (`ops::expand_members`) deliberately does not honour it.
 fn pagination(params: &[(String, String)]) -> Result<(usize, usize, bool, bool), FhirError> {
-    let count =
-        pagination_usize(params, "count", DEFAULT_EXPANSION_COUNT)?.min(MAX_EXPANSION_COUNT);
+    let default = if flag(params, "allowMaximumSizeExpansion") {
+        MAX_EXPANSION_COUNT
+    } else {
+        DEFAULT_EXPANSION_COUNT
+    };
+    let count = pagination_usize(params, "count", default)?.min(MAX_EXPANSION_COUNT);
     let offset = pagination_usize(params, "offset", 0)?;
     if i64::try_from(offset).is_err() {
         return Err(FhirError::invalid("`offset` is too large"));
@@ -3434,6 +3637,9 @@ fn version_pins(params: &[(String, String)]) -> Vec<(&'static str, String)> {
 /// codes, so accepting and ignoring them cannot narrow or broaden anything -
 /// see the `CannotAffectResult` dispositions in `tests/fhir_conformance.rs`.
 fn unsupported_expand_input(params: &[(String, String)]) -> Option<FhirError> {
+    if param(params, "useSupplement").is_some() {
+        return Some(FhirError::invalid("`useSupplement` requires tx-resource"));
+    }
     if param(params, "default-valueset-version").is_some() {
         return Some(FhirError::invalid(
             "`default-valueset-version` requires tx-resource",
@@ -3481,6 +3687,9 @@ fn unsupported_expand_input(params: &[(String, String)]) -> Option<FhirError> {
 /// which this single-release server cannot serve, matching `$expand`'s
 /// `date` handling.
 fn unsupported_lookup_input(params: &[(String, String)]) -> Option<FhirError> {
+    if param(params, "useSupplement").is_some() {
+        return Some(FhirError::invalid("`useSupplement` requires tx-resource"));
+    }
     const UNSUPPORTED: [(&str, &str); 2] = [
         (
             "coding",
@@ -3538,6 +3747,9 @@ fn unsupported_subsumes_input(params: &[(String, String)]) -> Option<FhirError> 
 /// `$lookup` and `$expand`'s handling: a single-release server cannot
 /// validate as of a past point in time.
 fn unsupported_validate_code_input(params: &[(String, String)]) -> Option<FhirError> {
+    if param(params, "useSupplement").is_some() {
+        return Some(FhirError::invalid("`useSupplement` requires tx-resource"));
+    }
     const UNSUPPORTED: [(&str, &str); 4] = [
         (
             "codeSystem",
@@ -3567,6 +3779,53 @@ fn unsupported_validate_code_input(params: &[(String, String)]) -> Option<FhirEr
     })
 }
 
+fn valid_installed_version(version: &str) -> bool {
+    !version.contains(['|', '#']) && valid_fhir_uri(version)
+}
+
+/// Select response metadata only. Parsing and release checks remain mandatory
+/// for every group and parameter before a response can be produced.
+fn inline_release_requested(
+    params: &[(String, String)],
+    inline: Option<&serde_json::Value>,
+) -> bool {
+    let Some(vs) = inline else {
+        return false;
+    };
+    params.iter().any(|(k, v)| {
+        matches!(k.as_str(), "system-version" | "check-system-version")
+            && snomed_pin_version(v).is_some()
+    }) || ["include", "exclude"].iter().any(|k| {
+        vs["compose"][*k]
+            .as_array()
+            .is_some_and(|groups| groups.iter().any(|g| g.get("version").is_some()))
+    })
+}
+
+/// The ecosystem runner serialises this versioned canonical as valueUri.
+/// Never infer an edition from the date suffix of a SNOMED version URI.
+fn snomed_pin_version(pin: &str) -> Option<&str> {
+    let (system, version) = pin.split_once('|')?;
+    (system == fhir::SNOMED_SYSTEM && valid_installed_version(version)).then_some(version)
+}
+
+/// Validate both the version of the submitted Coding and every system pin.
+/// The installed database serves one release, so none may override another.
+fn check_installed_validation_versions(
+    loaded: Option<&str>,
+    params: &[(String, String)],
+) -> Result<(), FhirError> {
+    ops::check_lookup_version_against(loaded, "systemVersion", param(params, "systemVersion"))?;
+    for (name, pin) in params.iter().filter(|(name, _)| name == "system-version") {
+        let version = snomed_pin_version(pin).ok_or_else(|| {
+            FhirError::invalid("`system-version` requires http://snomed.info/sct|<version>")
+                .at(name)
+        })?;
+        ops::check_lookup_version_against(loaded, name, Some(version)).map_err(|e| e.at(name))?;
+    }
+    Ok(())
+}
+
 /// Refuse a `ValueSet/$validate-code` request this server cannot honour
 /// (roadmap `R17b-validate-code`), the same treatment
 /// [`unsupported_validate_code_input`] gives the `CodeSystem` form:
@@ -3577,8 +3836,12 @@ fn unsupported_validate_code_input(params: &[(String, String)]) -> Option<FhirEr
 /// datatypes and historical-date validation.
 fn unsupported_vs_validate_code_input(params: &[(String, String)]) -> Option<FhirError> {
     for key in [
+        "inferSystem",
+        "valueset-membership-only",
+        "activeOnly",
+        "lenient-display-validation",
+        "useSupplement",
         "default-valueset-version",
-        "system-version",
         "force-system-version",
         "check-system-version",
     ] {
@@ -3633,6 +3896,11 @@ fn unsupported_vs_validate_code_input(params: &[(String, String)]) -> Option<Fhi
 /// swapping which side of the mapping is authoritative, which is not
 /// implemented.
 fn unsupported_translate_input(params: &[(String, String)]) -> Option<FhirError> {
+    for key in ["sourceSystem", "targetSystem", "sourceCode", "targetCode"] {
+        if param(params, key).is_some() {
+            return Some(FhirError::invalid(format!("`{key}` requires tx-resource")));
+        }
+    }
     const UNSUPPORTED: [(&str, &str); 8] = [
         (
             "url",
@@ -3826,6 +4094,40 @@ mod tests {
             ]
         );
         assert!(version_pins(&[]).is_empty());
+    }
+
+    #[test]
+    fn installed_version_pins_require_the_exact_edition_and_release() {
+        let requested = "http://snomed.info/xsct/111111111/version/20260101";
+        let pin = vec![(
+            "system-version".into(),
+            format!("{}|{requested}", fhir::SNOMED_SYSTEM),
+        )];
+        let inline = serde_json::json!({"resourceType":"ValueSet","status":"active","compose":{
+            "include":[{"system":fhir::SNOMED_SYSTEM,"version":requested}]
+        }});
+        for (loaded, accepted) in [
+            (Some(requested), true),
+            (
+                Some("http://snomed.info/xsct/222222222/version/20260101"),
+                false,
+            ),
+            (
+                Some("http://snomed.info/sct/111111111/version/20260101"),
+                false,
+            ),
+            (Some("20260101"), false),
+            (None, false),
+        ] {
+            assert_eq!(
+                check_installed_validation_versions(loaded, &pin).is_ok(),
+                accepted
+            );
+            assert_eq!(
+                parse_inline_value_set(inline.clone(), loaded).is_ok(),
+                accepted
+            );
+        }
     }
 
     #[test]
@@ -4030,6 +4332,23 @@ mod tests {
     }
 
     #[test]
+    fn explicit_active_only_overrides_the_installed_server_default() {
+        for include_inactive in [true, false] {
+            assert_eq!(
+                installed_pagination(&[], include_inactive).unwrap().3,
+                !include_inactive
+            );
+            for active in [true, false] {
+                let params = parse_query(&format!("activeOnly={active}&count=0")).unwrap();
+                assert_eq!(
+                    installed_pagination(&params, include_inactive).unwrap(),
+                    (0, 0, false, active)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn pagination_rejects_malformed_numbers() {
         for query in ["count=nope", "count=-1", "offset=nope", "offset=-1"] {
             assert!(
@@ -4190,8 +4509,9 @@ mod tests {
             "ValueSet/$validate-code?code=22298006",
             "ConceptMap/$translate?code=22298006",
         ] {
-            let (status, outcome) =
-                run_operation(&mut conn, &registry, "GET", url, expired, false, None);
+            let (status, outcome) = run_operation(
+                &mut conn, &registry, "GET", url, expired, false, None, false,
+            );
             assert_eq!(status, 408, "{url}");
             assert_eq!(outcome["issue"][0]["code"], "timeout");
         }
@@ -4204,6 +4524,7 @@ mod tests {
         Connection::open(&path).unwrap();
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let mut state = AppState {
+            expansion: ExpansionOptions::default(),
             pool: Arc::new(ConnectionPool::open(&path, 1, 1024).unwrap()),
             release_version: None,
             tct_available: false,

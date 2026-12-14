@@ -25,6 +25,9 @@ sct serve [--db <FILE>] [--port <PORT>] [--host <HOST>] [--fhir-base <PATH>] [--
 | `--codelists <DIR>` | `./codelists` (or `$SCT_CODELISTS` / `[codelists] dir`) | Directory of `.codelist` files to serve as named FHIR ValueSets. |
 | `--fst <FILE>` | `snomed.fst` beside the database, if present | FST index (from `sct fst build`) powering the `GET /autocomplete` endpoint. |
 | `--read-only` | on | The server never writes; the flag documents that intent. |
+| `--include-inactive-by-default` | off | Include loaded inactive concepts in implicit and inline SNOMED expansions for historical review. An explicit `activeOnly` takes precedence. |
+| `--snomed-page-size <N>` | 100 | Default page size for direct, plain SNOMED whole-system and ECL expansions (1 to 1,000). |
+| `--max-snomed-page-size <N>` | 1,000 | Maximum page size for those expansions (1,000 to 5,000). |
 | `--cors-origin <ORIGIN>` | none (repeatable) | Send CORS headers for this origin, so a browser page served from it can call this server directly. See [CORS for direct browser access](#cors-for-direct-browser-access). |
 
 For non-loopback deployments, require a reverse proxy or equivalent network gateway and prevent clients from reaching the `sct` listener directly. Configure the gateway to limit concurrent connections, header-read time and idle keep-alive time; the server's 30-second request timeout starts only after headers reach the router. Configure authentication and per-client rate limits at that boundary as appropriate. `sct serve` provides neither authentication nor per-client quotas, and the bundled Caddy configuration does not configure rate limiting or these connection limits. CORS is not access control.
@@ -107,7 +110,21 @@ Both validation operations also accept `codeableConcept` as `valueCodeableConcep
 
 `$expand` still refuses `valueSetVersion`, `context`, `date`, `exclude-system`, and `force-system-version` with HTTP 400 instead of ignoring them: each one narrows or redirects an expansion, so silently dropping it *widens* the result. R4 sanctions this directly for `date`, which says the server should honour it "or return an error if this is not possible". `system-version` is treated as equivalent to `check-system-version`, since an implicit SNOMED ValueSet never specifies its own version.
 
-`check-system-version`, `system-version`, `$lookup`'s `version`, and `ValueSet/$validate-code`'s `systemVersion` pin the request to a specific SNOMED CT release: a value that disagrees with what's loaded is refused with HTTP 400, naming the parameter the client actually sent. An empty (or whitespace-only) version part - `?version=`, or a trailing-pipe canonical such as `check-system-version=http://snomed.info/sct|` - states no requirement at all and expands or looks up exactly as if the parameter had been omitted.
+For the installed release, `ValueSet/$expand`, `ValueSet/$validate-code` and shared batch validation accept `system-version` as `valueCanonical` or `valueUri` in the form `http://snomed.info/sct|<version>`. Inline `compose.include` and `compose.exclude` groups can also specify `version`. The ValueSet's own `version` identifies its definition, not the SNOMED release.
+
+Each supplied release must match the database's recorded version exactly. A full edition URI cannot match a date alone or another edition with the same date. Conflicting versions return HTTP 400, including conflicts with a coding's `systemVersion`. A shared mismatch rejects the entire batch. The `valueUri` form and inline group versions require a non-empty version. As before, an empty `$lookup` version or a trailing pipe on an expansion `valueCanonical` states no version requirement.
+
+When an inline ValueSet pins the installed release, read `expansion.parameter` named `used-codesystem` for the system and release actually used. The top-level `ValueSet.version` still identifies the definition. Validation returns the checked `code`, `system` and release `version` alongside `result`. Read `result` to determine validity.
+
+Pinned SNOMED expansions share an `expansion.identifier` across pages. Check it before combining pages. For whole-system and ECL expansions, `valueset-unclosed` warns that the server enumerates pre-coordinated identifiers only. Even a complete page of those identifiers cannot enumerate every possible post-coordinated expression. An explicit list of codes does not carry this warning.
+
+#### Post-coordinated expression membership
+
+For ECL ValueSets, `$validate-code` and `$batch-validate-code` can check one SNOMED CT focus with a finding site, associated morphology, or both in one role group. A body structure can have one ungrouped laterality. The limit is 4,096 bytes. The server checks the active components, their hierarchy, the attribute domain and value range, and any supplied `|term|` annotations. It preserves the submitted code and builds the display from the installed preferred terms.
+
+A refinement specialises its focus. It has no stored identifier, direct hierarchy edges or refset membership. The server evaluates grouped and counted constraints against the submitted attributes. An unsupported shape or a refinement requiring classification returns an `OperationOutcome`. A negative membership result can still include a verified display.
+
+Use this result for membership within the [supported profile](https://github.com/pacharanero/sct/blob/main/spec/ecl.md#post-coordinated-codings). It cannot establish clinical appropriateness, logical equivalence or full Machine Readable Concept Model (MRCM) validity.
 
 These refusals apply equally to type-level expansion (including a stored canonical URL), stored-ID expansion, and supported batch expansion entries. A refused parameter is rejected even when its value is empty, before pagination or value-set resolution; the response is an `OperationOutcome`, never an expansion.
 
@@ -129,7 +146,17 @@ At startup, `sct serve` checks whether the database has a usable transitive clos
 
 ## Request-local terminology
 
-POST `ValueSet/$expand` or `ValueSet/$validate-code` with a `url` and repeated `tx-resource` parameters. Each `resource` supplies a CodeSystem or ValueSet. The server resolves the selected ValueSet and its dependencies from these resources alone. It never downloads a canonical or saves the supplied data. Supply up to 64 resources within the normal body limit. Selected resources must have `status=active` and CodeSystems must be complete and case-sensitive.
+POST `CodeSystem/$lookup` with `system` and `code`, or `CodeSystem/$validate-code` with `url` and `code`. Include the CodeSystem in `tx-resource`. Both operations also accept a single `coding`. Lookup supports immediate parents and children from the nested concept tree, designations, definitions and scalar properties. A code missing from the selected system returns HTTP 404 for lookup and a negative result for validation.
+
+For ValueSet operations you can supply an inline `valueSet` instead of `url` alongside the request-local dependencies. A `#fragment` import selects a contained ValueSet by its unique ID within the owner. The same ID in a different resource does not match.
+
+POST `ValueSet/$expand` or `ValueSet/$validate-code` with a `url` and repeated `tx-resource` parameters. Each `resource` supplies a CodeSystem or ValueSet. The server resolves the selected ValueSet and its dependencies from these resources alone. It never downloads a canonical or saves the supplied data. Supply up to 64 resources within the normal body limit. ValueSets and base CodeSystems may be active or draft. Review the returned status and warnings before using a result.
+
+Base CodeSystems must declare `caseSensitive`. When false, codes must be ASCII and unique after case folding. Validation preserves the submitted spelling in `code` and returns `normalized-code` when it differs. Expansion uses the CodeSystem spelling.
+
+Supply complete CodeSystems except for a single whole-system include, which can use `content=fragment`. Its expansion lists known members, identifies the source in `used-fragment` and carries `valueset-unclosed` and its reason. The total counts known matches only. See [Unknown codes in fragments](#unknown-codes-in-fragments) before using validation results in a clinical workflow.
+
+**Translation.** POST `ConceptMap/$translate` with `sourceSystem`, `targetSystem` and either `sourceCode` or `targetCode`. Supply the ConceptMap, both CodeSystems and any scope ValueSets in `tx-resource`. The server requires one matching group with explicit, unconditional mappings. Reverse lookup reports the original source, target and equivalence. It does not invert a narrower or wider relationship.
 
 **Composition.** Each `compose.include` adds members. Within a group, all filters and imported `valueSet` references must match. Use a whole system, an explicit list of codes or hierarchy filters on the nested `concept` tree. `is-a` includes the named concept, `descendent-of` omits it, `child-of` selects its immediate children and `is-not-a` selects everything outside its subtree. For example:
 
@@ -141,13 +168,53 @@ Results retain the first occurrence of each system, version and code. `compose.e
 
 **Versions.** Select a ValueSet with `valueSetVersion` or import a canonical such as `https://example.org/set|3`. `default-valueset-version` supplies a fallback for an unpinned URL. For each CodeSystem, `force-system-version` takes precedence over the group's `version`, which takes precedence over `system-version`. `check-system-version` verifies the selection. Supply these controls as `valueCanonical`, for example `https://example.org/tree|1.2.x`.
 
-With a declared `semver` algorithm the server orders stable numeric triples, including matches for `1.x.x` and `1.2.x`. Unpinned ValueSets with plain numeric triples and no algorithm or extensions also default to the highest version. Pin other ambiguous selections explicitly. When includes select several versions of one CodeSystem, expansion entries carry their versions. An exclusion must identify the version if several are in use. These controls select supplied resources only.
+With a declared `semver` algorithm the server orders stable numeric triples, including matches for `1.x.x` and `1.2.x`. Unpinned ValueSets with plain numeric triples and no algorithm or extensions default to the highest version. That default also applies to active, complete CodeSystems with the same publisher and case sensitivity. Pin other ambiguous selections explicitly. When includes select several versions of one CodeSystem, expansion entries carry their versions. An exclusion must identify the version if several are in use.
 
-**Selection and display.** The standard `notSelectable` property marks abstract concepts. Set `abstract=false` to reject them in validation. Boolean filters support `=`, `in` and `not-in`. An absent property does not match `false`. A `CodeableConcept` validates if any coding matches, with each code checked against its own system, version and display.
+For request-local imports the server includes two closed R4 4.0.1 lists: `administrative-gender` and `publication-status`. A supplied resource of the same type and URL takes precedence, including when its version conflicts with a pin. There is no remote lookup. An enumeration can only include codes present in the complete CodeSystem. Unversioned `tx-resource` definitions without a publication status can participate in these operations. An inline ValueSet still needs a status.
 
-**Expansion shape.** `excludeNested=false` can nest children for a single whole-system or filtered include. Paging still counts individual codes. A child whose parent falls outside the page appears at the top level. Use `property` to return declared code, string or boolean properties with a URI.
+**Selection and display.** The standard `notSelectable` property marks abstract concepts. Set `abstract=false` to reject them in validation. Boolean filters support `=`, `in` and `not-in`. An absent property does not match `false`. A `CodeableConcept` must have a matching coding. A known alternative outside the set is allowed, but an unknown code, version error or invalid display on another coding can still make the result false. Check the indexed issue expressions for the affected coding.
 
-**Languages.** Set `displayLanguage` to a language tag or up to 16 comma-separated preferences in order, for example `de,en`. The default is the ValueSet's `language` when present. A matching designation can replace the CodeSystem display. Expansion falls back to the primary display if no translation matches. Validation only accepts supplied text in an allowed language. Use `includeDesignations=true` for alternatives, or filter with `designation` such as `urn:ietf:bcp:47|de` or a `system|code` use.
+**Validation controls.** With a primitive `code` and no `system`, use `inferSystem=true` to infer the system from membership. Ambiguous matches and a `coding` with no system return `result=false` with diagnostic issues. Set `activeOnly=true` to reject inactive members. `lenient-display-validation=true` reduces a display mismatch to a warning without relaxing membership, activity or version checks.
+
+For a `codeableConcept`, `valueset-membership-only=true` asks whether any coding belongs to the set, respecting its system, code and any stated version. This does not validate display text or certify the other codings. Omit this control for full validation. It cannot be combined with `activeOnly=true`, `abstract=false` or lenient display validation.
+
+**Expansion search.** `filter` matches a case-insensitive substring of the code, display or a designation. Supply at most 256 bytes of non-blank text. Exclusions and search apply before paging, so `count=0` returns the filtered total without entries. Without `count` or `offset`, request-local expansions return up to 1,000 matches in full. Larger sets return `too-costly` and require explicit paging.
+
+**Composition filters.** Use `=` or `regex` on `code` or a declared code or string property. Patterns match the entire value using Rust regex syntax. The server accepts up to 16 patterns per request, each at most 512 bytes. Malformed filters fail the operation.
+
+**Expansion shape.** `excludeNested=false` can nest children for a single whole-system or filtered include. A single `is-a` subtree defaults to nested output. Use `excludeNested=true` for flat results. Paging counts individual codes. A child whose parent falls outside the page appears at the top level. Repeated codes from the same system appear newest numeric version first, before paging.
+
+Use `property` to return declared code, string, boolean, integer or decimal properties with a URI. In R4, read the declarations and values from the HL7 cross-version extensions `extension-ValueSet.expansion.property` and `extension-ValueSet.expansion.contains.property` under `http://hl7.org/fhir/5.0/StructureDefinition/`.
+
+**Version matching.** An explicit coding version can select an older matching release for a single whole-system wildcard include. A `check-system-version` constraint can select an otherwise unpinned system. The `versionsMatch=true` expansion parameter extension on `compose` merges duplicate system/code pairs using the highest numeric version and applies exclusions across versions of that system. Versions stay distinct by default except for a whole-release difference: a single versioned include minus another complete release of the same system compares codes across releases. Use `versionsMatch=false` to make this subtraction version-specific.
+
+**Supplements.** Request `useSupplement` as a `valueCanonical` or declare a `valueset-supplement` extension. Supply the supplement as a `tx-resource` CodeSystem with `content=supplement` and `supplements` naming a single selected base. One active supplement per base may add translated designations and scalar properties to existing codes. It cannot add members or replace base properties.
+
+**Languages.** Set `displayLanguage` to a language tag or up to 16 comma-separated preferences in order, for example `de,en`. When absent, the server tries the selected ValueSet's `displayLanguage` expansion parameter, an unweighted `Accept-Language` header, then the ValueSet's `language`. A matching designation can replace the CodeSystem display. If no translation matches, expansion falls back to the primary display. To omit the display instead, end the expansion preference list with `*; q=0`, for example `de, *; q=0`.
+
+Use `includeDesignations=true` for alternatives. Repeat `designation` to select exact language tags such as `urn:ietf:bcp:47|de` or a `system|code` use. Withdrawn terms retain their status and cannot become the preferred display. Validation reports a warning for recognised historical text.
+
+**Version errors.** A missing ValueSet returns HTTP 404 with the requested canonical in `OperationOutcome.issue.details.text`. A failed `check-system-version` prevents expansion. During validation the affected coding returns `result=false` with a version issue. For an unavailable coding version, `x-caused-by-unknown-system` identifies the requested system and version. The returned display and version describe the selected definition, not proof that the submitted version was valid.
+
+### Unknown codes in fragments
+
+**A code missing from a fragment is unverified.** A fragment of a medication dictionary, for example, might cover only the medicines stocked on one ward. A medicine absent from that list could be missing from the extract or the code could be a transcription error. The fragment cannot distinguish the two.
+
+For a ValueSet that includes the whole system, `sct serve` checks codes present in the fragment normally. For an absent code, `ValueSet/$validate-code` returns HTTP 400 with an `OperationOutcome` and no `result`. In a [batch](#batch-validation), the affected item contains the outcome. Check each item even when the batch returns HTTP 200.
+
+**Client action:** inspect `issue.diagnostics` and `issue.expression` to identify the problem and the affected coding. Keep the original code and its system and version. Retry against the complete CodeSystem for that version or refer the code for review. Do not convert an unsuccessful validation into a boolean. Other request errors also use HTTP 400.
+
+[FHIR R4](https://hl7.org/fhir/R4/valueset-operation-validate-code.html) defines a boolean `result` and allows warnings on success. A client that reads only `true` could accept an unverified code. Returning `false` could cause a client to reject a valid code solely because the extract was incomplete. This is why `sct` reports that it could not decide.
+
+Implementations differ. These examples describe the linked source revisions, not every deployment:
+
+| Implementation | Handling of an absent code in a fragment |
+| --- | --- |
+| [HL7 ecosystem test](https://github.com/HL7/fhir-tx-ecosystem-ig/blob/643b66c6539645977776c367aaf112b2e8399781/tests/fragment/fragment-code-bad-code-response-parameters.json) and [FHIR reference server](https://github.com/HealthIntersections/fhirserver/blob/ec46dff3fe631ddeeaa000a3ca9530e0dd8c9eac/library/ftx/fhir_valuesets.pas#L1023-L1036) | `true` with an `UNKNOWN_CODE_IN_FRAGMENT` warning. |
+| [HAPI FHIR in-memory validation](https://github.com/hapifhir/hapi-fhir/blob/065152d3a40e59e597f4ee8a08e02b1819030018/hapi-fhir-validation/src/main/java/org/hl7/fhir/common/hapi/validation/support/InMemoryTerminologyServerValidationSupport.java#L526-L559) | Records a warning without setting a confirmed code in the [internal result](https://github.com/hapifhir/hapi-fhir/blob/065152d3a40e59e597f4ee8a08e02b1819030018/hapi-fhir-base/src/main/java/ca/uhn/fhir/context/support/IValidationSupport.java#L1458-L1460). |
+| [Blaze local ValueSet validation](https://github.com/samply/blaze/blob/de99e281ec86806f53a6e874d17b9ee7a9afd85e/modules/terminology-service-local/src/blaze/terminology_service/local/value_set/validate_code.clj#L131-L135) | For a single coding with an explicit system, a failed lookup produces an invalid-code issue and [defaults to `false`](https://github.com/samply/blaze/blob/de99e281ec86806f53a6e874d17b9ee7a9afd85e/modules/terminology-service-local/src/blaze/terminology_service/local/validate_code.clj#L95-L103). |
+
+The [conformance results](../fhir-conformance-benchmarks.md) count the three HL7 1.9.3 cases that expect `true` as failures. If this policy causes interoperability problems, [report the client behaviour](https://github.com/pacharanero/sct/issues) using synthetic examples only.
 
 ## Batch validation
 
@@ -186,7 +253,9 @@ curl -X POST 'http://localhost:8080/fhir' -H 'Content-Type: application/fhir+jso
 
 ### `$expand` and ECL
 
-`$expand` accepts a stored or implicit SNOMED ValueSet URL, or the inline SNOMED subset described above. The text `filter` runs over FTS5; the `ecl/` form and inline `constraint =` filter run the shared [`sct` ECL engine](ecl.md) and therefore support its documented subset: hierarchy (`<<`, `<!`, `>>`, `>!`), refset membership (`^`), boolean (`AND`/`OR`/`MINUS`), and ungrouped attribute refinement (`:`). ECL and `filter` combine (intersection); `filter` is refused for an extensional inline list rather than being ignored.
+Inline SNOMED constraints require valid concept identifiers and parentheses around mixed boolean operators. Invalid constraints return `INVALID_ECL`. A wildcard ECL focus (`*`) uses the active hierarchy under the SNOMED CT root when present. A whole-system expansion also counts detached records. To find historical association members with `^`, import with `--refsets all --include-inactive` and allow inactive results. Membership returns the source of the association.
+
+`$expand` accepts a stored or implicit SNOMED ValueSet URL, or the inline SNOMED subset described above. The text `filter` runs over FTS5. The `ecl/` form and inline `constraint =` filter run the shared [`sct` ECL engine](ecl.md), including hierarchy, refset membership, boolean operations, attribute refinement, role groups, cardinalities and dotted projection. ECL and `filter` combine by intersection. An extensional inline list with `filter` returns an error.
 
 ```bash
 # Subtypes of Diabetes mellitus (URL-encoded ECL "<<73211009")
@@ -202,6 +271,10 @@ curl 'http://localhost:8080/ValueSet/$expand?url=http://snomed.info/sct?fhir_vs=
 `count` (default 100, max 1000) and `offset` paginate; malformed or negative values return HTTP 400, and the `expansion.total` reflects the full match set. `includeDesignations=true` adds direct FHIR designation objects for each entry's FSN and synonyms. `activeOnly` (default `true`) filters implicit and inline expansions to active concepts; pass `activeOnly=false` to also see retired concepts (e.g. to look up a code from an old record). A stored `.codelist` ValueSet's fixed member list always returns every member regardless of this parameter.
 
 Databases built with the current `sct sqlite` include a covering index for active-concept counts and pages. At startup the server warns if it cannot find an index starting with `(active, id)`. Older databases remain readable but can be slower for whole-system expansion; rebuild the derived SQLite artefact from its canonical NDJSON to obtain the index. The server never modifies the database to add it.
+
+For a historical review server, build the NDJSON with `--include-inactive` and run `sct serve --include-inactive-by-default`. The server marks known inactive entries with `inactive=true`. Selecting this default changes both counts and pages. Clients can still request `activeOnly=true`. The server cannot recover inactive concepts omitted during import.
+
+`allowMaximumSizeExpansion=true` requests the server's maximum page size when `count` is absent. Send it as `valueBoolean` in POST `Parameters`. An explicit `count` takes precedence, including `count=0` for a total only. The server caps larger requests. Only direct whole-system and ECL requests without designations or properties can use the configured larger pages. Batch entries, stored sets, listed codes and enriched pages retain the 1,000-entry ceiling. The flag does not lift evaluation limits or guarantee a complete expansion.
 
 For `ValueSet/$validate-code`, a simple hierarchy such as `<<404684003` can use the transitive closure to check one code without loading all clinical findings. The intermediate result limit still applies when the server needs to evaluate a compound expression or traverse a hierarchy without a usable closure.
 

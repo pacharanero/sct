@@ -97,6 +97,72 @@ For structured FHIR inputs, `structured_coding_uses_the_same_validation_and_mapp
 
 `transient_overloaded_codes_keep_versions_and_alternatives_separate` tests that a version-specific exclusion cannot remove another version of the same code, and that reversing the order of alternatives preserves the valid coding. `transient_abstract_flags_and_nested_property_pages` distinguishes an absent boolean from false, checks refusal of abstract codes when requested and verifies that paging a hierarchy cannot reintroduce its parent.
 
+`transient_overloaded_codes_keep_versions_and_alternatives_separate` also checks that an unavailable version and a failed version check produce a negative validation result with issues indexed to the submitted coding. `transient_language_precedence_and_unsupported_extensions` checks language selection across the operation, ValueSet and request header and refusal of unsupported expansion parameters.
+
+The transient version tests check that an explicit historical coding selects its own display under a whole-system wildcard and that an applied default or check appears in expansion metadata. Explicit exclusions and forced versions take precedence.
+
+The multi-coding test also checks both orders of an unknown code paired with a member. The member is reported, but the unknown code makes validation fail and its indexed expression identifies the offending coding.
+
+`transient_merge_is_explicit_and_exclusions_stay_in_system` checks that merging versions requires an explicit instruction, numeric versions of a repeated code appear newest first when kept separate and exclusions never remove an identically coded member of another system.
+
+`transient_deprecation_warns_without_removing_membership` checks that expansion preserves a member's deprecation marker and distinguishes a deprecated member warning from draft resource information. A positive membership result is not an endorsement of a code for new clinical use.
+
+`transient_supplements_are_additive_and_version_bound` checks the same translated display in expansion and validation, a typed property and refusals for extra codes, mismatched versions and attempts to alter activity.
+
+`transient_search_filters_members_before_paging` checks that a search cannot reintroduce excluded members, total counts include matches outside the current page and draft status survives expansion.
+
+`transient_case_folding_is_system_scoped_and_unambiguous` checks that case-insensitive validation, hierarchy roots and exclusions use the same declared spelling. Ambiguous folded codes fail before evaluation.
+
+`transient_validation_controls_require_unambiguous_membership` checks that inference cannot choose between competing systems and that a lenient display policy cannot override an active-only restriction.
+
+`transient_unknown_system_preserves_the_failed_coding_path` checks that a valid coding cannot hide an unknown CodeSystem or a ValueSet used as a system. The response identifies the offending `CodeableConcept.coding` index.
+
+`transient_missing_dependency_never_uses_partial_membership` checks missing exclusions in expansion, validation and batch validation. A display from a supplied CodeSystem can accompany a negative validation result. It does not establish membership in a ValueSet whose dependencies could not be resolved.
+
+`transient_default_language_fallback_is_explicit` checks that a valid default-language display is accepted with an information issue only when a requested translation is unavailable. It rejects unrelated designations and the default text when a requested translation exists.
+
+`transient_whole_value_filters_agree_and_reject_malformed_constraints` checks whole-value matching and conjunction across expansion and validation. It verifies the error location for a missing filter value, invalid-pattern refusal and the request-wide pattern limit.
+
+`transient_unpaged_expansion_never_returns_a_partial_set` checks the 1,000-member boundary, refusal of a larger unpaged result and retrieval of the final member and its definition with explicit pagination.
+
+`transient_code_system_operations_use_only_the_selected_definition` checks direct CodeSystem lookup and validation, including parent identity, version mismatch and the distinction between unknown codes and ValueSet membership errors.
+
+`transient_inline_fragments_are_private_to_the_owner` checks that a contained ValueSet resolves by local ID, duplicate IDs fail and removing the contained definition cannot reuse it from a previous request.
+
+The nested expansion, definition and supplement tests check typed properties in the R4 cross-version extensions. These include an explicit false value, which must not be serialised as a missing property.
+
+`transient_translation_preserves_direction_and_rejects_unsafe_edges` checks that reverse lookup preserves the declared direction of a narrower mapping. Ambiguous groups, conditional mappings and mappings outside a supplied source ValueSet fail the request.
+
+`transient_fragment_never_confirms_an_absent_code` checks that a partial expansion identifies the fragment and marks the expansion as unclosed, only known members validate, and a fragment cannot exclude codes from another set. An absent code produces an indeterminate `OperationOutcome` for primitive codes, inferred systems, structured codings and membership-only checks, including in a batch. See the [Q18 decision](spec/fhir-conformance.md#fragment-validation) and [clinical risks, client guidance and implementation comparison](docs/commands/serve.md#unknown-codes-in-fragments).
+
+`transient_language_precedence_and_unsupported_extensions` checks that a strict display language preference with no matching text leaves the display absent. The original text remains available as a labelled designation.
+
+`transient_validation_controls_require_unambiguous_membership` and `transient_membership_only_keeps_coding_identity_and_version` check that an ambiguous or absent system cannot yield a positive validation. Explicit membership-only validation checks the submitted system, version and code. It does not validate display text or certify every alternative coding.
+
+`transient_historical_designations_cannot_become_the_preferred_display` checks that withdrawn terms retain their status in requested designations and never replace the current display. A matching historical term produces a warning. A supplement cannot identify a coding system.
+
+`transient_full_validation_checks_alternatives_outside_the_composition` checks an alternative coding against its supplied CodeSystem even when that system is outside the ValueSet. A valid member cannot hide a second coding with an unknown code or a wrong display.
+
+`installed_version_pins_require_the_exact_edition_and_release` and `installed_inline_versions_are_enforced_before_expansion_and_validation` check that each SNOMED version supplied for an inline group or validation request agrees with the loaded release. A matching date in another edition, missing provenance, a conflicting exclusion or a contradictory second pin cannot authorise evaluation. A shared mismatch rejects the entire batch.
+
+For pinned inline ValueSets, `installed_inline_versions_are_enforced_before_expansion_and_validation` also checks that the response distinguishes the ValueSet definition version from the SNOMED release. The release identifies the content consulted even when validation returns `result=false`.
+
+`--include-inactive-by-default` is an explicit operator choice for historical review. `explicit_active_only_overrides_the_installed_server_default` and `expand_active_only_filters_the_compound_ecl_path` check that clients can still require active codes, counts agree with pages and a known retired concept carries `inactive=true`.
+
+`operator_limits_bound_plain_pages_and_keep_enrichment_capped` and `maximum_expansion_accepts_a_boolean_and_respects_explicit_counts` cover `allowMaximumSizeExpansion`. The operator controls the maximum. Clients still need to check totals and retrieve further pages before treating a result as complete.
+
+`pinned_snomed_pages_share_identity_but_not_membership_controls` checks that paging preserves the expansion identifier, changing the activity filter changes it, and a count-only response identifies the release used. `valueset-unclosed` distinguishes the available pre-coordinated identifiers from the wider set of possible SNOMED expressions.
+
+`inline_ecl_rejects_ambiguous_operators_and_invalid_concept_ids` checks that malformed constraints cannot produce a successful expansion or validation. `ecl_wildcard_uses_the_active_hierarchy_not_detached_records` distinguishes a FHIR ECL wildcard from the whole database with and without closure. `history_binding_sdk_and_cli` checks that association membership returns the source rather than its replacement.
+
+`inline_constraint_non_members_keep_the_verified_display` checks that a known concept outside an ECL constraint returns its preferred term alongside a negative result and a versioned membership issue, for both individual and batch validation.
+
+`group_boundaries_preserved_across_interfaces` moves the same morphology into a different RF2 group. The grouped query loses its match in the SDK, CLI, codelist and FHIR paths. An ungrouped conjunction still matches. `group_zero_is_not_a_role_group` and `counted_relationships_are_distinct_from_counted_groups` check absence, repeated attributes and group counts. These results depend on the completeness of the loaded concept-valued relationships. A zero count on an incomplete release cannot establish clinical absence.
+
+`postcoordinated_validation_checks_components_groups_and_coding_identity` checks individual and batch responses, with and without a closure table. A misleading annotation, wrong range or ambiguous combination must not establish membership. The [bounded expression profile](spec/ecl.md#post-coordinated-codings) does not check every MRCM rule or establish that a structure can take laterality. A positive result is evidence of structural membership only. Clinical authoring requires independent validation of the model and intended meaning.
+
+`transient_whole_release_difference_can_be_version_specific` checks the default code difference between two complete releases and the explicit version-specific alternative. `transient_core_imports_respect_supplied_identities_and_versions` checks that a conflicting pin cannot silently select a bundled R4 list. Unknown enumerated members of complete systems are omitted. A fragment still cannot establish absence.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

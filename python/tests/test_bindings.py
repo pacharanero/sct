@@ -44,6 +44,10 @@ def test_batch_search_and_hierarchy(database_path: Path) -> None:
 def test_ecl_subsumption_and_mapping(database_path: Path) -> None:
     with Snomed(database_path) as snomed:
         assert snomed.expand("<<73211009") == ["44054006", "46635009", "73211009"]
+        # The fixture has both attributes in group 1, not in two groups.
+        group = "{ 363698007 = 74281007, 116676008 = 55641003 }"
+        assert snomed.expand(f"<<404684003 : {group}") == ["22298006"]
+        assert snomed.expand(f"<<404684003 : [2..*] {group}") == []
         assert snomed.subsumes("73211009", "46635009") == "subsumes"
         mappings = snomed.map("snomed", "22298006", "ctv3")
         assert mappings[0]["target"] == "X200"
@@ -81,7 +85,7 @@ def test_specific_errors_and_limit_validation(database_path: Path, tmp_path: Pat
             snomed.search("heart", limit=0)
         with pytest.raises(QueryError, match="ECL expansion failed"):
             snomed.expand("not valid ECL")
-        with pytest.raises(QueryError, match="unsupported ECL construct"):
+        with pytest.raises(QueryError, match="nested attribute groups"):
             snomed.expand(
-                "<<404684003 : { 363698007 = 74281007, 116676008 = 55641003 }"
+                "<<404684003 : { 363698007 = 74281007, { 116676008 = 55641003 } }"
             )

@@ -17,8 +17,12 @@ pub enum Op {
     AncestorOrSelfOf,
     /// `<!` - direct children
     ChildOf,
+    /// `<<!` - direct children or self
+    ChildOrSelfOf,
     /// `>!` - direct parents
     ParentOf,
+    /// `>>!` - direct parents or self
+    ParentOrSelfOf,
     /// `^` - members of the refset
     MemberOf,
 }
@@ -49,6 +53,8 @@ pub enum Expr {
     Bool(BoolOp, Box<Expr>, Box<Expr>),
     /// A focus expression refined by attribute constraints (`focus : refinement`).
     Refined(Box<Expr>, Refinement),
+    /// A focus followed by one or more dotted attribute projections.
+    Dotted(Box<Expr>, Vec<Expr>),
     /// A sub-expression supplemented with the inactive concepts historically
     /// associated with its members (`expr {{ + HISTORY-MOD }}`).
     History(Box<Expr>, History),
@@ -138,11 +144,12 @@ pub enum Refinement {
     And(Box<Refinement>, Box<Refinement>),
     /// Disjunction (`OR`).
     Or(Box<Refinement>, Box<Refinement>),
-    /// An attribute group `{ … }`. Preserved through parsing, but evaluation
-    /// refuses it with a clear "unsupported ECL construct" error until
-    /// group-aware (role-group) semantics are implemented (`R92`) - see
-    /// `crate::ecl::eval::UNSUPPORTED_GROUP_REFINEMENT`. Evaluating it as a
-    /// flat conjunction would silently match concepts whose attributes are
-    /// split across different relationship groups - see `spec/ecl.md` §5/§6.
+    /// All constraints apply within the same non-zero relationship group.
     Group(Box<Refinement>),
+    /// Bounds on matching relationships or on whole matching groups.
+    Cardinality {
+        min: usize,
+        max: Option<usize>,
+        inner: Box<Refinement>,
+    },
 }

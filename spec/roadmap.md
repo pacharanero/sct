@@ -50,8 +50,8 @@ Human-led stages. See [design gates and acceptance tests](refset-discovery.md) a
 - [ ] `R98` Define reproducible artefact identity and transformation versions separately from build events. Compare synthetic rebuilds across paths, times and platforms without assuming identical SQLite bytes.
 - [~] `R99` Extend [named guarantees](named-guarantees.md) to every promised command and format. Test hostile HOME/XDG, config and terminal conditions and unexpected writes with isolated child processes.
 - [ ] `R100` Explain ECL evaluation stages, predicates, bound values, artefact identity and capability requirements. Verify agreement with normal expansion ([Q11](queries.md#q11); [R98-R100 acceptance](ods-inspired-assurance.md)).
-- [~] `R17` Complete independent FHIR conformance evidence through `R17f` ([Q6](queries.md#q6)).
-  - [~] `R17f` Run [official `sct-ecl` tests](fhir-conformance.md#r17f-official-suite-evidence) privately on the licensed test subontology. Gate only claimed profiles. Retain passing IDs as coverage grows; full `general` discovery requires the transient terminology scope decision.
+- [~] `R17` Complete independent FHIR conformance evidence through `R17f`.
+  - [~] `R17f` Meet the R4 terminology-server capability requirements and resolve the outstanding metadata comparison. Track the [fragment safety decision](fhir-conformance.md#fragment-validation) separately.
 
 ### Benchmarks
 

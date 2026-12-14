@@ -818,9 +818,8 @@ pub struct Rf2Dataset {
     /// concept_id (SCTID) -> active SimpleMap rows from refsets recognised by
     /// [`simple_map_system`] (for example ICD-O). CTV3 is held in `ctv3_maps`.
     pub simple_maps: HashMap<String, Vec<SimpleMapRow>>,
-    /// concept_id (SCTID) -> Vec<refset_id> - generic simple refset memberships.
-    /// Only concept-level memberships are retained; rows whose referencedComponentId
-    /// is not a known active concept are dropped.
+    /// Active simple and loaded association memberships keyed by the source
+    /// concept. Inactive sources are retained when included in the import.
     pub refset_members: HashMap<String, Vec<String>>,
     /// concept_id (SCTID) -> SNOMED CT → ICD-10/OPCS-4 ExtendedMap rows.
     /// Query projection containing only active, non-null rows from recognised map refsets.
@@ -1107,6 +1106,14 @@ impl Rf2Dataset {
             },
             |record| {
                 if let Some(row) = association_row(record) {
+                    // MemberOf selects the referenced component, never its
+                    // replacement. Preserve the association's actual refset ID.
+                    if concepts.contains_key(&row.referenced_component_id) {
+                        refset_members
+                            .entry(row.referenced_component_id.clone())
+                            .or_default()
+                            .push(row.refset_id.clone());
+                    }
                     history.push((
                         row.referenced_component_id,
                         association_name(&row.refset_id).to_string(),

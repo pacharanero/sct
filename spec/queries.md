@@ -22,10 +22,6 @@ Reply by question number. The suggestions below are proposals. Once settled, rec
 
 **Which R5 operation or parameter has a real consumer next?** (`R16`) If none, should we defer further R5 work until a client needs it?
 
-### Q6
-
-**Where can we run the private `sct-ecl` suite?** (`R17f`) Can you provide a licensed local copy of `http://snomed.info/xsct/31000003106/version/20250909` and confirm the private runner location? The UK Monolith and public synthetic fixture are different datasets. [Scope and costs](fhir-conformance.md#product-scope-decision).
-
 ## Refsets and ECL
 
 ### Q7

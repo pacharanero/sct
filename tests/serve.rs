@@ -945,6 +945,71 @@ fn expand_active_only_filters_the_compound_ecl_path() {
 
     let opt_in = ops::expand(&mut c, Some(ECL), None, 100, 0, false, false, None, None).unwrap();
     assert!(contains_codes(&opt_in).contains(&"9468002".to_string()));
+    let entries = opt_in["expansion"]["contains"].as_array().unwrap();
+    assert!(entries
+        .iter()
+        .any(|item| item["code"] == "9468002" && item["inactive"] == true));
+    assert!(entries
+        .iter()
+        .any(|item| item["code"] == "22298006" && item.get("inactive").is_none()));
+    let count = ops::expand(&mut c, Some(ECL), None, 0, 0, false, false, None, None).unwrap();
+    assert_eq!(count["expansion"]["total"], opt_in["expansion"]["total"]);
+    assert!(contains_codes(&count).is_empty());
+}
+
+#[test]
+fn inclusive_direct_pages_and_validation_agree_with_general_ecl() {
+    for tct in [false, true] {
+        let (_dir, db) = build_db_with(tct);
+        let mut c = conn(&db);
+        for (text, focus, relative, remote) in [
+            ("<<!73211009", "73211009", "46635009", "404684003"),
+            (">>!46635009", "46635009", "73211009", "404684003"),
+        ] {
+            let expected = sct_rs::ecl::expand(&c, text).unwrap();
+            assert!(expected.contains(&relative.to_string()));
+            assert!(!expected.contains(&remote.to_string()));
+            let mut members = Vec::new();
+            for offset in 0..=expected.len() {
+                let page =
+                    ops::expand(&mut c, Some(text), None, 1, offset, false, true, None, None)
+                        .unwrap();
+                assert_eq!(page["expansion"]["total"], expected.len());
+                members.extend(contains_codes(&page));
+            }
+            assert_eq!(members[0], focus);
+            members.sort();
+            let mut expected = expected;
+            expected.sort();
+            assert_eq!(members, expected);
+            for code in [focus, relative, remote] {
+                let result = ops::validate_code_in_ecl(&mut c, text, code, None, None).unwrap();
+                assert_eq!(result["parameter"][0]["valueBoolean"], code != remote);
+            }
+        }
+    }
+}
+
+#[test]
+fn ecl_wildcard_uses_the_active_hierarchy_not_detached_records() {
+    for tct in [false, true] {
+        let (_dir, db) = build_db_with_inactive(tct, true);
+        let mut c = conn(&db);
+        c.execute("UPDATE concepts SET active=1 WHERE id='9468002'", [])
+            .unwrap();
+        c.execute("DELETE FROM concept_isa WHERE child_id='9468002'", [])
+            .unwrap();
+        if tct {
+            sct_rs::commands::tct::build(&mut c, false).unwrap();
+        }
+        let whole = ops::expand(&mut c, None, None, 100, 0, false, true, None, None).unwrap();
+        assert!(contains_codes(&whole).contains(&"9468002".to_owned()));
+        let rooted = ops::expand(&mut c, Some("*"), None, 100, 0, false, true, None, None).unwrap();
+        assert!(!contains_codes(&rooted).contains(&"9468002".to_owned()));
+        assert!(contains_codes(&rooted).contains(&"22298006".to_owned()));
+        let negative = ops::validate_code_in_ecl(&mut c, "*", "9468002", None, None).unwrap();
+        assert_eq!(negative["parameter"][0]["valueBoolean"], false);
+    }
 }
 
 /// R16: `activeOnly` on the implicit whole-CodeSystem wildcard expansion

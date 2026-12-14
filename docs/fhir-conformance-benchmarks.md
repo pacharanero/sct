@@ -67,7 +67,9 @@ cargo build --bin sct
 benchmarks/fhir-validator-ci.sh --tx-general
 ```
 
-With [request-local terminology](commands/serve.md#request-local-terminology), 262 of 597 executed cases passed, 335 failed and three additional actions were skipped by mode. The 262 passes include all 112 previous passes, 89 cases in `version` and 48 in `notSelectable`. CI checks each ID in `benchmarks/fixtures/fhir-validator-ci/general-passes.json`. This suite exercises generic terminology resources beyond the supported SNOMED subset. It does not measure SNOMED ECL accuracy.
+With [request-local terminology](commands/serve.md#request-local-terminology), 593 of 597 executed cases passed (99.3%), four failed and the runner skipped three additional actions by mode. All 571 previously protected cases still passed. CI checks the number of passes for each name in `benchmarks/fixtures/fhir-validator-ci/general-passes.json` because two names occur twice. Three failures concern unknown codes in fragments. The fourth concerns the server capability declaration. This suite exercises generic terminology resources beyond the supported SNOMED subset. It does not measure SNOMED ECL accuracy.
+
+Three failures reflect a deliberate clinical safety decision. For [unknown codes in fragments](commands/serve.md#unknown-codes-in-fragments), `sct` returns an `OperationOutcome` where the suite expects `result=true` with a warning.
 
 CI retains the full output under `target/fhir-validator/tx-general/`. The wrapper checks execution and report integrity. A successful wrapper exit can include interoperability failures: check `summary.json` for the actual results and `run-manifest.json` for the runner exit status.
 
@@ -112,10 +114,7 @@ unsupported routes, and two metadata comparisons failed. The `sct-ecl` suite's
 committed 22-concept synthetic fixture, so those results must not be reported as
 "0% ECL conformance".
 
-That baseline predates the shipped standard POST boundary and supported inline
-SNOMED ValueSet subset. It remains historical evidence for why the boundary was
-built, not a current interoperability result; the official suite must be rerun
-against the exact licensed test subontology before reporting any semantic score.
+That baseline predates POST and inline ValueSet support. The private rerun on the pinned test subontology passed all 103 `sct-ecl` cases: 35 expansions and 68 validations. The count check returned all 2,238 concepts with historical expansions enabled. This run used US English preferred terms and loaded association memberships. The suite checks displays and diagnostics as well as membership. Its scope is narrower than the full ECL grammar or general expression classification. See [expression validation limits](commands/serve.md#post-coordinated-expression-membership).
 
 The local runner remains useful because benchmark evidence needs a stable,
 reproducible workload on developer machines, deployments and CI. The detailed

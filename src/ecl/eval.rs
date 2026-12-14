@@ -15,6 +15,9 @@ use std::collections::{BTreeSet, HashSet};
 use std::time::Instant;
 
 use crate::ecl::ast::{BoolOp, Expr, History, Op, Refinement, ASSOC_HISTORICAL_ROOT};
+#[cfg(feature = "serve")]
+pub(crate) mod expression;
+mod relationships;
 
 /// A set of concept SCTIDs.
 ///
@@ -91,6 +94,9 @@ pub(crate) fn parse_sctid(id: &str) -> Result<u64> {
 pub(crate) struct EvalLimits {
     pub(crate) max_results: Option<usize>,
     pub(crate) deadline: Option<Instant>,
+    /// Use the SNOMED hierarchy substrate for FHIR ECL wildcards. When
+    /// false, preserve the local SDK's all-active-records convention.
+    pub(crate) rooted_wildcard: bool,
 }
 
 impl EvalLimits {
@@ -139,17 +145,8 @@ impl std::fmt::Display for EclBoundError {
 
 impl std::error::Error for EclBoundError {}
 
-/// Shown when a `{ ... }` attribute group reaches evaluation. Groups parse
-/// (see [`Refinement::Group`]), preserving the brace boundary, and
-/// `concept_relationships.group_num` is preserved through the pipeline, but
-/// no evaluator yet enforces that a group's constraints must all hold within
-/// the *same* relationship group - see `spec/ecl.md` §5/§6 (`R92`).
-/// Evaluating it as a flat conjunction would silently match a concept whose
-/// required attributes are split across different groups, so it is refused
-/// instead until group-aware evaluation exists.
-pub const UNSUPPORTED_GROUP_REFINEMENT: &str = "unsupported ECL construct: attribute groups \
-     `{ ... }` are not evaluated with role-group semantics yet; exact evaluation is unavailable \
-     until group-aware evaluation is implemented (see spec/ecl.md)";
+/// A group may contain attributes but not a nested group.
+pub const UNSUPPORTED_GROUP_REFINEMENT: &str = "unsupported ECL construct: nested attribute groups";
 
 /// A refused-but-well-formed ECL construct, distinguished from a generic
 /// evaluation error so a caller like `sct serve` can report a client-facing
@@ -197,6 +194,9 @@ pub(crate) fn evaluate_with_tct(conn: &Connection, expr: &Expr, tct: bool) -> Re
 pub(crate) fn uses_transitive_hierarchy(expr: &Expr) -> bool {
     match expr {
         Expr::Wildcard | Expr::Concept(_, _) => false,
+        Expr::Dotted(inner, path) => {
+            uses_transitive_hierarchy(inner) || path.iter().any(uses_transitive_hierarchy)
+        }
         Expr::Op(op, inner) => {
             matches!(
                 op,
@@ -226,7 +226,9 @@ fn refinement_uses_transitive_hierarchy(refinement: &Refinement) -> bool {
             refinement_uses_transitive_hierarchy(left)
                 || refinement_uses_transitive_hierarchy(right)
         }
-        Refinement::Group(inner) => refinement_uses_transitive_hierarchy(inner),
+        Refinement::Group(inner) | Refinement::Cardinality { inner, .. } => {
+            refinement_uses_transitive_hierarchy(inner)
+        }
         Refinement::Attr { attr, value, .. } => {
             uses_transitive_hierarchy(attr) || uses_transitive_hierarchy(value)
         }
@@ -240,7 +242,8 @@ fn eval_expr(
     limits: &EvalLimits,
 ) -> Result<IdSet> {
     let result = match expr {
-        Expr::Wildcard => all_concepts(conn, limits),
+        Expr::Wildcard => all_concepts(conn, tct, limits),
+        Expr::Dotted(source, path) => relationships::project(conn, source, path, tct, limits),
         Expr::Concept(id, term) => {
             let sctid = parse_sctid(id)?;
             if let Some(term) = term {
@@ -269,7 +272,11 @@ fn eval_expr(
         }
         Expr::Refined(focus, refinement) => {
             let f = eval_expr(conn, focus, tct, limits)?;
-            eval_refinement(conn, &f, refinement, tct, limits)
+            if relationships::needs_counts(refinement) {
+                relationships::filter(conn, &f, refinement, tct, limits)
+            } else {
+                eval_refinement(conn, &f, refinement, tct, limits)
+            }
         }
         Expr::History(inner, supplement) => {
             let base = eval_expr(conn, inner, tct, limits)?;
@@ -294,11 +301,26 @@ fn set_from(mut v: Vec<u64>) -> IdSet {
     v.into_iter().collect()
 }
 
-fn all_concepts(conn: &Connection, limits: &EvalLimits) -> Result<IdSet> {
+fn all_concepts(conn: &Connection, tct: &mut Option<bool>, limits: &EvalLimits) -> Result<IdSet> {
     // The id column is TEXT; CAST lets SQLite hand back an integer directly,
     // so no per-row String crosses the FFI boundary.
+    // The whole-system expansion counts loaded records. A wildcard ECL
+    // focus ranges over the active root and its reachable descendants.
+    // Standalone partial databases may not have the SNOMED root at all.
+    let rooted = limits.rooted_wildcard
+        && conn
+            .prepare_cached("SELECT 1 FROM concepts WHERE id='138875005'")?
+            .exists([])?;
+    let sql = if !rooted {
+        "SELECT CAST(id AS INTEGER) FROM concepts WHERE active = 1"
+    } else if tct_status_or_probe(conn, tct)? {
+        "SELECT CAST(id AS INTEGER) FROM concepts WHERE active=1 AND (id='138875005' OR id IN (SELECT descendant_id FROM concept_ancestors WHERE ancestor_id='138875005'))"
+    } else {
+        "WITH RECURSIVE tree(id) AS (SELECT '138875005' UNION SELECT child_id FROM concept_isa JOIN tree ON parent_id=tree.id)
+         SELECT CAST(c.id AS INTEGER) FROM concepts c JOIN tree ON tree.id=c.id WHERE c.active=1"
+    };
     let mut stmt = conn
-        .prepare_cached("SELECT CAST(id AS INTEGER) FROM concepts WHERE active = 1")
+        .prepare_cached(sql)
         .context("preparing wildcard query")?;
     let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
     let mut out = Vec::new();
@@ -354,16 +376,14 @@ fn eval_op(
         // id can both overshoot the cap and overrun the deadline in aggregate
         // long before the loop ends - and each individual statement is far too
         // cheap for a SQLite progress handler to catch.
-        Op::ChildOf => {
+        Op::ChildOf | Op::ParentOf | Op::ChildOrSelfOf | Op::ParentOrSelfOf => {
+            let children = matches!(op, Op::ChildOf | Op::ChildOrSelfOf);
             for &id in base {
-                collect_one_hop(conn, id, true, &mut out)?;
+                collect_one_hop(conn, id, children, &mut out)?;
                 limits.check(out.len())?;
             }
-        }
-        Op::ParentOf => {
-            for &id in base {
-                collect_one_hop(conn, id, false, &mut out)?;
-                limits.check(out.len())?;
+            if matches!(op, Op::ChildOrSelfOf | Op::ParentOrSelfOf) {
+                out.extend(retain_known(conn, base.iter().copied())?);
             }
         }
         Op::MemberOf => {
@@ -411,20 +431,25 @@ pub(crate) fn indexed_membership(
         return Ok(Some(false));
     }
     let focus = focus.to_string();
-    if op.is_none() || (transitive && focus == code) {
+    if op.is_none() || (op != Some(Op::MemberOf) && focus == code) {
         return Ok(Some(
             focus == code
                 && matches!(
                     op,
-                    None | Some(Op::DescendantOrSelfOf | Op::AncestorOrSelfOf)
+                    None | Some(
+                        Op::DescendantOrSelfOf
+                            | Op::AncestorOrSelfOf
+                            | Op::ChildOrSelfOf
+                            | Op::ParentOrSelfOf
+                    )
                 ),
         ));
     }
     let sql = match op {
         Some(Op::DescendantOf | Op::DescendantOrSelfOf) => "SELECT EXISTS(SELECT 1 FROM concept_ancestors WHERE ancestor_id=?1 AND descendant_id=?2)",
         Some(Op::AncestorOf | Op::AncestorOrSelfOf) => "SELECT EXISTS(SELECT 1 FROM concept_ancestors WHERE descendant_id=?1 AND ancestor_id=?2)",
-        Some(Op::ChildOf) => "SELECT EXISTS(SELECT 1 FROM concept_isa WHERE parent_id=?1 AND child_id=?2)",
-        Some(Op::ParentOf) => "SELECT EXISTS(SELECT 1 FROM concept_isa WHERE child_id=?1 AND parent_id=?2)",
+        Some(Op::ChildOf|Op::ChildOrSelfOf) => "SELECT EXISTS(SELECT 1 FROM concept_isa WHERE parent_id=?1 AND child_id=?2)",
+        Some(Op::ParentOf|Op::ParentOrSelfOf) => "SELECT EXISTS(SELECT 1 FROM concept_isa WHERE child_id=?1 AND parent_id=?2)",
         Some(Op::MemberOf) => "SELECT EXISTS(SELECT 1 FROM refset_members WHERE refset_id=?1 AND referenced_component_id=?2)",
         None => unreachable!(),
     };
@@ -1018,8 +1043,9 @@ fn eval_refinement(
             let sb = eval_refinement(conn, focus, b, tct, limits)?;
             Ok(sa.union(&sb).copied().collect())
         }
-        // Refused rather than approximated - see `UNSUPPORTED_GROUP_REFINEMENT`.
-        Refinement::Group(_) => Err(UnsupportedConstructError(UNSUPPORTED_GROUP_REFINEMENT).into()),
+        Refinement::Group(_) | Refinement::Cardinality { .. } => {
+            unreachable!("handled by the counting evaluator")
+        }
         Refinement::Attr {
             attr,
             negate,
@@ -1046,6 +1072,17 @@ pub(crate) fn has_relationships_table(conn: &Connection) -> bool {
 /// pathological `= <<404684003`-sized value set turn into 136k probes.
 const PROBE_LIMIT: usize = 4096;
 
+fn require_relationships(conn: &Connection) -> Result<()> {
+    if !has_relationships_table(conn) {
+        anyhow::bail!(
+            "ECL attribute refinement needs the 'concept_relationships' table, \
+             which this database predates. Rebuild it with a current sct: \
+             `sct ndjson` then `sct sqlite`."
+        );
+    }
+    Ok(())
+}
+
 fn eval_attr(
     conn: &Connection,
     focus: &IdSet,
@@ -1055,22 +1092,9 @@ fn eval_attr(
     tct: &mut Option<bool>,
     limits: &EvalLimits,
 ) -> Result<IdSet> {
-    if !has_relationships_table(conn) {
-        anyhow::bail!(
-            "ECL attribute refinement needs the 'concept_relationships' table, \
-             which this database predates. Rebuild it with a current sct: \
-             `sct ndjson` then `sct sqlite`."
-        );
-    }
-    // `None` means wildcard (any type / any value).
-    let type_filter: Option<IdSet> = match attr {
-        Expr::Wildcard => None,
-        _ => Some(eval_expr(conn, attr, tct, limits)?),
-    };
-    let value_filter: Option<IdSet> = match value {
-        Expr::Wildcard => None,
-        _ => Some(eval_expr(conn, value, tct, limits)?),
-    };
+    require_relationships(conn)?;
+    let type_filter = relationships::operand(conn, attr, tct, limits)?;
+    let value_filter = relationships::operand(conn, value, tct, limits)?;
 
     let mut matched = Vec::new();
     // Counts rows scanned (not just matches) so the bound-check cadence is
@@ -1192,6 +1216,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dotted_intermediates_and_counted_rows_respect_limits() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE concepts(id TEXT); INSERT INTO concepts VALUES('1'),('2'),('3');
+            CREATE TABLE concept_relationships(source_id TEXT, type_id TEXT, destination_id TEXT, group_num INTEGER);
+            INSERT INTO concept_relationships VALUES ('1','2','2',1), ('1','2','3',1);").unwrap();
+        for text in ["1 . * . *", "1 : [0..0] * = *", "1 : { * = * }"] {
+            let expr = crate::ecl::parse(text).unwrap();
+            let error = evaluate_bounded(
+                &c,
+                &expr,
+                EvalLimits {
+                    max_results: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+            assert!(
+                matches!(
+                    error.downcast_ref::<EclBoundError>(),
+                    Some(EclBoundError::TooManyResults(1))
+                ),
+                "{text}: {error:#}"
+            );
+        }
+    }
+
+    #[test]
     fn refset_boolean_intermediates_respect_result_limits() {
         let conn = Connection::open_in_memory().unwrap();
         let concept = |id: &str| Box::new(Expr::Concept(id.into(), None));
@@ -1203,6 +1254,7 @@ mod tests {
         let limits = EvalLimits {
             max_results: Some(1),
             deadline: None,
+            rooted_wildcard: false,
         };
         for member_of in [false, true] {
             let error = eval_refset_expr(&conn, &expr, &mut None, &limits, member_of).unwrap_err();

@@ -510,14 +510,6 @@ pub fn lookup_with_version(
     Ok(parameters(parameter))
 }
 
-/// Does `display` match one of a concept's designations (its preferred term,
-/// FSN, or any synonym)? Shared by `CodeSystem/$validate-code` and
-/// `ValueSet/$validate-code` (roadmap `R17b-validate-code`), which validate a
-/// supplied `display` the same way once a candidate concept is in hand.
-fn display_matches(c: &ConceptDesignations, display: &str) -> bool {
-    display == c.preferred_term || display == c.fsn || c.synonyms.iter().any(|s| s == display)
-}
-
 /// `CodeSystem/$validate-code`. An unknown code is a valid `result=false`
 /// response, not an error.
 pub fn validate_code(
@@ -534,7 +526,7 @@ pub fn validate_code(
             let mut result = true;
             let mut messages = Vec::new();
             if let Some(d) = display {
-                if !display_matches(&c, d) {
+                if !c.matches(d) {
                     result = false;
                     messages.push(format!(
                         "Display '{d}' does not match any designation for {code}"
@@ -628,6 +620,33 @@ fn subsumption_response(relationship: Result<Subsumption, SctError>) -> Result<V
 /// test-only variant with a caller-supplied cap.
 #[allow(clippy::too_many_arguments)]
 pub fn expand(
+    conn: &mut Connection,
+    ecl: Option<&str>,
+    filter: Option<&str>,
+    count: usize,
+    offset: usize,
+    include_designations: bool,
+    active_only: bool,
+    deadline: Option<Instant>,
+    display_language: Option<&str>,
+) -> Result<Value, FhirError> {
+    expand_installed_page(
+        conn,
+        ecl,
+        filter,
+        count.min(super::MAX_EXPANSION_COUNT),
+        offset,
+        include_designations,
+        active_only,
+        deadline,
+        display_language,
+    )
+}
+
+/// Only the direct HTTP handler can request a larger plain page. SDK and
+/// batch callers retain the original limit through `expand`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn expand_installed_page(
     conn: &mut Connection,
     ecl: Option<&str>,
     filter: Option<&str>,
@@ -744,7 +763,11 @@ fn expand_inner(
     let conn = &*guard.conn;
     let _snapshot = crate::ecl::eval::ReadSnapshot::begin(conn)
         .map_err(|error| FhirError::exception(format!("starting database read: {error:#}")))?;
-    let count = count.min(1000);
+    let count = count.min(if include_designations {
+        super::MAX_EXPANSION_COUNT
+    } else {
+        super::expansion::MAX_PLAIN_PAGE
+    });
 
     // Fast path: a single hierarchy/refset ECL with no text filter is answered
     // by two cheap SQL queries - an indexed COUNT and an index-ordered page -
@@ -925,6 +948,7 @@ fn eval_ecl(
     let limits = crate::ecl::eval::EvalLimits {
         max_results: Some(max_results),
         deadline,
+        rooted_wildcard: true,
     };
     crate::ecl::eval::evaluate_bounded(conn, &expr, limits)
         .map(|ids| ids.into_iter().map(|id| id.to_string()).collect())
@@ -932,8 +956,7 @@ fn eval_ecl(
 }
 
 /// Turn an ECL evaluation error into the right FHIR status: a malformed SCTID
-/// is `invalid` (400); a refused-but-well-formed construct - currently just a
-/// grouped refinement, see
+/// is `invalid` (400); a refused construct such as nested groups - see
 /// [`UnsupportedConstructError`](crate::ecl::eval::UnsupportedConstructError) -
 /// is also `invalid` (400), naming the construct rather than a generic 500;
 /// exceeding the result cap is `too-costly` (403) so the client knows to
@@ -1110,10 +1133,10 @@ fn build_contains(
     }
     let keys = serde_json::to_string(ids).map_err(|e| FhirError::exception(e.to_string()))?;
     let sql = if include_designations {
-        "SELECT j.key, c.preferred_term, c.fsn, c.synonyms
+        "SELECT j.key, c.preferred_term, c.active, c.fsn, c.synonyms
          FROM json_each(?1) j JOIN concepts c ON c.id = j.value"
     } else {
-        "SELECT j.key, c.preferred_term FROM json_each(?1) j JOIN concepts c ON c.id = j.value"
+        "SELECT j.key, c.preferred_term, c.active FROM json_each(?1) j JOIN concepts c ON c.id = j.value"
     };
     let mut stmt = conn.prepare_cached(sql).map_err(ex)?;
     let mut rows = stmt.query([keys]).map_err(ex)?;
@@ -1123,12 +1146,15 @@ fn build_contains(
         let i = row.get::<_, u32>(0).map_err(ex)? as usize;
         let pt = row.get::<_, String>(1).map_err(ex)?;
         out[i] = if include_designations {
-            let fsn = row.get::<_, String>(2).map_err(ex)?;
-            let synonyms = row.get::<_, String>(3).map_err(ex)?;
+            let fsn = row.get::<_, String>(3).map_err(ex)?;
+            let synonyms = row.get::<_, String>(4).map_err(ex)?;
             contains_entry(&ids[i], &pt, &fsn, &synonyms, true)
         } else {
             contains_entry(&ids[i], &pt, "", "", false)
         };
+        if !row.get::<_, bool>(2).map_err(ex)? {
+            out[i]["inactive"] = Value::Bool(true);
+        }
     }
     out.retain(|v| !v.is_null());
     Ok(out)
@@ -1440,7 +1466,7 @@ fn body_sql(op: Op, tct: bool, active_only: bool) -> (String, String) {
                 format!("{cte} SELECT a.id FROM a {join} ORDER BY a.id LIMIT ?2 OFFSET ?3"),
             )
         }
-        (Op::ChildOf, _) => {
+        (Op::ChildOf | Op::ChildOrSelfOf, _) => {
             let join = if active_only {
                 "JOIN concepts ac ON ac.id = ci.child_id AND ac.active = 1"
             } else {
@@ -1454,7 +1480,7 @@ fn body_sql(op: Op, tct: bool, active_only: bool) -> (String, String) {
                 ),
             )
         }
-        (Op::ParentOf, _) => {
+        (Op::ParentOf | Op::ParentOrSelfOf, _) => {
             let join = if active_only {
                 "JOIN concepts ac ON ac.id = ci.parent_id AND ac.active = 1"
             } else {
@@ -1574,7 +1600,9 @@ fn expand_simple(
 ) -> Result<Value, FhirError> {
     let include_self = matches!(
         op,
-        None | Some(Op::DescendantOrSelfOf) | Some(Op::AncestorOrSelfOf)
+        None | Some(
+            Op::DescendantOrSelfOf | Op::AncestorOrSelfOf | Op::ChildOrSelfOf | Op::ParentOrSelfOf
+        )
     );
     // Self only counts/is returned when it exists, and (when `active_only`) is
     // active - so `activeOnly=false` can surface an inactive focus concept
@@ -1718,7 +1746,7 @@ pub fn expand_members_with_active(
     let end = offset.saturating_add(count).min(total);
 
     let mut stmt = conn
-        .prepare_cached("SELECT preferred_term, fsn, synonyms FROM concepts WHERE id = ?1")
+        .prepare_cached("SELECT preferred_term, fsn, synonyms, active FROM concepts WHERE id = ?1")
         .map_err(ex)?;
     let mut contains = Vec::with_capacity(end - start);
     for (id, stored) in &members[start..end] {
@@ -1727,11 +1755,16 @@ pub fn expand_members_with_active(
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, bool>(3)?,
             ))
         });
         match row {
-            Ok((pt, fsn, syn)) => {
-                contains.push(contains_entry(id, &pt, &fsn, &syn, include_designations))
+            Ok((pt, fsn, syn, active)) => {
+                let mut entry = contains_entry(id, &pt, &fsn, &syn, include_designations);
+                if !active {
+                    entry["inactive"] = Value::Bool(true);
+                }
+                contains.push(entry);
             }
             // Member not in this edition (e.g. retired): keep it, stored display.
             Err(rusqlite::Error::QueryReturnedNoRows) => {
@@ -1782,29 +1815,76 @@ pub fn validate_code_in_ecl(
     deadline: Option<Instant>,
     display: Option<&str>,
 ) -> Result<Value, FhirError> {
+    validate_constraint(conn, ecl, code, deadline, display, None)
+}
+
+pub(super) fn validate_constraint(
+    conn: &mut Connection,
+    ecl: &str,
+    code: &str,
+    deadline: Option<Instant>,
+    display: Option<&str>,
+    canonical: Option<&str>,
+) -> Result<Value, FhirError> {
     check_budget(deadline)?;
     let guard = DeadlineGuard::install(conn, deadline)?;
     let conn = &*guard.conn;
     let _snapshot = crate::ecl::eval::ReadSnapshot::begin(conn).map_err(classify_ecl_error)?;
     let expr = crate::ecl::parse(ecl)
         .map_err(|error| FhirError::invalid(format!("ECL error: {error:#}")))?;
+    let limits = crate::ecl::eval::EvalLimits {
+        max_results: Some(MAX_COMPOUND_ECL_RESULTS),
+        deadline,
+        rooted_wildcard: true,
+    };
+    if code.contains(':') {
+        let (present, preferred) =
+            crate::ecl::eval::expression::validate(conn, code, &expr, &limits)
+                .map_err(classify_ecl_error)?;
+        if !present {
+            if let Some(url) = canonical {
+                return Ok(super::transient::outside_constraint(
+                    url,
+                    code,
+                    display,
+                    Some(&preferred),
+                ));
+            }
+        }
+        let valid = present && display.is_none_or(|label| label == preferred);
+        let mut parts = vec![
+            json!({"name":"result","valueBoolean":valid}),
+            json!({"name":"display","valueString":preferred}),
+        ];
+        if !valid {
+            let message = if present {
+                "Display does not match the verified expression display"
+            } else {
+                "Expression does not satisfy the ECL constraint"
+            };
+            parts.push(json!({"name":"message","valueString":message}));
+        }
+        return Ok(parameters(parts));
+    }
     let present = match crate::ecl::eval::indexed_membership(conn, &expr, code)
         .map_err(classify_ecl_error)?
     {
         Some(present) => present,
-        None => crate::ecl::eval::evaluate_bounded(
-            conn,
-            &expr,
-            crate::ecl::eval::EvalLimits {
-                max_results: Some(MAX_COMPOUND_ECL_RESULTS),
-                deadline,
-            },
-        )
-        .map_err(classify_ecl_error)?
-        .iter()
-        .any(|id| id.to_string() == code),
+        None => crate::ecl::eval::evaluate_bounded(conn, &expr, limits)
+            .map_err(classify_ecl_error)?
+            .iter()
+            .any(|id| id.to_string() == code),
     };
     if !present {
+        if let Some(url) = canonical {
+            let preferred = fetch_concept(conn, code)?.map(|c| c.preferred_term);
+            return Ok(super::transient::outside_constraint(
+                url,
+                code,
+                display,
+                preferred.as_deref(),
+            ));
+        }
         return Ok(parameters(vec![
             json!({ "name": "result", "valueBoolean": false }),
             json!({ "name": "message",
@@ -1847,7 +1927,7 @@ fn validate_display_for_member(
     let mut result = true;
     let mut messages = Vec::new();
     if let Some(d) = display {
-        if !display_matches(&c, d) {
+        if !c.matches(d) {
             result = false;
             messages.push(format!(
                 "Display '{d}' does not match any designation for {code}"
