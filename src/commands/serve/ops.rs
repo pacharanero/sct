@@ -1110,10 +1110,10 @@ fn build_contains(
     }
     let keys = serde_json::to_string(ids).map_err(|e| FhirError::exception(e.to_string()))?;
     let sql = if include_designations {
-        "SELECT j.key, c.preferred_term, c.fsn, c.synonyms
+        "SELECT j.key, c.preferred_term, c.active, c.fsn, c.synonyms
          FROM json_each(?1) j JOIN concepts c ON c.id = j.value"
     } else {
-        "SELECT j.key, c.preferred_term FROM json_each(?1) j JOIN concepts c ON c.id = j.value"
+        "SELECT j.key, c.preferred_term, c.active FROM json_each(?1) j JOIN concepts c ON c.id = j.value"
     };
     let mut stmt = conn.prepare_cached(sql).map_err(ex)?;
     let mut rows = stmt.query([keys]).map_err(ex)?;
@@ -1123,12 +1123,15 @@ fn build_contains(
         let i = row.get::<_, u32>(0).map_err(ex)? as usize;
         let pt = row.get::<_, String>(1).map_err(ex)?;
         out[i] = if include_designations {
-            let fsn = row.get::<_, String>(2).map_err(ex)?;
-            let synonyms = row.get::<_, String>(3).map_err(ex)?;
+            let fsn = row.get::<_, String>(3).map_err(ex)?;
+            let synonyms = row.get::<_, String>(4).map_err(ex)?;
             contains_entry(&ids[i], &pt, &fsn, &synonyms, true)
         } else {
             contains_entry(&ids[i], &pt, "", "", false)
         };
+        if !row.get::<_, bool>(2).map_err(ex)? {
+            out[i]["inactive"] = Value::Bool(true);
+        }
     }
     out.retain(|v| !v.is_null());
     Ok(out)
@@ -1718,7 +1721,7 @@ pub fn expand_members_with_active(
     let end = offset.saturating_add(count).min(total);
 
     let mut stmt = conn
-        .prepare_cached("SELECT preferred_term, fsn, synonyms FROM concepts WHERE id = ?1")
+        .prepare_cached("SELECT preferred_term, fsn, synonyms, active FROM concepts WHERE id = ?1")
         .map_err(ex)?;
     let mut contains = Vec::with_capacity(end - start);
     for (id, stored) in &members[start..end] {
@@ -1727,11 +1730,16 @@ pub fn expand_members_with_active(
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, bool>(3)?,
             ))
         });
         match row {
-            Ok((pt, fsn, syn)) => {
-                contains.push(contains_entry(id, &pt, &fsn, &syn, include_designations))
+            Ok((pt, fsn, syn, active)) => {
+                let mut entry = contains_entry(id, &pt, &fsn, &syn, include_designations);
+                if !active {
+                    entry["inactive"] = Value::Bool(true);
+                }
+                contains.push(entry);
             }
             // Member not in this edition (e.g. retired): keep it, stored display.
             Err(rusqlite::Error::QueryReturnedNoRows) => {

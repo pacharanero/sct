@@ -945,6 +945,16 @@ fn expand_active_only_filters_the_compound_ecl_path() {
 
     let opt_in = ops::expand(&mut c, Some(ECL), None, 100, 0, false, false, None, None).unwrap();
     assert!(contains_codes(&opt_in).contains(&"9468002".to_string()));
+    let entries = opt_in["expansion"]["contains"].as_array().unwrap();
+    assert!(entries
+        .iter()
+        .any(|item| item["code"] == "9468002" && item["inactive"] == true));
+    assert!(entries
+        .iter()
+        .any(|item| item["code"] == "22298006" && item.get("inactive").is_none()));
+    let count = ops::expand(&mut c, Some(ECL), None, 0, 0, false, false, None, None).unwrap();
+    assert_eq!(count["expansion"]["total"], opt_in["expansion"]["total"]);
+    assert!(contains_codes(&count).is_empty());
 }
 
 /// R16: `activeOnly` on the implicit whole-CodeSystem wildcard expansion

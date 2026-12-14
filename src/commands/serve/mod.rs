@@ -100,6 +100,11 @@ pub struct Args {
     #[arg(long, default_value_t = 0)]
     pub pool_size: usize,
 
+    /// Include loaded inactive concepts in installed SNOMED expansions unless
+    /// the client specifies activeOnly=true. For historical data review.
+    #[arg(long)]
+    pub include_inactive_by_default: bool,
+
     /// Send CORS headers for this origin (repeatable), so a browser page
     /// served from it can call this server directly. Matched exactly against
     /// the request `Origin`; the matching origin is echoed back with `Vary:
@@ -116,6 +121,7 @@ pub struct Args {
 
 #[derive(Clone)]
 struct AppState {
+    include_inactive_by_default: bool,
     /// Warm pool of read-only connections shared by every DB-backed operation.
     pool: Arc<ConnectionPool>,
     /// Immutable release metadata loaded once when the pool opens.
@@ -185,7 +191,7 @@ pub fn run(args: Args) -> Result<()> {
     );
     let codelists = crate::paths::codelist_registry(args.codelists.as_deref());
     let fst = resolve_fst(args.fst.as_deref(), &db);
-    serve_listener_with_public_url(
+    serve_configured_listener(
         db,
         ServeListenerUrls {
             fhir_base: &args.fhir_base,
@@ -196,6 +202,7 @@ pub fn run(args: Args) -> Result<()> {
         args.pool_size,
         args.cors_origins,
         listener,
+        args.include_inactive_by_default,
     )
 }
 
@@ -265,6 +272,29 @@ pub fn serve_listener_with_public_url(
     cors_origins: Vec<String>,
     listener: std::net::TcpListener,
 ) -> Result<()> {
+    serve_configured_listener(
+        db,
+        urls,
+        codelists,
+        fst,
+        pool_size,
+        cors_origins,
+        listener,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve_configured_listener(
+    db: PathBuf,
+    urls: ServeListenerUrls<'_>,
+    codelists: Option<PathBuf>,
+    fst: Option<PathBuf>,
+    pool_size: usize,
+    cors_origins: Vec<String>,
+    listener: std::net::TcpListener,
+    include_inactive_by_default: bool,
+) -> Result<()> {
     let base = normalise_base(urls.fhir_base);
     let addr = listener.local_addr().context("listener address")?;
     let impl_url = advertised_url(urls.public_url, addr, &base)?;
@@ -311,6 +341,7 @@ pub fn serve_listener_with_public_url(
     let release_version = pool.with(|conn| ops::release_version(conn)).map(Arc::from);
     eprintln!("  connection pool: {pool_size} warm read-only connection(s)");
     let state = AppState {
+        include_inactive_by_default,
         translate_available,
         pool: Arc::new(pool),
         release_version,
@@ -1022,10 +1053,11 @@ async fn expand(
             "conflicting ValueSet selectors: supply either `url` or inline `valueSet`, not both",
         ));
     }
-    let (count, offset, include_designations, active_only) = match pagination(&params) {
-        Ok(v) => v,
-        Err(e) => return fhir_err(e),
-    };
+    let (count, offset, include_designations, active_only) =
+        match installed_pagination(&params, st.include_inactive_by_default) {
+            Ok(v) => v,
+            Err(e) => return fhir_err(e),
+        };
     let designation_tokens = params_all(&params, "designation");
     let include_designations = include_designations || !designation_tokens.is_empty();
     let properties = match ops::parse_expand_properties(&params_all(&params, "property")) {
@@ -1469,6 +1501,7 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
     let registry = st.registry.clone();
     let tct_available = st.tct_available;
     let release_version = st.release_version.clone();
+    let include_inactive_by_default = st.include_inactive_by_default;
     // One deadline for the whole batch (one HTTP request, one 30s budget) -
     // not recomputed per entry, so entries later in the Bundle don't each get
     // a fresh 30 seconds.
@@ -1506,6 +1539,7 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
                             deadline,
                             tct_available,
                             release_version.as_deref(),
+                            include_inactive_by_default,
                         )
                     };
                     serde_json::json!({
@@ -1535,6 +1569,7 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
 /// URL, route it to the matching op, and return `(http_status, resource)` where
 /// `resource` is the operation result or an OperationOutcome. Read-only, so only
 /// `GET` entries are supported.
+#[allow(clippy::too_many_arguments)]
 fn run_operation(
     conn: &mut Connection,
     registry: &ValueSetRegistry,
@@ -1543,6 +1578,7 @@ fn run_operation(
     deadline: Instant,
     tct_available: bool,
     release_version: Option<&str>,
+    include_inactive_by_default: bool,
 ) -> (u16, serde_json::Value) {
     if Instant::now() >= deadline {
         let error = FhirError::timeout(
@@ -1660,10 +1696,11 @@ fn run_operation(
             if let Err(e) = validate_operation_values(OperationKind::Expand, &params) {
                 return (e.status, e.outcome());
             }
-            let (count, offset, desig, active_only) = match pagination(&params) {
-                Ok(v) => v,
-                Err(e) => return (e.status, e.outcome()),
-            };
+            let (count, offset, desig, active_only) =
+                match installed_pagination(&params, include_inactive_by_default) {
+                    Ok(v) => v,
+                    Err(e) => return (e.status, e.outcome()),
+                };
             let designation_tokens = params_all(&params, "designation");
             let desig = desig || !designation_tokens.is_empty();
             let properties = match ops::parse_expand_properties(&params_all(&params, "property")) {
@@ -3485,6 +3522,16 @@ fn pagination_usize(
     }
 }
 
+fn installed_pagination(
+    params: &[(String, String)],
+    include_inactive_by_default: bool,
+) -> Result<(usize, usize, bool, bool), FhirError> {
+    let (count, offset, designations, active_only) = pagination(params)?;
+    let active_only =
+        active_only && (!include_inactive_by_default || param(params, "activeOnly").is_some());
+    Ok((count, offset, designations, active_only))
+}
+
 /// Parse and validate the common `count` / `offset` / `includeDesignations` /
 /// `activeOnly` expansion params. `count` is capped centrally so all HTTP and
 /// batch routes report the same effective page size; `ops` retains its own
@@ -4238,6 +4285,23 @@ mod tests {
     }
 
     #[test]
+    fn explicit_active_only_overrides_the_installed_server_default() {
+        for include_inactive in [true, false] {
+            assert_eq!(
+                installed_pagination(&[], include_inactive).unwrap().3,
+                !include_inactive
+            );
+            for active in [true, false] {
+                let params = parse_query(&format!("activeOnly={active}&count=0")).unwrap();
+                assert_eq!(
+                    installed_pagination(&params, include_inactive).unwrap(),
+                    (0, 0, false, active)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn pagination_rejects_malformed_numbers() {
         for query in ["count=nope", "count=-1", "offset=nope", "offset=-1"] {
             assert!(
@@ -4398,8 +4462,9 @@ mod tests {
             "ValueSet/$validate-code?code=22298006",
             "ConceptMap/$translate?code=22298006",
         ] {
-            let (status, outcome) =
-                run_operation(&mut conn, &registry, "GET", url, expired, false, None);
+            let (status, outcome) = run_operation(
+                &mut conn, &registry, "GET", url, expired, false, None, false,
+            );
             assert_eq!(status, 408, "{url}");
             assert_eq!(outcome["issue"][0]["code"], "timeout");
         }
@@ -4412,6 +4477,7 @@ mod tests {
         Connection::open(&path).unwrap();
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let mut state = AppState {
+            include_inactive_by_default: false,
             pool: Arc::new(ConnectionPool::open(&path, 1, 1024).unwrap()),
             release_version: None,
             tct_available: false,

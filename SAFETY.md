@@ -147,6 +147,8 @@ The nested expansion, definition and supplement tests check typed properties in 
 
 For pinned inline ValueSets, `installed_inline_versions_are_enforced_before_expansion_and_validation` also checks that the response distinguishes the ValueSet definition version from the SNOMED release. The release identifies the content consulted even when validation returns `result=false`.
 
+`--include-inactive-by-default` is an explicit operator choice for historical review. `explicit_active_only_overrides_the_installed_server_default` and `expand_active_only_filters_the_compound_ecl_path` check that clients can still require active codes, counts agree with pages and a known retired concept carries `inactive=true`.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.
