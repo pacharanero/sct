@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 mod code_system;
 mod composition;
+mod core_r4;
 pub(super) use code_system::code_system;
 mod display;
 pub(super) mod properties;
@@ -35,7 +36,7 @@ pub(super) fn valid_uuid(value: &Value) -> bool {
 pub(crate) struct Set<'a> {
     missing: Option<unresolved::Missing>,
     definitions: Vec<&'a Value>,
-    deprecated: HashMap<Member<'a>, &'a Value>,
+    annotations: HashMap<Member<'a>, &'a Value>,
     versions_match: bool,
     applied: Vec<(&'static str, String)>,
     resources: Vec<&'a Value>,
@@ -215,7 +216,7 @@ impl<'a> System<'a> {
                     boolean_properties.insert(key);
                 }
                 let standard = p["uri"] == "http://hl7.org/fhir/concept-properties#notSelectable"
-                    || (key == "notSelectable" && p.get("uri").is_none());
+                    || key == "notSelectable";
                 if standard && (p["type"] != "boolean" || abstract_property.replace(key).is_some())
                 {
                     return Err(invalid());
@@ -826,7 +827,11 @@ impl Set<'_> {
                 .iter()
                 .find(|p| p["code"] == "status")
                 .and_then(|p| p["valueCode"].as_str());
-            if let Some(status) = status {
+            if let Some(
+                status @ ("active" | "inactive" | "deprecated" | "retired" | "withdrawn" | "draft"
+                | "experimental"),
+            ) = status
+            {
                 parts.push(json!({"name":"status","valueCode":status}));
             }
             if inactive(c) {
@@ -867,7 +872,10 @@ impl Set<'_> {
             ));
         }
         if valid
-            && (self.deprecated.contains_key(&(idx, code))
+            && (self
+                .annotations
+                .get(&(idx, code))
+                .is_some_and(|entry| properties::deprecated(entry))
                 || source.concepts[code]["property"]
                     .as_array()
                     .is_some_and(|ps| {
@@ -888,6 +896,9 @@ impl Set<'_> {
         // single-definition path, but use expression alone for unresolved
         // codes, cross-version comparisons and abstract-code restrictions.
         if self.definition.get("contained").is_some()
+            || self.definition["compose"]["include"]
+                .as_array()
+                .is_some_and(|groups| groups.iter().any(|g| g.get("extension").is_some()))
             || self.filtered() && !self.members.contains(&(idx, code))
             || !source.concepts.contains_key(code)
             || !allow_abstract
@@ -1067,12 +1078,8 @@ impl Set<'_> {
                 continue;
             }
             let mut item = json!({"system":source.system,"code":code});
-            let mut extensions = self
-                .deprecated
-                .get(&(idx, code))
-                .and_then(|e| e.as_array())
-                .cloned()
-                .unwrap_or_default();
+            let annotation = self.annotations.get(&(idx, code)).copied();
+            let mut extensions = properties::member_extensions(source, c, annotation)?;
             if mixed.contains(source.system)
                 || self
                     .systems
@@ -1099,7 +1106,6 @@ impl Set<'_> {
                         &json!(string(c, "definition")?),
                     ));
                 }
-                source.extension_properties(c, &mut extensions)?;
                 for property in source.values(c, "property") {
                     let key = string(property, "code")?;
                     if key == "status" && !status_requested && !properties::report_status(property)
@@ -1136,7 +1142,26 @@ impl Set<'_> {
                 item["extension"] = Value::Array(extensions);
             }
             if designations {
-                let selected = source.designations(c, chosen, &tags);
+                let mut selected = source.designations(c, chosen, &tags);
+                if let Some(entry) = annotation {
+                    for d in entry["designation"].as_array().into_iter().flatten() {
+                        let lang = d["language"].as_str().unwrap_or(source.language);
+                        if tags.is_empty()
+                            || tags
+                                .iter()
+                                .any(|tag| tag == "*" || language_matches(tag, lang))
+                        {
+                            let mut clean = json!({"language":lang,"value":d["value"]});
+                            let ids:Vec<_>=d["extension"].as_array().into_iter().flatten().filter(|e|e["url"]=="http://hl7.org/fhir/StructureDefinition/coding-sctdescid").collect();
+                            if !ids.is_empty() {
+                                clean["extension"] = json!(ids);
+                            }
+                            if !selected.contains(&clean) {
+                                selected.push(clean);
+                            }
+                        }
+                    }
+                }
                 if !selected.is_empty() {
                     item["designation"] = Value::Array(selected);
                 }
@@ -1144,7 +1169,7 @@ impl Set<'_> {
             contains.push(item);
         }
         // Don't reflect user-supplied narrative, contained resources or extensions.
-        let mut result = json!({"resourceType":"ValueSet"});
+        let mut result = json!({"resourceType":"ValueSet","status":"unknown"});
         for key in [
             "id",
             "language",
@@ -1169,6 +1194,26 @@ impl Set<'_> {
         if flag(params, "includeDefinition") {
             result["compose"] = self.definition["compose"].clone();
         }
+        let declarations: Vec<_> = self.definition["extension"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| {
+                (e["url"] == "http://hl7.org/fhir/StructureDefinition/valueset-supplement"
+                    && e["valueCanonical"]
+                        .as_str()
+                        .is_some_and(|v| v.contains('|')))
+                    || (only(e, &["url", "valueString"])
+                        && e["valueString"].is_string()
+                        && e["url"].as_str().is_some_and(|u| {
+                            valid_fhir_uri(u)
+                                && !u.starts_with("http://hl7.org/fhir/StructureDefinition/")
+                        }))
+            })
+            .collect();
+        if !declarations.is_empty() {
+            result["extension"] = json!(declarations);
+        }
         let mut controls = vec![];
         if let Some(text) = filter {
             controls.push(json!({"name":"filter","valueString":text}));
@@ -1183,7 +1228,9 @@ impl Set<'_> {
             }
         }
         for imported in self.definitions.iter().skip(1) {
-            if !self.resources.iter().any(|r| std::ptr::eq(*r, *imported)) {
+            if !self.resources.iter().any(|r| std::ptr::eq(*r, *imported))
+                && !core_r4::is_core(imported)
+            {
                 continue;
             }
             controls.push(json!({"name":"used-valueset","valueUri":canonical(imported)?}));

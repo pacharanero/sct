@@ -2006,6 +2006,69 @@ fn transient_deprecation_warns_without_removing_membership() {
 }
 
 #[test]
+fn transient_core_imports_respect_supplied_identities_and_versions() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let canonical = "http://hl7.org/fhir/ValueSet/administrative-gender";
+    let system = "http://hl7.org/fhir/administrative-gender";
+    let expand = |import: &str, extra: Option<Value>| {
+        let vs = json!({"resourceType":"ValueSet","url":"urn:test:subset","status":"active","compose":{"include":[{"valueSet":[import]}],"exclude":[{"system":system,"concept":[{"code":"unknown"}]}]}});
+        let mut params = vec![
+            json!({"name":"url","valueUri":"urn:test:subset"}),
+            json!({"name":"tx-resource","resource":vs}),
+        ];
+        if let Some(r) = extra {
+            params.push(json!({"name":"tx-resource","resource":r}));
+        }
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$expand"),
+            &operation_parameters(params),
+        )
+    };
+    let (status, result) = expand(canonical, None);
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["expansion"]["total"], 3);
+    assert!(!codes(&result).iter().any(|c| c == "unknown"));
+    assert_ne!(expand(&format!("{canonical}|9.9"), None).0, 200);
+    let shadow = json!({"resourceType":"CodeSystem","status":"active","url":system,"version":"9.9","caseSensitive":true,"content":"complete","concept":[{"code":"x"}]});
+    assert_ne!(expand(canonical, Some(shadow)).0, 200);
+    let (status, result) = expand(canonical, None);
+    assert_eq!(status, 200);
+    assert_eq!(result["expansion"]["total"], 3);
+}
+
+#[test]
+fn transient_whole_release_difference_can_be_version_specific() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let system = "urn:test:editions";
+    let release = |version: &str, extra: &str| json!({"resourceType":"CodeSystem","url":system,"version":version,"status":"active","content":"complete","caseSensitive":true,"concept":[{"code":"common"},{"code":extra}]});
+    for (explicit, expected) in [(false, 1), (true, 2)] {
+        let mut vs = json!({"resourceType":"ValueSet","url":"urn:test:diff","status":"active","compose":{"include":[{"system":system,"version":"2.0.0"}],"exclude":[{"system":system,"version":"1.0.0"}]}});
+        if explicit {
+            vs["compose"]["extension"] = json!([{"url":"http://hl7.org/fhir/StructureDefinition/valueset-expansion-parameter","extension":[{"url":"name","valueCode":"versionsMatch"},{"url":"value","valueString":"false"}]}]);
+        }
+        let mut params = vec![json!({"name":"url","valueUri":"urn:test:diff"})];
+        for r in [vs, release("1.0.0", "old"), release("2.0.0", "new")] {
+            params.push(json!({"name":"tx-resource","resource":r}));
+        }
+        let (status, result) = fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ValueSet/$expand"),
+            &operation_parameters(params),
+        );
+        assert_eq!(status, 200, "{result}");
+        assert_eq!(result["expansion"]["total"], expected);
+        assert!(codes(&result).iter().any(|c| c == "new"));
+    }
+}
+
+#[test]
 fn transient_merge_is_explicit_and_exclusions_stay_in_system() {
     use serde_json::json;
     let base = start_server();

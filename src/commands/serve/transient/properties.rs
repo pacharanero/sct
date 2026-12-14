@@ -48,12 +48,14 @@ pub(super) fn standard(code: &str) -> Option<(&'static str, &'static str, &'stat
 
 fn extension(ext: &Value) -> Result<Option<(&'static str, &'static str, &Value)>, FhirError> {
     let (key, field, out) = match ext["url"].as_str() {
-        Some("http://hl7.org/fhir/StructureDefinition/codesystem-conceptOrder") => {
-            ("order", "valueInteger", "valueDecimal")
-        }
-        Some("http://hl7.org/fhir/StructureDefinition/codesystem-label") => {
-            ("label", "valueString", "valueString")
-        }
+        Some(
+            "http://hl7.org/fhir/StructureDefinition/codesystem-conceptOrder"
+            | "http://hl7.org/fhir/StructureDefinition/valueset-conceptOrder",
+        ) => ("order", "valueInteger", "valueDecimal"),
+        Some(
+            "http://hl7.org/fhir/StructureDefinition/codesystem-label"
+            | "http://hl7.org/fhir/StructureDefinition/valueset-label",
+        ) => ("label", "valueString", "valueString"),
         Some("http://hl7.org/fhir/StructureDefinition/itemWeight") => {
             ("weight", "valueDecimal", "valueDecimal")
         }
@@ -76,19 +78,118 @@ fn extension(ext: &Value) -> Result<Option<(&'static str, &'static str, &Value)>
     Ok(Some((key, out, &ext[field])))
 }
 
-impl System<'_> {
-    pub(super) fn extension_properties(
-        &self,
-        concept: &Value,
-        output: &mut Vec<Value>,
-    ) -> Result<(), FhirError> {
-        for ext in self.values(concept, "extension") {
-            if let Some((code, field, v)) = extension(ext)? {
-                output.push(value(code, field, v));
+const PREFIX: &str = "http://hl7.org/fhir/StructureDefinition/";
+fn kind(e: &Value) -> Option<&str> {
+    e["url"].as_str()?.strip_prefix(PREFIX)
+}
+
+pub(super) fn deprecated(entry: &Value) -> bool {
+    entry["extension"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|e| {
+            matches!(
+                kind(e),
+                Some("valueset-deprecated" | "structuredefinition-standards-status")
+            )
+        })
+}
+
+pub(super) fn check_annotation(entry: &Value) -> Result<(), FhirError> {
+    for field in ["extension", "designation"] {
+        if entry.get(field).is_some_and(|v| !v.is_array()) {
+            return Err(invalid());
+        }
+    }
+    for d in entry["designation"].as_array().into_iter().flatten() {
+        if !only(d, &["value", "language", "extension"]) {
+            return Err(invalid());
+        }
+        language_tag(string(d, "language")?)?;
+        string(d, "value")?;
+        if let Some(extensions) = d.get("extension") {
+            for e in extensions.as_array().ok_or_else(invalid)? {
+                if kind(e) == Some("coding-sctdescid") {
+                    if !only(e, &["url", "valueId"])
+                        || !string(e, "valueId")?.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        return Err(invalid());
+                    }
+                } else if kind(e).is_some() || !only(e, &["url", "valueString"]) {
+                    return Err(invalid());
+                }
             }
         }
-        Ok(())
     }
+    for e in entry["extension"].as_array().into_iter().flatten() {
+        let valid = match kind(e) {
+            Some("valueset-conceptOrder" | "valueset-label" | "itemWeight") => {
+                extension(e)?.is_some()
+            }
+            Some("valueset-deprecated") => {
+                (only(e, &["url", "valueBoolean"]) && e["valueBoolean"] == true)
+                    || (only(e, &["url", "valueCode"]) && e["valueCode"] == "true")
+            }
+            Some("structuredefinition-standards-status") => {
+                only(e, &["url", "valueCode"]) && e["valueCode"] == "deprecated"
+            }
+            Some("valueset-concept-definition" | "rendering-style" | "rendering-xhtml") | None => {
+                valid_fhir_uri(string(e, "url")?)
+                    && only(e, &["url", "valueString"])
+                    && string(e, "valueString").is_ok()
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+// ValueSet-specific properties override system defaults. Presentation strings
+// remain JSON data; they are never interpolated into a narrative or HTML.
+pub(super) fn member_extensions(
+    source: &System<'_>,
+    concept: &Value,
+    annotation: Option<&Value>,
+) -> Result<Vec<Value>, FhirError> {
+    let mut output = Vec::new();
+    let mut seen = HashSet::new();
+    for e in annotation
+        .into_iter()
+        .flat_map(|a| a["extension"].as_array().into_iter().flatten())
+        .chain(source.values(concept, "extension"))
+    {
+        match kind(e) {
+            Some(
+                "valueset-deprecated"
+                | "valueset-concept-definition"
+                | "structuredefinition-standards-status",
+            ) if annotation.is_some_and(|a| {
+                a["extension"]
+                    .as_array()
+                    .is_some_and(|items| items.contains(e))
+            }) =>
+            {
+                output.push(e.clone())
+            }
+            Some("rendering-style" | "rendering-xhtml")
+                if only(e, &["url", "valueString"]) && e["valueString"].is_string() =>
+            {
+                output.push(e.clone())
+            }
+            _ => {
+                if let Some((code, field, v)) = extension(e)? {
+                    if seen.insert(code) {
+                        output.push(value(code, field, v));
+                    }
+                }
+            }
+        }
+    }
+    Ok(output)
 }
 
 impl Set<'_> {
@@ -110,7 +211,13 @@ impl Set<'_> {
             if system.values(c, "property").any(report_status) {
                 intrinsic.insert("status");
             }
-            for ext in system.values(c, "extension") {
+            for ext in system.values(c, "extension").chain(
+                self.annotations
+                    .get(&(idx, code))
+                    .into_iter()
+                    .flat_map(|a| a["extension"].as_array().into_iter().flatten())
+                    .filter(|e| kind(e) != Some("structuredefinition-standards-status")),
+            ) {
                 if let Some((key, _, _)) = extension(ext)? {
                     intrinsic.insert(key);
                 }

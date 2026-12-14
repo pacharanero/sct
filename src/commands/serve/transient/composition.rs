@@ -8,7 +8,7 @@ struct Resolver<'a, 'p> {
     regex_budget: usize,
     missing: Option<unresolved::Missing>,
     definitions: Vec<&'a Value>,
-    deprecated: HashMap<Member<'a>, &'a Value>,
+    annotations: HashMap<Member<'a>, &'a Value>,
     applied: Vec<(&'static str, String)>,
     validating: bool,
     resources: Vec<&'a Value>,
@@ -114,6 +114,64 @@ fn validate_languages(list: &str) -> Result<(), FhirError> {
     Ok(())
 }
 
+// HTTP quality factors order preferences; they are not part of a FHIR
+// language code. Preserve wire order for equal weights.
+fn preferred_languages(header: &str) -> Option<String> {
+    let mut tags = Vec::new();
+    for (i, part) in header.split(',').enumerate() {
+        if i >= 16 {
+            return None;
+        }
+        let (tag, q) = if let Some((tag, param)) = part.split_once(';') {
+            let q = param.trim().strip_prefix("q=")?;
+            let (whole, fraction) = q.split_once('.').unwrap_or((q, ""));
+            if !matches!(whole, "0" | "1")
+                || fraction.len() > 3
+                || !fraction.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            let weight = whole.parse::<u16>().ok()? * 1000
+                + format!("{fraction:0<3}").parse::<u16>().ok()?;
+            if weight > 1000 {
+                return None;
+            }
+            (tag, weight)
+        } else {
+            (part, 1000)
+        };
+        if q > 0 {
+            tags.push((q, tag.trim()));
+        }
+    }
+    tags.sort_by_key(|(q, _)| std::cmp::Reverse(*q));
+    let tags = tags
+        .into_iter()
+        .map(|(_, tag)| tag)
+        .collect::<Vec<_>>()
+        .join(", ");
+    (!tags.is_empty() && tags != "*").then_some(tags)
+}
+
+// The whole-system difference of two explicit releases compares codes by
+// default. This does not merge versioned includes or enumerated exclusions.
+fn versions_match(compose: &Value) -> Result<bool, FhirError> {
+    if let Some(value) = expansion_options(compose)?.versions_match {
+        return Ok(value);
+    }
+    let (Some([include]), Some([exclude])) = (
+        compose["include"].as_array().map(Vec::as_slice),
+        compose["exclude"].as_array().map(Vec::as_slice),
+    ) else {
+        return Ok(false);
+    };
+    Ok([include, exclude]
+        .iter()
+        .all(|g| only(g, &["system", "version"]) && g["version"].is_string())
+        && include["system"] == exclude["system"]
+        && include["version"] != exclude["version"])
+}
+
 fn declared_semver(r: &Value) -> bool {
     let coding = r.get("versionAlgorithmCoding").or_else(||r["extension"].as_array()?.iter().find(|e|e["url"]=="http://hl7.org/fhir/5.0/StructureDefinition/extension-CanonicalResource.versionAlgorithm")?.get("valueCoding"));
     coding.is_some_and(|c| {
@@ -211,7 +269,7 @@ impl<'a> Set<'a> {
             regex_budget: 16,
             missing: None,
             definitions: vec![],
-            deprecated: HashMap::new(),
+            annotations: HashMap::new(),
             applied: vec![],
             validating: matches!(operation, OperationKind::ValueSetValidateCode),
             resources: resources.to_vec(),
@@ -251,10 +309,10 @@ impl<'a> Set<'a> {
         let header_language = headers
             .get(header::ACCEPT_LANGUAGE)
             .and_then(|h| h.to_str().ok())
-            .filter(|h| !h.contains(';') && *h != "*");
+            .and_then(preferred_languages);
         let display_language = param(params, "displayLanguage")
             .or(expansion_options(&definition["compose"])?.language)
-            .or(header_language)
+            .or(header_language.as_deref())
             .or(default_language);
         let display_language = display_language
             .map(|list| {
@@ -346,8 +404,8 @@ impl<'a> Set<'a> {
         Ok(Self {
             missing: resolver.missing,
             definitions: resolver.definitions,
-            deprecated: resolver.deprecated,
-            versions_match: expansion_options(compose)?.versions_match == Some(true),
+            annotations: resolver.annotations,
+            versions_match: versions_match(compose)?,
             applied: resolver.applied,
             resources: resources.to_vec(),
             alternatives: (0..resources.len())
@@ -391,6 +449,13 @@ fn order_versions<'a>(systems: &[System<'a>], order: &mut [Member<'a>]) {
     }
     for slots in positions.values().filter(|p| p.len() > 1) {
         let mut versions: Vec<_> = slots.iter().map(|&i| order[i]).collect();
+        // Mixed explicit and default includes retain their declared order.
+        if versions
+            .iter()
+            .any(|&(i, _)| systems[i].version_origin.is_some())
+        {
+            continue;
+        }
         if versions
             .iter()
             .all(|&(i, _)| systems[i].version.and_then(numeric_version).is_some())
@@ -432,6 +497,17 @@ impl<'a> Resolver<'a, '_> {
                 None
             }
         });
+        // Bundled R4 dependencies are only used in the absence of a supplied
+        // identity. A mismatched request pin must never fall back to core.
+        if !self
+            .resources
+            .iter()
+            .any(|r| r["resourceType"] == kind && r["url"] == uri)
+        {
+            if let Some(resource) = super::core_r4::dependency(kind, uri, requested) {
+                return Ok(resource);
+            }
+        }
         resolve_resource(&self.resources, kind, uri, requested)
     }
 }
@@ -452,10 +528,18 @@ pub(super) fn resolve_resource<'a>(
         }
         if let Some(previous) = selected {
             let ambiguous = || FhirError::invalid("ambiguous tx-resource version");
-            let numeric_default = kind == "ValueSet"
+            let numeric_default = matches!(kind, "ValueSet" | "CodeSystem")
                 && requested.is_none()
                 && [previous, r].iter().all(|v| {
-                    v.get("versionAlgorithmCoding").is_none() && v.get("extension").is_none()
+                    v.get("versionAlgorithmCoding").is_none()
+                        && v.get("versionAlgorithmString").is_none()
+                        && v.get("extension").is_none()
+                        && (kind == "ValueSet"
+                            || (v["publisher"].as_str().is_some_and(|s| !s.is_empty())
+                                && v["publisher"] == r["publisher"]
+                                && v["status"] == "active"
+                                && v["content"] == "complete"
+                                && v["caseSensitive"] == r["caseSensitive"]))
                 });
             if !(numeric_default || declared_semver(previous) && declared_semver(r)) {
                 return Err(ambiguous());
@@ -494,13 +578,16 @@ pub(super) fn resolve_resource<'a>(
             invalid()
         }
     })?;
-    if !matches!(r["status"].as_str(), Some("active" | "draft"))
-        || r.get("modifierExtension").is_some()
-        || r.get("implicitRules").is_some()
+    if !usable_status(r) || r.get("modifierExtension").is_some() || r.get("implicitRules").is_some()
     {
         return Err(invalid());
     }
     Ok(r)
+}
+
+fn usable_status(r: &Value) -> bool {
+    matches!(r["status"].as_str(), Some("active" | "draft"))
+        || (r.get("status").is_none() && r.get("version").is_none())
 }
 
 impl<'a> Resolver<'a, '_> {
@@ -632,7 +719,8 @@ impl<'a> Resolver<'a, '_> {
         let url = optional(vs, "url")?;
         let compose = &vs["compose"];
         if vs["resourceType"] != "ValueSet"
-            || !matches!(vs["status"].as_str(), Some("active" | "draft"))
+            || !usable_status(vs)
+            || (vs.get("status").is_none() && !self.resources.iter().any(|r| std::ptr::eq(*r, vs)))
             || vs.get("implicitRules").is_some()
             || vs.get("modifierExtension").is_some()
             || url.is_some_and(|u| {
@@ -668,7 +756,7 @@ impl<'a> Resolver<'a, '_> {
                 }
             }
         }
-        let merge = expansion_options(compose)?.versions_match == Some(true);
+        let merge = versions_match(compose)?;
         if !self.definitions.iter().any(|r| std::ptr::eq(*r, vs)) {
             self.definitions.push(vs);
         }
@@ -778,22 +866,35 @@ impl<'a> Resolver<'a, '_> {
                 list(entries)?
                     .iter()
                     .map(|item| {
-                        let code = source.canonical_code(string(item, "code")?).ok_or_else(invalid)?;
-                        if !only(item, &["code","extension"])
+                        let submitted = string(item, "code")?;
+                        if !valid_fhir_code(submitted) {
+                            return Err(invalid());
+                        }
+                        let Some(code) = source.canonical_code(submitted) else {
+                            // A complete CodeSystem can disprove an enumerated
+                            // code. Never add it or infer absence from fragments.
+                            if !only(item, &["code"]) || source.source["content"] != "complete" {
+                                return Err(invalid());
+                            }
+                            return Ok(None);
+                        };
+                        if !only(item, &["code", "extension", "designation"])
                             || !unique.insert(code)
                         {
                             return Err(invalid());
                         }
-                        if let Some(ext)=item.get("extension") {
-                            for e in list(ext)? {
-                                if !only(e,&["url","valueCode"]) || !matches!((string(e,"url")?,string(e,"valueCode")?),
-                                ("http://hl7.org/fhir/StructureDefinition/valueset-deprecated","true") | ("http://hl7.org/fhir/StructureDefinition/structuredefinition-standards-status","deprecated")) {return Err(invalid());}
-                                if !exclusion {self.deprecated.insert((i,code),ext);}
+                        if item.get("extension").is_some() || item.get("designation").is_some() {
+                            properties::check_annotation(item)?;
+                            if !exclusion {
+                                self.annotations.insert((i, code), item);
                             }
                         }
-                        Ok(code)
+                        Ok(Some(code))
                     })
                     .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .flatten()
+                    .collect()
             } else {
                 source.order.clone()
             };
