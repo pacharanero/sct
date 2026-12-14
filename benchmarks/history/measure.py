@@ -57,6 +57,12 @@ def dataset(db):
 
 
 def validate(case, body, ids):
+    if case in ('validate', 'member', 'non-member'):
+        values = [p['valueBoolean'] for p in body['parameter'] if p['name'] == 'result']
+        if (body['resourceType'] != 'Parameters' or len(values) != 1
+                or values[0] is not (case != 'non-member')):
+            raise ValueError(f'Incorrect {case} result')
+        return values
     if case == 'expand':
         page = body['expansion']
         codes = [entry['code'] for entry in page['contains']]
@@ -105,11 +111,11 @@ def server(binary, db, work, env):
                 proc.kill()
 
 
-def sample(client, case, ids, signatures, count, warmup):
+def sample(client, case, ids, signatures, count, warmup, requests=REQUESTS):
     elapsed, sizes = [], set()
     for i in range(-warmup, count):
         start = time.perf_counter_ns()
-        client.request('GET', REQUESTS[case])
+        client.request('GET', requests[case])
         response = client.getresponse()
         raw = response.read()
         ns = time.perf_counter_ns() - start

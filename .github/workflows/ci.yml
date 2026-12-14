@@ -112,6 +112,53 @@ jobs:
           cargo build --bin sct
           SCT_BIN=target/debug/sct benchmarks/conformance-ci.sh
 
+  serve-comparison:
+    name: Synthetic FHIR latency (report-only)
+    if: github.event_name == 'pull_request'
+    needs: rustsec
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out the proposed merge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          persist-credentials: false
+      - name: Check out the exact PR base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - name: Set up pinned Rust toolchain
+        working-directory: candidate
+        shell: bash
+        run: |
+          rustup toolchain install --no-self-update
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+      - name: Build both versions with the candidate's Rust toolchain
+        working-directory: candidate
+        shell: bash
+        run: |
+          cargo build --manifest-path ../base/Cargo.toml --locked --release --features serve --bin sct
+          cargo build --locked --release --features serve --bin sct
+      - name: Compare synthetic responses and report paired timings
+        working-directory: candidate
+        shell: bash
+        run: |
+          python3 -B benchmarks/history/compare.py ../base/target/release/sct target/release/sct \
+            --out "$RUNNER_TEMP/serve-paired.json" | tee "$RUNNER_TEMP/serve-paired.txt"
+          sed 's/^/    /' "$RUNNER_TEMP/serve-paired.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain synthetic samples
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: serve-paired
+          path: ${{ runner.temp }}/serve-paired.json
+          if-no-files-found: error
+          retention-days: 14
+
   fhir-validator:
     name: FHIR Validator
     runs-on: ubuntu-latest

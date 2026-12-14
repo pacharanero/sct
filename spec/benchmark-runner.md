@@ -40,7 +40,7 @@ The repository already has the right building blocks for a typed replacement: a 
 - The project will not implement its own high-throughput HTTP load generator. A specialised tool such as `oha` is more credible and easier to validate.
 - SDK-to-remote-HTTP ratios will not be presented as like-for-like server comparisons. They answer different questions.
 - The home-grown FHIR scenarios will not be described as official HL7 certification. `R17` remains the externally verified conformance programme.
-- Performance numbers will not initially become CI pass/fail thresholds. Synthetic CI runs prove functionality and result-schema stability; statistically meaningful regression thresholds require controlled hardware and a stored baseline policy.
+- Hosted CI enforces synthetic response correctness and in-process allocation budgets. The [paired PR replay](../benchmarks/history/README.md#pull-request-regression-checks) reports relative HTTP latency on the same runner. Wall-clock thresholds remain opt-in on controlled hardware.
 - Migration will not delete the existing suite in one rewrite.
 
 ## Relationship to `sct bench`

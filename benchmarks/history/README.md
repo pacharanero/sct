@@ -20,6 +20,20 @@ Use an offline, checkpointed copy of your own licensed database with the same cl
 
 `sct-history/1` records environment, requests, database and executable hashes, pool size, bytes and raw nanoseconds per round. The default is three rounds in alternating order with ten warm-ups and 100 samples per case. Each plotted value is the median of the per-round medians or nearest-rank p95s. `chart.py` prints the Markdown table; CI regenerates both views to check for drift. Keep the reviewed data separate from exploratory runs under `target/`.
 
+## Pull request regression checks
+
+`cargo test --test serve_allocations` checks warm, single-threaded Rust allocation counts and requested bytes through JSON encoding on the synthetic fixture. It covers lookup, code validation, indexed subsumption and standalone ECL validation. It excludes HTTP dispatch, SQLite's native allocations and fixture setup. The standalone membership call includes a full closure check. The limits include headroom for build differences. Run with `-- --nocapture` to inspect the counts before changing a budget.
+
+PR CI also builds the PR base and proposed merge independently with the same Rust toolchain. The following replay takes two trusted `sct` binaries, including builds with identical version strings:
+
+```bash
+python3 -B benchmarks/history/compare.py /path/to/base/sct target/release/sct --out target/paired.json
+```
+
+The client builds one synthetic SQLite database using the base binary. Both servers stay up on loopback with eight connections each. One sequential HTTP client per server measures lookup, subsumption, expansion, code validation and positive and negative ECL membership. Every response must pass the scenario checks. An HTTP, content or dataset failure fails the run.
+
+Each case has ten blocks of four windows, alternating base/candidate/candidate/base and the reverse. A window includes ten untimed warm-ups and 150 timed requests. For each of p50 and p95 the client divides the candidate's mean window percentile in each block by the base's. `sct-serve-paired/1` retains the raw nanoseconds, geometric mean ratio and a paired 95% t interval on the ten log ratios. Ratios above one indicate higher latency. A lower bound above 1.05 flags a possible regression. These are per-metric screening signals on a small fixture, not capacity estimates. Hosted CI reports timings and retains samples for 14 days. Add `--enforce` on controlled hardware to exit non-zero on a flag.
+
 ## Future releases
 
 The Linux x86-64 release job uses the packaged binary to build the synthetic RF2 fixture through NDJSON and SQLite, runs the same protocol and includes `sct-history.json` in the checksummed release assets. Download a snapshot with `gh release download TAG -p sct-history.json -D target/TAG`. Reproduce locally with:
