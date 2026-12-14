@@ -31,12 +31,11 @@
             src = self;
             cargoLock.lockFile = ./Cargo.lock;
 
-            # Nix's build environment selects system SQLite and zstd instead
-            # of Cargo's bundled libraries. Declare both so their pkg-config
-            # metadata and linker inputs are available in the sealed sandbox.
-            # TLS uses rustls rather than OpenSSL.
+            # Nix selects system libraries instead of the bundled copies.
+            # ureq 3.6 uses AWS-LC for rustls, and nixpkgs sets
+            # AWS_LC_SYS_USE_SYSTEM=1, so pkg-config must see it too.
             nativeBuildInputs = [ pkgs.pkg-config ];
-            buildInputs = [ pkgs.sqlite pkgs.zstd ];
+            buildInputs = [ pkgs.aws-lc pkgs.sqlite pkgs.zstd ];
 
             # The suite mutates $HOME / cwd / env and expects a real filesystem
             # layout, which the sealed build sandbox does not provide; it runs in
