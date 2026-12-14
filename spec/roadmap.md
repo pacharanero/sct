@@ -117,5 +117,3 @@ Keep existing licence terms during [Foundation onboarding](foundation-transition
 ## Autonomous (nightly) agent queue
 
 Only the [nightly runbook](nightly.md#4-fallback-work) assigns work. Keep each entry independently verifiable in one session.
-
-- [ ] `R114` **Compare the full SQLite provenance record with its NDJSON source (`R99`).** Extend the existing real-pipeline coverage in `tests/end_to_end.rs`: build the synthetic RF2 fixture with `--refsets all`, confirm that its canonical header has a content fingerprint and both companion descriptors, build SQLite from that bundle, reopen the database and compare the full typed `Provenance` to the input header. Keep the existing member-data checks and cross-check a known concept. Record what the test proves in [named guarantees](named-guarantees.md#4-provenance-and-artefact-identity); no format or legacy policy changes, and no claim of byte-identical rebuilds under `R98`.
