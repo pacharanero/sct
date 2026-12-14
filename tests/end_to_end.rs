@@ -203,6 +203,55 @@ fn recognised_simple_maps_load_into_crossmaps_and_local_ones_are_ignored() {
     assert_eq!(local, 0, "unrecognised simple maps must not be projected");
 }
 
+/// `R114`: the SQLite `metadata` table must restore the complete typed
+/// `Provenance` written in the canonical NDJSON header (`R99`), not just the
+/// companion list or individual fields. Builds the fixture with `--refsets all`
+/// so the header carries a content fingerprint and both companion descriptors.
+#[test]
+fn sqlite_restores_full_ndjson_provenance() {
+    use sct_rs::provenance::{COMPANION_HISTORY, COMPANION_PAYLOAD_REFSETS};
+
+    let (_d, ndjson, db) = build_all("en-GB");
+    let main_text = std::fs::read_to_string(&ndjson).unwrap();
+    let header = sct_rs::provenance::try_parse_ndjson_line(
+        main_text.lines().next().expect("main provenance header"),
+    )
+    .expect("canonical NDJSON header");
+
+    // Preconditions: the header is fully populated, so equality is meaningful.
+    assert!(header
+        .content_fingerprint
+        .as_deref()
+        .is_some_and(|fingerprint| fingerprint.starts_with("sha256:")));
+    for kind in [COMPANION_PAYLOAD_REFSETS, COMPANION_HISTORY] {
+        let companion = header
+            .companion(kind)
+            .unwrap_or_else(|| panic!("header declares {kind} companion"));
+        assert!(companion.record_count > 0, "{kind} companion is non-empty");
+    }
+    assert_eq!(header.companions.len(), 2);
+    assert_eq!(header.release_date, "2026-01-01");
+    assert!(!header.source_paths.is_empty());
+    assert!(!header.created_at.is_empty());
+
+    let conn =
+        Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let restored = sct_rs::provenance::read_sqlite(&conn)
+        .unwrap()
+        .expect("SQLite provenance");
+    assert_eq!(restored, header);
+
+    // Member data still agrees with a known concept in the same database.
+    let term: String = conn
+        .query_row(
+            "SELECT preferred_term FROM concepts WHERE id = '22298006'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(term, "Myocardial infarction");
+}
+
 #[test]
 fn payload_refsets_round_trip_without_contaminating_simple_membership() {
     let (_d, ndjson, db) = build_all("en-GB");
