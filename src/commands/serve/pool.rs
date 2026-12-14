@@ -3,20 +3,16 @@
 
 //! The read-only SQLite connection pool behind `sct serve`.
 //!
-//! Every FHIR operation runs on `spawn_blocking`; this pool opens N warm
-//! read-only connections once at startup and lends them out, so a borrowed
-//! connection keeps its prepared-statement cache warm across requests and
-//! real DB concurrency is bounded to N. Checkout is synchronous - callers
-//! are already on a blocking thread. Request-serving paths use
-//! [`with_until`](ConnectionPool::with_until) so a queued task stops waiting
-//! at the request deadline instead of blocking indefinitely; startup checks
-//! use plain [`with`](ConnectionPool::with).
+//! Startup checks use synchronous checkout. Once the server starts, each
+//! connection belongs to one worker. A request sends its work directly to
+//! that thread without scheduling a Tokio blocking task to borrow a handle.
 
 use crate::ecl::eval::TctSchema;
 use anyhow::{Context, Result};
 use rusqlite::Connection;
+use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::{Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::Instant;
 
 /// No connection became available before the caller's deadline. The caller
@@ -42,14 +38,113 @@ pub struct ConnectionPool {
     available: Condvar,
 }
 
-// Keep schema evidence on its originating connection, never on a worker
-// thread or in a global map keyed by database path or schema version.
+// Keep schema evidence on its originating connection.
 struct PooledConnection {
     conn: Connection,
     tct: TctSchema,
 }
 
+type Job = Box<dyn FnOnce(&mut Connection, &mut TctSchema) + Send>;
+
+/// Each job owns a database admission permit until it finishes or is skipped.
+/// Only the HTTP waiter owns the receiver; disconnecting cannot free capacity
+/// while a query is still running.
+pub(super) struct Workers {
+    senders: Vec<mpsc::SyncSender<Job>>,
+    queue: Mutex<Queue>,
+}
+
+struct Queue {
+    // Prefer the most recently used connection for a warm statement cache.
+    idle: Vec<usize>,
+    // FIFO, bounded by the permits acquired before submission.
+    pending: VecDeque<Job>,
+}
+
+impl Workers {
+    pub(super) fn submit<T: Send + 'static>(
+        &self,
+        permit: tokio::sync::OwnedSemaphorePermit,
+        work: impl FnOnce(&mut Connection, &mut TctSchema) -> T + Send + 'static,
+    ) -> tokio::sync::oneshot::Receiver<T> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let job: Job = Box::new(move |conn, schema| {
+            if !tx.is_closed() {
+                let result = work(conn, schema);
+                drop(permit);
+                let _ = tx.send(result);
+            }
+        });
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(index) = queue.idle.pop() {
+            drop(queue);
+            // Only the thread that consumed the previous message can mark
+            // itself idle. A send failure drops the reply, yielding HTTP 500.
+            let _ = self.senders[index].try_send(job);
+        } else {
+            queue.pending.push_back(job);
+        }
+        rx
+    }
+
+    // Atomically take queued work or advertise availability. No missed
+    // wakeups between the empty check and the next blocking receive.
+    fn next(&self, index: usize) -> Option<Job> {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(job) = queue.pending.pop_front() {
+            return Some(job);
+        }
+        queue.idle.push(index);
+        None
+    }
+}
+
+fn run_worker(
+    mut db: PooledConnection,
+    index: usize,
+    rx: mpsc::Receiver<Job>,
+    pool: std::sync::Weak<Workers>,
+) {
+    // No strong pool reference while parked: the last owner dropping the
+    // senders also stops the workers, including after partial startup.
+    while let Ok(mut job) = rx.recv() {
+        loop {
+            // As with a failed spawn_blocking task, the reply is dropped on
+            // panic. Unwind the SQL guard and permit before serving again.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                job(&mut db.conn, &mut db.tct)
+            }));
+            let Some(next) = pool.upgrade().and_then(|pool| pool.next(index)) else {
+                break;
+            };
+            job = next;
+        }
+    }
+}
+
 impl ConnectionPool {
+    pub(super) fn into_workers(self) -> Result<Arc<Workers>> {
+        let connections = self.idle.into_inner().unwrap_or_else(|e| e.into_inner());
+        let (senders, receivers): (Vec<_>, Vec<_>) = (0..connections.len())
+            .map(|_| mpsc::sync_channel(1))
+            .unzip();
+        let workers = Arc::new(Workers {
+            senders,
+            queue: Mutex::new(Queue {
+                idle: (0..connections.len()).collect(),
+                pending: VecDeque::new(),
+            }),
+        });
+        for (index, (db, rx)) in connections.into_iter().zip(receivers).enumerate() {
+            let weak = Arc::downgrade(&workers);
+            std::thread::Builder::new()
+                .name(format!("sct-db-{index}"))
+                .spawn(move || run_worker(db, index, rx, weak))
+                .context("starting SQLite worker")?;
+        }
+        Ok(workers)
+    }
+
     /// Open `size` read-only connections to `path`, each with a `cache_kib`
     /// private page cache. Memory-mapped I/O is configured centrally by
     /// [`crate::commands::open_db_readonly`], so all N connections share the
@@ -102,21 +197,13 @@ impl ConnectionPool {
         deadline: Instant,
         f: impl FnOnce(&mut Connection) -> T,
     ) -> Result<T, PoolTimeout> {
-        self.with_schema_until(deadline, |conn, _| f(conn))
-    }
-
-    pub(super) fn with_schema_until<T>(
-        &self,
-        deadline: Instant,
-        f: impl FnOnce(&mut Connection, &mut TctSchema) -> T,
-    ) -> Result<T, PoolTimeout> {
         let conn = self.checkout_until(deadline)?;
         let mut lease = Lease {
             pool: self,
             conn: Some(conn),
         };
         let pooled = lease.conn.as_mut().expect("leased connection present");
-        Ok(f(&mut pooled.conn, &mut pooled.tct))
+        Ok(f(&mut pooled.conn))
     }
 
     fn checkout(&self) -> PooledConnection {
@@ -185,6 +272,39 @@ mod tests {
         conn.execute_batch("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (1);")
             .unwrap();
         path
+    }
+
+    #[test]
+    fn workers_keep_admission_skip_cancelled_jobs_and_recover_from_panics() {
+        let dir = tempfile::tempdir().unwrap();
+        let workers = ConnectionPool::open(&tiny_db(&dir), 1, 1024)
+            .unwrap()
+            .into_workers()
+            .unwrap();
+        let slots = Arc::new(tokio::sync::Semaphore::new(4));
+        let permit = || slots.clone().try_acquire_owned().unwrap();
+        let (started, ready) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let running = workers.submit(permit(), move |_, _| {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop(running);
+        assert_eq!(slots.available_permits(), 3);
+        let (ran, check) = mpsc::channel();
+        drop(workers.submit(permit(), move |_, _| ran.send(()).unwrap()));
+        let failed = workers.submit(permit(), |_, _| -> () { panic!("worker test") });
+        let recovered = workers.submit(permit(), |conn, _| {
+            conn.query_row("SELECT x FROM t", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        });
+        assert_eq!(slots.available_permits(), 0);
+        release.send(()).unwrap();
+        assert_eq!(recovered.blocking_recv().unwrap(), 1);
+        assert!(failed.blocking_recv().is_err());
+        assert_eq!(check.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        assert_eq!(slots.available_permits(), 4);
     }
 
     #[test]

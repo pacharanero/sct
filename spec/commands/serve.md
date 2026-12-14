@@ -423,6 +423,8 @@ version loaded.
 
 ## HTTP server architecture
 
+After startup, each SQLite connection belongs to one dedicated worker thread. Handlers dispatch to the most recently idle worker or queue in arrival order. The database admission limit covers both queued and running work. A cancelled waiter cannot release a running job's slot. Workers skip abandoned jobs, check the original HTTP deadline before executing and enforce it through SQLite's progress handler. Batch entries share one connection and deadline. Autocomplete uses a separate Tokio blocking task and admission limit.
+
 `sct serve` reuses the Axum + Tokio HTTP stack already present in `--features gui`. It should
 be a separate `serve` Cargo feature that can be compiled without the GUI:
 

@@ -36,7 +36,7 @@ use url::Url;
 use crate::ecl::eval::TctSchema;
 use crate::index::query::Index;
 use fhir::FhirError;
-use pool::{ConnectionPool, PoolTimeout};
+use pool::{ConnectionPool, Workers};
 use valuesets::ValueSetRegistry;
 
 /// Private page cache per pooled connection (KiB). Modest on purpose: with
@@ -96,9 +96,8 @@ pub struct Args {
     #[arg(long, default_value_t = true)]
     pub read_only: bool,
 
-    /// Size of the read-only SQLite connection pool. Each request borrows a warm
-    /// connection instead of opening a fresh one, so this also bounds how many
-    /// queries run concurrently. `0` auto-sizes to 2x the logical CPU count
+    /// Number of SQLite workers, each holding one warm read-only connection.
+    /// This bounds how many queries run concurrently. `0` auto-sizes to 2x the logical CPU count
     /// (clamped to 4..64).
     #[arg(long, default_value_t = 0)]
     pub pool_size: usize,
@@ -124,7 +123,7 @@ pub struct Args {
 struct AppState {
     expansion: ExpansionOptions,
     /// Warm pool of read-only connections shared by every DB-backed operation.
-    pool: Arc<ConnectionPool>,
+    pool: Arc<Workers>,
     /// Immutable release metadata loaded once when the pool opens.
     release_version: Option<Arc<str>>,
     /// TCT capability validated once when the read-only pool opens.
@@ -344,7 +343,7 @@ fn serve_configured_listener(
     let state = AppState {
         expansion,
         translate_available,
-        pool: Arc::new(pool),
+        pool: pool.into_workers()?,
         release_version,
         tct_available,
         impl_url: Arc::new(impl_url),
@@ -1521,7 +1520,6 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
             entries.len()
         )));
     }
-    let pool = st.pool.clone();
     let registry = st.registry.clone();
     let tct_available = st.tct_available;
     let release_version = st.release_version.clone();
@@ -1533,15 +1531,8 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
     let Ok(batch_slot) = st.batch_slots.clone().try_acquire_owned() else {
         return overloaded();
     };
-    let Ok(slot) = st.db_slots.clone().try_acquire_owned() else {
-        return overloaded();
-    };
-    let joined =
-        spawn_with_permit(slot, move || -> Result<Result<serde_json::Value, FhirError>, PoolTimeout> {
+    run_db_with_schema(&st, move |conn, schema| {
             let _batch_slot = batch_slot;
-            pool.with_schema_until(deadline, |conn, schema| {
-                // Nested operation guards restore this batch-wide deadline.
-                ops::with_deadline(conn, Some(deadline), |conn| {
             let responses: Vec<serde_json::Value> = entries
                 .iter()
                 .map(|entry| {
@@ -1574,20 +1565,7 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
                 })
                 .collect();
             Ok(fhir::bundle_batch_response(responses))
-                })
-                    .and_then(|inner| inner)
-                })
-            })
-            .await;
-    match joined {
-        Ok(Ok(Ok(v))) => fhir_ok(v),
-        Ok(Ok(Err(e))) => fhir_err(e),
-        Ok(Err(_pool_timeout)) => fhir_err(FhirError::timeout(format!(
-            "request exceeded the {} second limit waiting for a database connection",
-            REQUEST_TIMEOUT.as_secs()
-        ))),
-        Err(e) => fhir_err(FhirError::exception(format!("internal task error: {e}"))),
-    }
+    }).await
 }
 
 /// Dispatch one batch entry against an open connection: parse the GET operation
@@ -1892,10 +1870,8 @@ fn run_operation(
 
 // --- helpers ----------------------------------------------------------------
 
-/// How many database requests may be queued-or-running at once: twice the
-/// pool size, so a burst can queue briefly for a warm connection without
-/// each waiting request parking a dedicated blocking thread in the pool's
-/// Condvar (2026-11-23 serve review, F1).
+/// Bound queued and running requests together. A burst can wait for a
+/// worker without spawning any additional threads (serve review F1).
 fn db_slot_count(pool_size: usize) -> usize {
     (pool_size * 2).max(4)
 }
@@ -1933,35 +1909,34 @@ where
     let Ok(slot) = st.db_slots.clone().try_acquire_owned() else {
         return overloaded();
     };
-    let pool = st.pool.clone();
-    let joined = spawn_with_permit(slot, move || run_db_blocking(&pool, deadline, f)).await;
-    match joined {
-        Ok(Ok(Ok(value))) => fhir_ok(value),
-        Ok(Ok(Err(e))) => fhir_err(e),
-        Ok(Err(_pool_timeout)) => fhir_err(FhirError::timeout(format!(
-            "request exceeded the {} second limit waiting for a database connection",
-            REQUEST_TIMEOUT.as_secs()
-        ))),
-        Err(e) => fhir_err(FhirError::exception(format!("internal task error: {e}"))),
+    let reply = st.pool.submit(slot, move |conn, schema| {
+        run_db_blocking(conn, schema, deadline, f)
+    });
+    match reply.await {
+        Ok(Ok(value)) => fhir_ok(value),
+        Ok(Err(e)) => fhir_err(e),
+        Err(_) => fhir_err(FhirError::exception("database worker failed")),
     }
 }
 
-/// The blocking half of [`run_db`]: borrow a pooled connection before
-/// `deadline` (so a queued task never outlives the request), install the
-/// request-wide SQL interrupt guard, and run `f`. Split from `run_db` so the
-/// deadline behaviour is unit-testable without a tokio runtime.
+/// Reject expired work before touching the worker's connection. Install the
+/// SQL interrupt guard with the original deadline, including time in queue.
 fn run_db_blocking<F>(
-    pool: &ConnectionPool,
+    conn: &mut Connection,
+    schema: &mut TctSchema,
     deadline: Instant,
     f: F,
-) -> Result<Result<serde_json::Value, FhirError>, PoolTimeout>
+) -> Result<serde_json::Value, FhirError>
 where
     F: FnOnce(&mut Connection, &mut TctSchema) -> Result<serde_json::Value, FhirError>,
 {
-    pool.with_schema_until(deadline, |conn, schema| {
-        // Nested operation guards restore this request-wide deadline.
-        ops::with_deadline(conn, Some(deadline), |conn| f(conn, schema)).and_then(|inner| inner)
-    })
+    if Instant::now() >= deadline {
+        return Err(FhirError::timeout(format!(
+            "request exceeded the {} second limit waiting for a database connection",
+            REQUEST_TIMEOUT.as_secs()
+        )));
+    }
+    ops::with_deadline(conn, Some(deadline), |conn| f(conn, schema))?
 }
 
 // Accept equivalent indexes on older databases, regardless of their name.
@@ -4422,8 +4397,7 @@ mod tests {
     }
 
     /// 2026-11-23 serve review, F1/F2. A DB operation run through
-    /// `run_db_blocking` must stop waiting for a pooled connection at its
-    /// deadline, and once running must be interrupted by the request-wide
+    /// `run_db_blocking` must refuse expired work, and once running must be interrupted by the request-wide
     /// guard rather than running to completion. Uses a deliberately
     /// expensive statement - the same trick as `ops`' deadline-guard tests -
     /// on a tiny standalone database.
@@ -4438,20 +4412,25 @@ mod tests {
         let pool = ConnectionPool::open(&path, 1, 1024).unwrap();
         let started = Instant::now();
         // Let checkout succeed, then spend the budget inside the operation.
-        let result = run_db_blocking(&pool, Instant::now() + Duration::from_secs(1), |conn, _| {
-            std::thread::sleep(Duration::from_millis(1050));
-            conn.query_row(
-                "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt)
+        let result = pool.with(|conn| {
+            run_db_blocking(
+                conn,
+                &mut TctSchema::default(),
+                Instant::now() + Duration::from_secs(1),
+                |conn, _| {
+                    std::thread::sleep(Duration::from_millis(1050));
+                    conn.query_row(
+                        "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt)
                  SELECT x FROM cnt WHERE x = 10000000000",
-                [],
-                |row| row.get::<_, i64>(0),
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .map_err(|e| FhirError::exception(e.to_string()))?;
+                    Ok(serde_json::Value::Null)
+                },
             )
-            .map_err(|e| FhirError::exception(e.to_string()))?;
-            Ok(serde_json::Value::Null)
         });
-        let error = result
-            .expect("the connection was free, so checkout must succeed")
-            .expect_err("the over-deadline statement must be interrupted");
+        let error = result.expect_err("the over-deadline statement must be interrupted");
         assert_eq!(error.status, 500);
         assert!(
             started.elapsed() < Duration::from_secs(5),
@@ -4547,7 +4526,10 @@ mod tests {
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let mut state = AppState {
             expansion: ExpansionOptions::default(),
-            pool: Arc::new(ConnectionPool::open(&path, 1, 1024).unwrap()),
+            pool: ConnectionPool::open(&path, 1, 1024)
+                .unwrap()
+                .into_workers()
+                .unwrap(),
             release_version: None,
             tct_available: false,
             impl_url: Arc::new(String::new()),

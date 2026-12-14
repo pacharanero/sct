@@ -169,6 +169,8 @@ For pinned inline ValueSets, `installed_inline_versions_are_enforced_before_expa
 
 `subsumption_checks_exact_identifiers_in_both_directions` checks that indexed and recursive subsumption require both submitted identifiers to exist, including for equivalence. A numeric alias or a dangling closure row cannot establish a relationship. The indexed query observes one SQLite snapshot and reuses the prepared statement, not previous answers.
 
+For SCT-H06, `workers_keep_admission_skip_cancelled_jobs_and_recover_from_panics` checks the single-worker queue under cancellation and failure. `database_overload_is_refused_and_recovers` and `run_db_blocking_interrupts_queries_at_the_deadline` check overload refusal, expired work and SQL interruption. A worker failure must not become a negative terminology result.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.
