@@ -15,6 +15,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::time::Instant;
 
 use crate::ecl::ast::{BoolOp, Expr, History, Op, Refinement, ASSOC_HISTORICAL_ROOT};
+#[cfg(feature = "serve")]
+pub(crate) mod expression;
 mod relationships;
 
 /// A set of concept SCTIDs.

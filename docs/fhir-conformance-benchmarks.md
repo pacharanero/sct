@@ -114,7 +114,7 @@ unsupported routes, and two metadata comparisons failed. The `sct-ecl` suite's
 committed 22-concept synthetic fixture, so those results must not be reported as
 "0% ECL conformance".
 
-That baseline predates the shipped POST and inline ValueSet support. The private rerun on the pinned test subontology passed 32 of 103 `sct-ecl` cases with US English preferred terms. The count check returned all 2,238 concepts with historical expansions enabled. The suite compares response shape, displays and diagnostics as well as membership, so its pass rate does not measure ECL accuracy alone.
+That baseline predates POST and inline ValueSet support. The private rerun on the pinned test subontology passed all 103 `sct-ecl` cases: 35 expansions and 68 validations. The count check returned all 2,238 concepts with historical expansions enabled. This run used US English preferred terms and loaded association memberships. The suite checks displays and diagnostics as well as membership. Its scope is narrower than the full ECL grammar or general expression classification. See [expression validation limits](commands/serve.md#post-coordinated-expression-membership).
 
 The local runner remains useful because benchmark evidence needs a stable,
 reproducible workload on developer machines, deployments and CI. The detailed

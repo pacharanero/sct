@@ -169,6 +169,20 @@ Notes on the implementation:
 
 `attr` sets are small (typically one type), keeping the `IN` list bounded; value membership is tested in Rust. This is the pragmatic v1; the scale path is whole-AST SQL compilation.
 
+### Post-coordinated codings
+
+The installed FHIR ECL validation path accepts one focus with one concept-valued attribute or one group of up to two distinct attributes. The code is limited to 4,096 bytes. Every referenced concept must be active, rooted in the installed hierarchy and carry a usable preferred term. Any submitted term must match a designation. Domain and range checks use the same read snapshot as membership.
+
+| Attribute | Focus (self or descendant) | Value (proper descendant) |
+| --- | --- | --- |
+| Finding site `363698007` | Clinical finding `404684003` | Anatomical or acquired body structure `442083009` |
+| Associated morphology `116676008` | Clinical finding `404684003` | Morphologically abnormal structure `49755003` |
+| Laterality `272741003` (ungrouped only) | Body structure `123037004` | Side `182353008` |
+
+The coding specialises its focus for `<` and `<<`. It matches `*` but has no identity as a stored concept, direct neighbour, ancestor or refset member. Boolean operations evaluate both operands. Refinements use the shared relationship counter on the explicit attributes, with group zero for an ungrouped attribute. A focus with existing modelled attributes requires classification for a refined constraint and is refused. A narrower side may specialise an existing side for hierarchy membership. Other overlaps, repeated attributes and unsupported operations are refused. No database node is created.
+
+This structural profile does not normalise expressions, infer equivalents, check the full MRCM or establish whether a structure is lateralizable. The result cannot certify a new expression for clinical authoring.
+
 ---
 
 ## 7. Integration: `sct codelist add --ecl`

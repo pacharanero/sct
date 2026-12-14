@@ -725,7 +725,7 @@ Deliverables:
 ## Non-goals
 
 - XML serialisation (`application/fhir+xml`)
-- SNOMED CT post-coordination or expression evaluation (NNF, etc.)
+- General SNOMED CT expression classification, normal forms and full MRCM validation. ECL ValueSets support [bounded structural membership](../ecl.md#post-coordinated-codings).
 - Write operations (create/update/delete resources)
 - SMART on FHIR / OAuth2 (defer to reverse proxy)
 - `ConceptMap/$closure`

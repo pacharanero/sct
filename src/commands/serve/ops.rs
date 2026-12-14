@@ -510,14 +510,6 @@ pub fn lookup_with_version(
     Ok(parameters(parameter))
 }
 
-/// Does `display` match one of a concept's designations (its preferred term,
-/// FSN, or any synonym)? Shared by `CodeSystem/$validate-code` and
-/// `ValueSet/$validate-code` (roadmap `R17b-validate-code`), which validate a
-/// supplied `display` the same way once a candidate concept is in hand.
-fn display_matches(c: &ConceptDesignations, display: &str) -> bool {
-    display == c.preferred_term || display == c.fsn || c.synonyms.iter().any(|s| s == display)
-}
-
 /// `CodeSystem/$validate-code`. An unknown code is a valid `result=false`
 /// response, not an error.
 pub fn validate_code(
@@ -534,7 +526,7 @@ pub fn validate_code(
             let mut result = true;
             let mut messages = Vec::new();
             if let Some(d) = display {
-                if !display_matches(&c, d) {
+                if !c.matches(d) {
                     result = false;
                     messages.push(format!(
                         "Display '{d}' does not match any designation for {code}"
@@ -1840,22 +1832,48 @@ pub(super) fn validate_constraint(
     let _snapshot = crate::ecl::eval::ReadSnapshot::begin(conn).map_err(classify_ecl_error)?;
     let expr = crate::ecl::parse(ecl)
         .map_err(|error| FhirError::invalid(format!("ECL error: {error:#}")))?;
+    let limits = crate::ecl::eval::EvalLimits {
+        max_results: Some(MAX_COMPOUND_ECL_RESULTS),
+        deadline,
+        rooted_wildcard: true,
+    };
+    if code.contains(':') {
+        let (present, preferred) =
+            crate::ecl::eval::expression::validate(conn, code, &expr, &limits)
+                .map_err(classify_ecl_error)?;
+        if !present {
+            if let Some(url) = canonical {
+                return Ok(super::transient::outside_constraint(
+                    url,
+                    code,
+                    display,
+                    Some(&preferred),
+                ));
+            }
+        }
+        let valid = present && display.is_none_or(|label| label == preferred);
+        let mut parts = vec![
+            json!({"name":"result","valueBoolean":valid}),
+            json!({"name":"display","valueString":preferred}),
+        ];
+        if !valid {
+            let message = if present {
+                "Display does not match the verified expression display"
+            } else {
+                "Expression does not satisfy the ECL constraint"
+            };
+            parts.push(json!({"name":"message","valueString":message}));
+        }
+        return Ok(parameters(parts));
+    }
     let present = match crate::ecl::eval::indexed_membership(conn, &expr, code)
         .map_err(classify_ecl_error)?
     {
         Some(present) => present,
-        None => crate::ecl::eval::evaluate_bounded(
-            conn,
-            &expr,
-            crate::ecl::eval::EvalLimits {
-                max_results: Some(MAX_COMPOUND_ECL_RESULTS),
-                deadline,
-                rooted_wildcard: true,
-            },
-        )
-        .map_err(classify_ecl_error)?
-        .iter()
-        .any(|id| id.to_string() == code),
+        None => crate::ecl::eval::evaluate_bounded(conn, &expr, limits)
+            .map_err(classify_ecl_error)?
+            .iter()
+            .any(|id| id.to_string() == code),
     };
     if !present {
         if let Some(url) = canonical {
@@ -1909,7 +1927,7 @@ fn validate_display_for_member(
     let mut result = true;
     let mut messages = Vec::new();
     if let Some(d) = display {
-        if !display_matches(&c, d) {
+        if !c.matches(d) {
             result = false;
             messages.push(format!(
                 "Display '{d}' does not match any designation for {code}"

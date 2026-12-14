@@ -2567,6 +2567,121 @@ fn operation_boundary_rejects_unknown_and_malformed_query_parameters() {
 }
 
 #[test]
+fn postcoordinated_validation_checks_components_groups_and_coding_identity() {
+    use serde_json::json;
+    let agent = conformance_agent();
+    for indexed in [false, true] {
+        let (_dir, db) = build_db();
+        let mut c = conn(&db);
+        // The small synthetic edition omits the intermediate range concepts.
+        c.execute_batch("INSERT INTO concepts (id,fsn,preferred_term,synonyms,active,module,effective_time) VALUES
+            ('442083009','Site range','Site range','[]',1,'',''), ('49755003','Morphology range','Morphology range','[]',1,'','');
+            INSERT INTO concept_isa VALUES ('74281007','442083009'),('442083009','123037004'),('55641003','49755003'),('49755003','123037004');").unwrap();
+        if indexed {
+            sct_rs::commands::tct::build(&mut c, false).unwrap();
+        }
+        drop(c);
+        let base = start_server_on(db);
+        let post = |constraint: &str, code: &str, batch: bool, display: Option<&str>| {
+            let system = "http://snomed.info/sct";
+            let set = json!({"resourceType":"ValueSet","status":"active","url":"urn:findings","version":"2","compose":{"include":[{"system":system,"version":"2026-01-01","filter":[{"property":"constraint","op":"=","value":constraint}]}]}});
+            let mut params = vec![
+                json!({"name":"valueSet","resource":set}),
+                json!({"name":"system-version","valueUri":format!("{system}|2026-01-01")}),
+            ];
+            let mut subject = vec![
+                json!({"name":"code","valueCode":code}),
+                json!({"name":"system","valueUri":system}),
+            ];
+            if let Some(d) = display {
+                subject.push(json!({"name":"display","valueString":d}));
+            }
+            let op = if batch {
+                params.push(json!({"name":"validation","resource":{"resourceType":"Parameters","parameter":subject}}));
+                "batch-validate-code"
+            } else {
+                params.extend(subject);
+                "validate-code"
+            };
+            let (status, out) = fhir_request(
+                &agent,
+                "POST",
+                &format!("{base}/ValueSet/${op}"),
+                &operation_parameters(params),
+            );
+            if batch {
+                assert_eq!(status, 200, "{out}");
+                (status, out["parameter"][0]["resource"].clone())
+            } else {
+                (status, out)
+            }
+        };
+        let site = "404684003 : 363698007 = 74281007 |Myocardium structure|";
+        let grouped = "404684003 : {363698007=74281007,116676008=55641003}";
+        let group_query =
+            "<404684003 : [1..1] { [1..1] 363698007 = <<123037004, 116676008 = 55641003 }";
+        for (expression, code, member) in [
+            (group_query, grouped, true),
+            (group_query, site, false),
+            ("<404684003 : 363698007 = *", site, true),
+            ("<404684003 : { 363698007 = * }", site, false),
+            ("<404684003 : [2..*] 363698007 = *", grouped, false),
+            ("* MINUS <<404684003", site, false),
+            ("<<404684003 MINUS <<73211009", site, true),
+            ("<<!404684003", site, false),
+            (">>404684003", site, false),
+            ("404684003", site, false),
+        ] {
+            for batch in [false, true] {
+                let (status, out) = post(expression, code, batch, None);
+                assert_eq!(status, 200, "{out}");
+                assert_eq!(
+                    result_parameter(&out, "result").unwrap()["valueBoolean"],
+                    member,
+                    "{expression}: {out}"
+                );
+                assert_eq!(result_parameter(&out, "code").unwrap()["valueCode"], code);
+                let display = result_parameter(&out, "display").unwrap()["valueString"]
+                    .as_str()
+                    .unwrap();
+                assert!(
+                    display.contains("363698007|Finding site|=74281007|Myocardium structure|"),
+                    "{display}"
+                );
+                if !member {
+                    let issue = &result_parameter(&out, "issues").unwrap()["resource"]["issue"][0];
+                    assert_eq!(issue["details"]["coding"][0]["code"], "not-in-vs");
+                    assert!(issue["details"]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("urn:findings|2"));
+                }
+            }
+        }
+        let (_, incorrect) = post("*", site, false, Some("unverified"));
+        assert_eq!(
+            result_parameter(&incorrect, "result").unwrap()["valueBoolean"],
+            false
+        );
+        for malformed in [
+            "404684003:363698007=74281007|wrong|",
+            "404684003:363698007=55641003",
+            "404684003:363698007=24028007",
+            "404684003:363698007=*",
+            "404684003:363698007=74281007 OR 55641003",
+            "404684003:{363698007=74281007,363698007=74281007}",
+            "404684003:{{363698007=74281007}}",
+            "404684003:404684003=74281007",
+            "22298006:363698007=74281007",
+        ] {
+            let (status, out) = post("*", malformed, false, None);
+            assert_eq!(status, 400, "{malformed}: {out}");
+            assert_eq!(out["resourceType"], "OperationOutcome");
+        }
+    }
+}
+
+#[test]
 fn inline_constraint_non_members_keep_the_verified_display() {
     use serde_json::json;
     let base = start_server();

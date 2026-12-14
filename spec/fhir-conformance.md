@@ -163,7 +163,11 @@ Use `txTests -mode snomed -suite sct-ecl` with the pinned runner and package on 
 
 **Expansion and dialect checks.** Build the same snapshot with `ndjson --include-inactive --locale en-US`, record the edition URI as above and use `sqlite --transitive-closure`. Run `serve --include-inactive-by-default --snomed-page-size 1000 --max-snomed-page-size 3000` on loopback. The unmodified count request returns 2,238, including four inactive concepts. `allowMaximumSizeExpansion` respects the configured ceiling. Pinned expansions report the release, distinguish explicit paging from a complete unpaged response and indicate when the SNOMED grammar permits expressions beyond the enumerated codes.
 
-With these controls, `sct-ecl` passed 23 cases with the default `en-GB` import and 32 with `en-US`. The latter matched all 2,207 distinct expected expansion displays. The 71 remaining failures comprise 34 validation response differences, 29 unexpected refusals, two unexpected successes, three expansion total differences and three error response differences. This is a request and response comparison, not an ECL accuracy percentage. Keep both dialect profiles and all raw evidence private.
+With these controls, the initial `sct-ecl` comparison passed 23 cases with the default `en-GB` import and 32 with `en-US`. The latter matched all 2,207 distinct expected expansion displays.
+
+**Verified private result, 14 December 2026.** Rebuild as above with `ndjson --include-inactive --locale en-US --refsets all` so that active association membership is available for inactive sources. The database contained 2,238 concepts, 29 historical associations and 29 association memberships. The unmodified `sct-ecl` suite passed all 103 cases (runner exit 0): 35 expansion cases, 36 concept validations and 32 [post-coordinated validations](ecl.md#post-coordinated-codings). This includes the expected error responses. The public `general` gate retained 571 passes, 26 failures and three expected skips. Structural R4 validation reported zero errors across eight resources with the existing warning baseline.
+
+This evidence covers the pinned requests, test edition, dialect and server settings. It does not establish full HL7 conformance, ECL grammar coverage or unrestricted compositional-grammar validity. Keep both dialect profiles, the licensed source, derived artefacts and raw private reports on the authorised workstation.
 
 ## Product scope decision
 

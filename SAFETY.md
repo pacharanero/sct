@@ -159,6 +159,8 @@ For pinned inline ValueSets, `installed_inline_versions_are_enforced_before_expa
 
 `group_boundaries_preserved_across_interfaces` moves the same morphology into a different RF2 group. The grouped query loses its match in the SDK, CLI, codelist and FHIR paths. An ungrouped conjunction still matches. `group_zero_is_not_a_role_group` and `counted_relationships_are_distinct_from_counted_groups` check absence, repeated attributes and group counts. These results depend on the completeness of the loaded concept-valued relationships. A zero count on an incomplete release cannot establish clinical absence.
 
+`postcoordinated_validation_checks_components_groups_and_coding_identity` checks individual and batch responses, with and without a closure table. A misleading annotation, wrong range or ambiguous combination must not establish membership. The [bounded expression profile](spec/ecl.md#post-coordinated-codings) does not check every MRCM rule or establish that a structure can take laterality. A positive result is evidence of structural membership only. Clinical authoring requires independent validation of the model and intended meaning.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

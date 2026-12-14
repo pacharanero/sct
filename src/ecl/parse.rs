@@ -298,11 +298,8 @@ impl Parser {
                 tok: Tok::Sctid(s, term),
                 ..
             }) => {
-                if self.strict
-                    && (!crate::sctid::is_valid_sctid(&s)
-                        || s.starts_with('0')
-                        || !matches!(&s[s.len() - 3..s.len() - 1], "00" | "10"))
-                {
+                #[cfg(feature = "serve")]
+                if self.strict && !crate::sctid::is_concept_id(&s) {
                     bail!("invalid SNOMED CT concept identifier {s}");
                 }
                 Ok(Expr::Concept(s, term))

@@ -314,15 +314,19 @@ impl Target<'_> {
                 }?;
                 // Attach the identity of this alternative, not the first code
                 // supplied by the caller. Preserve result as the first item.
-                if let Some(release) = version.filter(|_| pinned) {
-                    response["parameter"]
+                let expression = code.contains(':')
+                    && matches!(self, Self::InlineConstraint { .. } | Self::Ecl(Some(_)));
+                if expression || (pinned && version.is_some()) {
+                    let parts = response["parameter"]
                         .as_array_mut()
-                        .expect("validation parameters")
-                        .extend([
-                            json!({"name":"code","valueCode":code}),
-                            json!({"name":"system","valueUri":fhir::SNOMED_SYSTEM}),
-                            json!({"name":"version","valueString":release}),
-                        ]);
+                        .expect("validation parameters");
+                    parts.extend([
+                        json!({"name":"code","valueCode":code}),
+                        json!({"name":"system","valueUri":fhir::SNOMED_SYSTEM}),
+                    ]);
+                    if let Some(release) = version {
+                        parts.push(json!({"name":"version","valueString":release}));
+                    }
                 }
                 Ok(response)
             },

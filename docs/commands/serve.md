@@ -118,6 +118,14 @@ When an inline ValueSet pins the installed release, read `expansion.parameter` n
 
 Pinned SNOMED expansions share an `expansion.identifier` across pages. Check it before combining pages. For whole-system and ECL expansions, `valueset-unclosed` warns that the server enumerates pre-coordinated identifiers only. Even a complete page of those identifiers cannot enumerate every possible post-coordinated expression. An explicit list of codes does not carry this warning.
 
+#### Post-coordinated expression membership
+
+For ECL ValueSets, `$validate-code` and `$batch-validate-code` can check one SNOMED CT focus with a finding site, associated morphology, or both in one role group. A body structure can have one ungrouped laterality. The limit is 4,096 bytes. The server checks the active components, their hierarchy, the attribute domain and value range, and any supplied `|term|` annotations. It preserves the submitted code and builds the display from the installed preferred terms.
+
+A refinement specialises its focus. It has no stored identifier, direct hierarchy edges or refset membership. The server evaluates grouped and counted constraints against the submitted attributes. An unsupported shape or a refinement requiring classification returns an `OperationOutcome`. A negative membership result can still include a verified display.
+
+Use this result for membership within the [supported profile](https://github.com/pacharanero/sct/blob/main/spec/ecl.md#post-coordinated-codings). It cannot establish clinical appropriateness, logical equivalence or full Machine Readable Concept Model (MRCM) validity.
+
 These refusals apply equally to type-level expansion (including a stored canonical URL), stored-ID expansion, and supported batch expansion entries. A refused parameter is rejected even when its value is empty, before pagination or value-set resolution; the response is an `OperationOutcome`, never an expansion.
 
 ```bash
