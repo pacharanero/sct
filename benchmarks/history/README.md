@@ -2,7 +2,7 @@
 
 ![Single-client release latency](../../docs/assets/release-latency.svg)
 
-[The measured series](uk-42-5-2026-12-12.json) contains the warm HTTP samples behind the [chart and table](../../docs/benchmarks.md#release-latency). Run a new series with the same binaries plus the next release to extend it. Replaying all versions together avoids comparing timings from different machines.
+[The 14 December replay](uk-42-5-2026-12-14.json) contains the warm HTTP samples behind the [chart and table](../../docs/benchmarks.md#release-latency). It includes ten official releases and one unreleased build. The [12 December release-only replay](uk-42-5-2026-12-12.json) is retained separately. Replay the whole series together when adding a build.
 
 ## Reproduce a series
 
@@ -12,11 +12,15 @@ Use Python 3.11+ and a Linux x86-64 host. The optional downloader uses GitHub CL
 python3 benchmarks/history/fetch.py target/history-bins \
   v0.18.2 v0.18.4 v0.20.1 v0.22.0 v0.24.4 v0.25.0 v0.27.0 v0.28.0 v0.29.1 v0.30.0
 python3 benchmarks/history/measure.py target/history-bins/v* \
+  --candidate target/release/sct ef6312ffcd3a3079de280dd7112402b6d76c12c7 \
+  --rounds 6 --samples 250 \
   --db /path/to/frozen-copy.db --dataset 'UK Monolith 42.5.0' --out target/replay.json
 python3 -B benchmarks/history/chart.py target/replay.json --svg target/replay.svg
 ```
 
-Use an offline, checkpointed copy of your own licensed database with the same closure and indexes for every binary. The client checks the database hash before and after. Each release starts in a temporary working directory on a loopback port with eight pooled connections where supported. The client uses one sequential HTTP connection, times from sending the request through reading the body, then checks status, FHIR shape and results outside the timer. It checks the lookup display, subsumption outcome and a unique ordered page of active diabetes codes against the recursive hierarchy. All rounds and releases must return the same code sequence. Any failure aborts publication. Startup, warm-ups and JSON parsing are excluded.
+For the last point, supply the binary built at the indicated commit with `cargo build --locked --release --features serve --bin sct`. The supplied commit identifies that build even though it reports `sct 0.30.0`. The runner records the binary hash and rejects a candidate identical to a release. Omit `--candidate` for a release-only series.
+
+Use an offline, checkpointed copy of your own licensed database with the same closure and indexes for every binary. The client checks the database hash before and after. Each build starts in a temporary working directory on a loopback port with eight pooled connections where supported. The client uses one sequential HTTP connection, times from sending the request through reading the body, then checks status, FHIR shape and results outside the timer. It checks the lookup display, subsumption outcome and a unique ordered page of active diabetes codes against the recursive hierarchy. All rounds and builds must return the same code sequence. Any failure aborts publication. Startup, warm-ups and JSON parsing are excluded.
 
 `sct-history/1` records environment, requests, database and executable hashes, pool size, bytes and raw nanoseconds per round. The default is three rounds in alternating order with ten warm-ups and 100 samples per case. Each plotted value is the median of the per-round medians or nearest-rank p95s. `chart.py` prints the Markdown table; CI regenerates both views to check for drift. Keep the reviewed data separate from exploratory runs under `target/`.
 

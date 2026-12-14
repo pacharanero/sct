@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import socket
 import sqlite3
 import statistics
@@ -143,6 +144,11 @@ def synthetic(binary, work, env):
 def measure(args, work):
     env = {'HOME': str(work), 'SCT_DATA_HOME': str(work), 'PATH': os.environ['PATH']}
     binaries = [b.resolve(strict=True) for b in args.binary]
+    if args.candidate:
+        candidate, commit = args.candidate
+        if not re.fullmatch(r'[0-9a-f]{40}', commit):
+            raise ValueError('Supply the full Git commit of the unreleased build')
+        binaries.append(Path(candidate).resolve(strict=True))
     db = args.db.resolve(strict=True) if args.db else synthetic(binaries[-1], work, env)
     concepts, ids = dataset(db)
     sha = digest(db)
@@ -151,13 +157,17 @@ def measure(args, work):
         cpu = next((s.split(':', 1)[1].strip() for s in Path('/proc/cpuinfo').read_text().splitlines()
                     if s.startswith('model name')), cpu)
     results = []
-    for binary in binaries:
+    for index, binary in enumerate(binaries):
         version = subprocess.check_output([binary, '--version'], cwd=work, env=env,
                                           timeout=10, text=True).strip()
-        if any(r['version'] == version for r in results):
+        result = dict(version=version, sha256=digest(binary), size=binary.stat().st_size, rounds=[])
+        if args.candidate and index == len(binaries) - 1:
+            if any(r['sha256'] == result['sha256'] for r in results):
+                raise ValueError('Unreleased binary matches a release')
+            result['commit'] = commit
+        elif any(r['version'] == version for r in results):
             raise ValueError(f'Duplicate release: {version}')
-        results.append(dict(version=version, sha256=digest(binary), size=binary.stat().st_size,
-                            rounds=[]))
+        results.append(result)
     signatures = {}
     for n in range(args.rounds):
         pairs = list(zip(binaries, results))
@@ -167,7 +177,7 @@ def measure(args, work):
                 samples = {case: sample(client, case, ids, signatures, args.samples, args.warmup)
                            for case in REQUESTS}
                 result['rounds'].append(samples)
-                print(result['version'], {k: round(statistics.median(v['ns']) / 1e6, 3)
+                print(result.get('commit', result['version']), {k: round(statistics.median(v['ns']) / 1e6, 3)
                                           for k, v in samples.items()}, file=sys.stderr)
     if digest(db) != sha or dataset(db) != (concepts, ids):
         raise ValueError('Database changed during replay')
@@ -181,6 +191,8 @@ def measure(args, work):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', nargs='+', type=Path, help='Executables in chronological order')
+    parser.add_argument('--candidate', nargs=2, metavar=('BINARY', 'COMMIT'),
+                        help='Append one unreleased build identified by its full commit SHA')
     parser.add_argument('--db', type=Path, help='Frozen SQLite copy; omit for synthetic RF2')
     parser.add_argument('--dataset', help='Public edition/version label for --db')
     parser.add_argument('--samples', type=int, default=100)

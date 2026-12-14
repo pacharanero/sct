@@ -19,9 +19,17 @@ def summarise(report):
         raise ValueError('Incompatible measurement protocol')
     series = {case: [] for case in REQUESTS}
     versions = []
-    for release in report['releases']:
+    for index, release in enumerate(report['releases']):
         version = release['version'].removeprefix('sct ')
-        if not re.fullmatch(r'\d+\.\d+\.\d+', version) or version in versions:
+        if not re.fullmatch(r'\d+\.\d+\.\d+', version):
+            raise ValueError(f'Invalid version: {version}')
+        if 'commit' in release:
+            commit = release['commit']
+            if (not re.fullmatch(r'[0-9a-f]{40}', commit) or index != len(report['releases']) - 1
+                    or any(r['sha256'] == release['sha256'] for r in report['releases'][:index])):
+                raise ValueError('Expected one distinct unreleased build at the end')
+            version = 'dev ' + commit[:7]
+        elif version in versions:
             raise ValueError(f'Expected a unique release version, got {version}')
         versions.append(version)
         rounds = release['rounds']
@@ -40,6 +48,7 @@ def summarise(report):
 
 
 def chart(report, versions, series):
+    candidate = 'commit' in report['releases'][-1]
     width = max(960, 92 * len(versions) + 110)
     end = width - 68
     teal, orange, ink, muted = '#006967', '#b94a17', '#132f42', '#425d70'
@@ -49,7 +58,7 @@ def chart(report, versions, series):
            '<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->',
            # REUSE-IgnoreEnd
            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} 940" role="img">',
-           '<title>sct serve latency across releases, in milliseconds</title>',
+           '<title>sct serve latency across builds, in milliseconds</title>',
            '<rect width="100%" height="100%" fill="#f5f8fa"/>']
 
     def text(x, y, label, size=16, colour=muted, anchor='start', weight=400):
@@ -57,7 +66,7 @@ def chart(report, versions, series):
                    f'font-family="DejaVu Sans,sans-serif" font-size="{size}" '
                    f'font-weight="{weight}">{escape(label)}</text>')
 
-    text(32, 45, 'sct serve   /   Release latency', 30, ink, weight=700)
+    text(32, 45, 'sct serve   /   Latency over time', 30, ink, weight=700)
     text(32, 78, f'{report["dataset"]}   ·   1 client   ·   warm loopback HTTP   ·   lower is faster')
     text(end - 220, 45, '●  Median', 18, teal, weight=700)
     text(end - 85, 45, '◆  p95', 18, orange, weight=700)
@@ -67,6 +76,8 @@ def chart(report, versions, series):
         base = top + 207
         ceiling = math.ceil(max(p95 for _, p95 in samples) * 2) / 2
         svg.append(f'<rect x="20" y="{top}" width="{width-40}" height="245" rx="12" fill="white"/>')
+        if candidate:
+            svg.append(f'<rect x="{end-46}" y="{top+49}" width="92" height="191" rx="8" fill="#e4f3f2"/>')
         text(40, top+33, title, 21, ink, weight=700)
         text(end, top+33, f'Median   {samples[0][0]:.3f} → {samples[-1][0]:.3f} ms',
              18, teal, 'end', 700)
@@ -75,7 +86,10 @@ def chart(report, versions, series):
             text(72, y+5, f'{ceiling*i/4:g}', 14, muted, 'end')
             svg.append(f'<path d="M84 {y}H{end}" stroke="#dbe4eb"/>')
         for x, version in zip(xs, versions):
-            text(x, base+25, version, 15, muted, 'middle')
+            if version.startswith('dev '):
+                text(x, base+25, 'Unreleased', 13, teal, 'middle', 700)
+            else:
+                text(x, base+25, version, 15, muted, 'middle')
         for index, colour in [(1, orange), (0, teal)]:
             points = [(x, base - pair[index] / ceiling * 144) for x, pair in zip(xs, samples)]
             path = ' '.join(f'{x:.1f},{y:.1f}' for x, y in points)
@@ -84,15 +98,19 @@ def chart(report, versions, series):
             for x, y in points:
                 shape = '<path d="M0 -6L6 0 0 6 -6 0Z"/>' if index else '<circle r="5"/>'
                 svg.append(f'<g transform="translate({x:.1f},{y:.1f})" fill="{colour}">{shape}</g>')
-    text(32, 899, f'{report["rounds"]} rounds × {report["samples"]} requests per operation and release   ·   {report["warmup"]} warm-ups per round')
-    text(32, 924, 'Milliseconds, independent scales   ·   Equal spacing by release   ·   ' + report['measured'][:10])
+    text(32, 899, f'{report["rounds"]} rounds × {report["samples"]} requests per operation and build   ·   {report["warmup"]} warm-ups per round')
+    text(32, 924, 'Milliseconds, independent scales   ·   Equal spacing by build   ·   ' + report['measured'][:10])
+    if candidate:
+        text(end, 924, 'Unreleased: ' + versions[-1][4:], 16, teal, 'end', 700)
     return '\n'.join(svg + ['</svg>', ''])
 
 
 def table(versions, series):
-    yield '| Release | Lookup | Subsumption | Expansion |'
+    yield '| Build | Lookup | Subsumption | Expansion |'
     yield '|---|---:|---:|---:|'
     for i, v in enumerate(versions):
+        if v.startswith('dev '):
+            v = f'Unreleased `{v[4:]}`'
         cells = [f'{s[i][0]:.3f} / {s[i][1]:.3f}' for s in series.values()]
         yield f'| {v} | ' + ' | '.join(cells) + ' |'
 
