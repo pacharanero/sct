@@ -126,8 +126,6 @@ struct AppState {
     pool: Arc<Workers>,
     /// Immutable release metadata loaded once when the pool opens.
     release_version: Option<Arc<str>>,
-    /// TCT capability validated once when the read-only pool opens.
-    tct_available: bool,
     impl_url: Arc<String>,
     registry: Arc<ValueSetRegistry>,
     translate_available: bool,
@@ -334,7 +332,6 @@ fn serve_configured_listener(
     let pool_size = resolve_pool_size(pool_size);
     let pool = ConnectionPool::open(&db, pool_size, POOL_CACHE_KIB)
         .with_context(|| format!("opening connection pool for {}", db.display()))?;
-    let tct_available = pool.with(|conn| crate::ecl::eval::has_tct(conn))?;
     if !pool.with(has_active_index)? {
         eprintln!("note: no index on concepts(active, id); active-only expansions may be slow. Rebuild from NDJSON with `sct sqlite` to add idx_concepts_active_id.");
     }
@@ -345,7 +342,6 @@ fn serve_configured_listener(
         translate_available,
         pool: pool.into_workers()?,
         release_version,
-        tct_available,
         impl_url: Arc::new(impl_url),
         registry: Arc::new(registry),
         fst: fst_index,
@@ -945,15 +941,14 @@ async fn subsumes(
         ));
     };
     let version = param(&params, "version").map(str::to_string);
-    let tct_available = st.tct_available;
     let loaded_version = st.release_version.clone();
-    run_db(&st, move |c| {
+    run_db_with_schema(&st, move |c, schema| {
         ops::check_lookup_version_against(
             loaded_version.as_deref(),
             "version",
             version.as_deref(),
         )?;
-        ops::subsumes_with_tct(c, &a, &b, tct_available)
+        ops::subsumes_with_schema(c, schema, &a, &b)
     })
     .await
 }
@@ -1521,7 +1516,6 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
         )));
     }
     let registry = st.registry.clone();
-    let tct_available = st.tct_available;
     let release_version = st.release_version.clone();
     let include_inactive_by_default = st.expansion.include_inactive_by_default;
     // One deadline for the whole batch (one HTTP request, one 30s budget) -
@@ -1553,7 +1547,6 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
                             method,
                             url,
                             deadline,
-                            tct_available,
                             release_version.as_deref(),
                             include_inactive_by_default,
                         )
@@ -1580,7 +1573,6 @@ fn run_operation(
     method: &str,
     url: &str,
     deadline: Instant,
-    tct_available: bool,
     release_version: Option<&str>,
     include_inactive_by_default: bool,
 ) -> (u16, serde_json::Value) {
@@ -1684,7 +1676,7 @@ fn run_operation(
                     "version",
                     param(&params, "version"),
                 )
-                .and_then(|()| ops::subsumes_with_tct(conn, a, b, tct_available)),
+                .and_then(|()| ops::subsumes_with_schema(conn, schema, a, b)),
                 _ => Err(FhirError::invalid(
                     "missing required parameters 'codeA' and 'codeB'".to_string(),
                 )),
@@ -4509,7 +4501,6 @@ mod tests {
                 "GET",
                 url,
                 expired,
-                false,
                 None,
                 false,
             );
@@ -4531,7 +4522,6 @@ mod tests {
                 .into_workers()
                 .unwrap(),
             release_version: None,
-            tct_available: false,
             impl_url: Arc::new(String::new()),
             registry: Arc::new(ValueSetRegistry::default()),
             translate_available: false,

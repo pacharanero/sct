@@ -596,6 +596,21 @@ pub fn subsumes(conn: &Connection, code_a: &str, code_b: &str) -> Result<Value, 
     subsumption_response(crate::sdk::query_subsumption(conn, code_a, code_b))
 }
 
+/// Use only the structural checks cached for this connection. Another writer
+/// may have invalidated or rebuilt the closure since the previous request.
+pub(super) fn subsumes_with_schema(
+    conn: &Connection,
+    schema: &mut crate::ecl::eval::TctSchema,
+    code_a: &str,
+    code_b: &str,
+) -> Result<Value, FhirError> {
+    let snapshot = crate::ecl::eval::ReadSnapshot::begin(conn).map_err(classify_ecl_error)?;
+    let usable = schema.usable(&snapshot).map_err(classify_ecl_error)?;
+    subsumes_with_tct(conn, code_a, code_b, usable)
+}
+
+/// Low-level operation for callers that have verified `tct` in their current
+/// read snapshot. Use [`subsumes`] when no such snapshot is held.
 pub fn subsumes_with_tct(
     conn: &Connection,
     code_a: &str,

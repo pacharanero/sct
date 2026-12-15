@@ -46,7 +46,6 @@ Human-led stages. See [design gates and acceptance tests](refset-discovery.md) a
 
 ## Assurance, documentation, and evidence
 
-- [ ] `R120` Before release, make direct and batch FHIR `$subsumes` check closure validity in the same SQLite read snapshot as the relationship query. After a second connection removes a synthetic IS-A edge, both routes still report the old relationship while `$expand` and `$validate-code` reflect the edit. Test invalidation, recursive fallback and a subsequent rebuild without restarting the server.
 - [ ] `R106a` Test the [read-only sidecar policy](named-guarantees.md#1-read-only-database-queries) selected in [Q3](queries.md#q3) across CLI, SDK and FHIR, including concurrent writers, live WAL visibility and read-only directories.
 - [ ] `R98` Define reproducible artefact identity and transformation versions separately from build events. Compare synthetic rebuilds across paths, times and platforms without assuming identical SQLite bytes.
 - [~] `R99` Extend [named guarantees](named-guarantees.md) to every promised command and format. Test hostile HOME/XDG, config and terminal conditions and unexpected writes with isolated child processes.

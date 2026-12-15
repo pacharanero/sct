@@ -708,14 +708,48 @@ fn pooled_membership_rechecks_external_hierarchy_and_schema_changes() {
         let response: Value = serde_json::from_str(&get_with_retry(&url)).unwrap();
         param_bool(&response, "result").unwrap()
     };
-    assert!(member());
-    assert!(member());
+    let check_hierarchy = |expected: bool| {
+        let outcomes = if expected {
+            ["subsumes", "subsumed-by"]
+        } else {
+            ["not-subsumed"; 2]
+        };
+        let base = format!("http://127.0.0.1:{port}");
+        let urls = [
+            "CodeSystem/$subsumes?codeA=73211009&codeB=46635009",
+            "CodeSystem/$subsumes?codeA=46635009&codeB=73211009",
+        ];
+        for (url, outcome) in urls.iter().zip(outcomes) {
+            let response: Value =
+                serde_json::from_str(&get_with_retry(&format!("{base}/{url}"))).unwrap();
+            assert_eq!(param_code(&response, "outcome"), Some(outcome), "{url}");
+        }
+        let batch = serde_json::json!({"resourceType":"Bundle", "type":"batch",
+            "entry": urls.map(|url| serde_json::json!({"request":{"method":"GET","url":url}}))
+        });
+        let body = ureq::post(format!("{base}/"))
+            .header("Content-Type", "application/fhir+json")
+            .send(batch.to_string())
+            .unwrap()
+            .into_body()
+            .read_to_string()
+            .unwrap();
+        let response: Value = serde_json::from_str(&body).unwrap();
+        for (i, outcome) in outcomes.iter().enumerate() {
+            let entry = &response["entry"][i];
+            assert_eq!(entry["response"]["status"], "200");
+            assert_eq!(param_code(&entry["resource"], "outcome"), Some(*outcome));
+        }
+        assert_eq!(member(), expected);
+    };
+    check_hierarchy(true);
+    check_hierarchy(true);
 
     // Ordinary writes do not change SQLite's schema version. The completion
     // marker must still force a recursive read instead of the stale closure.
     let delete = "DELETE FROM concept_isa WHERE child_id='46635009' AND parent_id='73211009'";
     assert_eq!(writer.execute(delete, []).unwrap(), 1);
-    assert!(!member());
+    check_hierarchy(false);
     writer
         .execute(
             "INSERT INTO concept_isa(child_id,parent_id) VALUES ('46635009','73211009')",
@@ -723,7 +757,7 @@ fn pooled_membership_rechecks_external_hierarchy_and_schema_changes() {
         )
         .unwrap();
     sct_rs::commands::tct::build(&mut writer, false).unwrap();
-    assert!(member());
+    check_hierarchy(true);
 
     // With a missing trigger, DDL is the only signal: the stale closure
     // continues to claim it is complete after deletion of the source edge.
@@ -736,7 +770,7 @@ fn pooled_membership_rechecks_external_hierarchy_and_schema_changes() {
         .unwrap()
         .exists([])
         .unwrap());
-    assert!(!member());
+    check_hierarchy(false);
 }
 
 #[test]

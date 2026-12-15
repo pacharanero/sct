@@ -399,7 +399,7 @@ fn eval_op(
 /// Structural evidence for one pooled connection. SQLite changes the schema
 /// cookie on DDL, but ordinary writes can invalidate the closure without
 /// touching the schema. Always read its completion marker in the same
-/// snapshot as the membership query, even on a cache hit.
+/// snapshot as the hierarchy query, even on a cache hit.
 #[cfg(feature = "serve")]
 #[derive(Default)]
 pub(crate) struct TctSchema {
@@ -408,7 +408,7 @@ pub(crate) struct TctSchema {
 
 #[cfg(feature = "serve")]
 impl TctSchema {
-    fn usable(&mut self, snapshot: &ReadSnapshot<'_>) -> Result<bool> {
+    pub(crate) fn usable(&mut self, snapshot: &ReadSnapshot<'_>) -> Result<bool> {
         let conn = snapshot.conn;
         let version = conn
             .prepare_cached("PRAGMA main.schema_version")?

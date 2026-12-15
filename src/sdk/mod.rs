@@ -1468,9 +1468,8 @@ fn query_subsumption_inner(
         require_concept(conn, left)?;
         return Ok(Subsumption::Equivalent);
     }
-    // The server has already verified the closure table for its read-only
-    // pool. One SQLite statement below provides a consistent snapshot. The
-    // SDK probe and recursive fallback still need a multi-statement snapshot.
+    // The server holds the snapshot in which it verified the closure. The
+    // SDK probe and recursive fallback also need a multi-statement snapshot.
     let _snapshot = if known_tct == Some(true) {
         None
     } else {

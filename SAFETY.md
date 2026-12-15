@@ -85,7 +85,7 @@ For FHIR text-filter expansions, a filter exceeding the server's match limit is 
 
 For SCT-H02, `membership_matches_bounded_ecl_for_simple_and_compound_sets` in `tests/serve.rs` compares FHIR point membership with full ECL evaluation on the synthetic release, with and without a closure. `expansion_totals_match_across_page_boundaries` checks ordered membership and totals including zero-count and out-of-range pages. These checks cover implementation consistency, not clinical suitability.
 
-`pooled_membership_rechecks_external_hierarchy_and_schema_changes` exercises a warm HTTP connection pool while another connection edits the source hierarchy, rebuilds the closure and drops an invalidation trigger. Simple ECL membership reuses structural checks only for the same connection and SQLite schema version. Each read snapshot still checks the closure completion marker before using indexed membership.
+`pooled_membership_rechecks_external_hierarchy_and_schema_changes` exercises a warm HTTP connection pool while another connection edits the source hierarchy, rebuilds the closure and drops an invalidation trigger. Direct and batch subsumption in both directions must agree with simple ECL membership. Structural checks are reused only for the same connection and SQLite schema version. Each read snapshot still checks the closure completion marker before using the index.
 
 `validation_reads_designations_only_for_a_supplied_display` checks preferred terms, fully specified names, synonyms and mismatches for installed CodeSystem, stored ValueSet and ECL validation. A malformed synonym list fails a supplied display check with a server error. Successful code-only validation does not establish the integrity of unused designations.
 
