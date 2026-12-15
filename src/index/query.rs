@@ -561,6 +561,36 @@ fn intersect_sorted(a: &[u64], b: &[u64]) -> Vec<u64> {
 mod tests {
     use super::*;
 
+    /// Every non-empty final-word prefix is contained in the range for its
+    /// first Unicode scalar. Check all such ranges without emitting any keys.
+    #[test]
+    #[ignore = "requires a local index in SCT_AUDIT_FST"]
+    fn final_word_prefix_coverage() -> Result<()> {
+        let path =
+            std::env::var_os("SCT_AUDIT_FST").context("set SCT_AUDIT_FST to a local index")?;
+        let index = Index::open(Path::new(&path))?;
+        let mut widths = HashMap::<char, usize>::new();
+        let mut stream = index.words.stream();
+        while let Some((key, _)) = stream.next() {
+            let first = std::str::from_utf8(key)?
+                .chars()
+                .next()
+                .context("empty word")?;
+            *widths.entry(first).or_default() += 1;
+        }
+        let widest = widths.values().max().context("empty word index")?;
+        eprintln!(
+            "{} words; {} initial characters; widest prefix {widest}; visit cap {STREAM_VISIT_CAP}",
+            index.words.len(),
+            widths.len()
+        );
+        anyhow::ensure!(
+            *widest <= STREAM_VISIT_CAP,
+            "some prefixes exceed the cap; compare postings before inferring concept misses"
+        );
+        Ok(())
+    }
+
     #[test]
     fn intersect_basic() {
         assert_eq!(
