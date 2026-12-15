@@ -5,6 +5,224 @@ All notable changes to `sct` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Releases are grouped from commit messages by [git-cliff](https://git-cliff.org).
 
+## [0.31.0] - 2026-12-15
+
+### Bug fixes
+
+- **serve**: Bound work and refuse incomplete expansions ([b597d6d](https://github.com/pacharanero/sct/commit/b597d6d0cdccb9e8628e19eb51c22ce92ac12e4c))
+
+- **serve**: Protect batch capacity and index expansions ([149ac98](https://github.com/pacharanero/sct/commit/149ac98560bb28ca20d294c10b9815f79a3d44e6))
+
+- **serve**: Honour explicit coding versions under whole-system wildcards ([9318b80](https://github.com/pacharanero/sct/commit/9318b80615de213fe0bdee76888f75b6a5e9aee5))
+
+- **serve**: Validate all CodeableConcept entries and retain indexed issues ([92c49d1](https://github.com/pacharanero/sct/commit/92c49d1ece057b5f10be6bc586642f9a3661c7ff))
+
+- **serve**: Return indexed validation outcomes for unknown systems and codes ([a618e1e](https://github.com/pacharanero/sct/commit/a618e1e61c62c9158d8825468b11229180c7c86d))
+
+- **serve**: Keep missing dependencies out of membership decisions ([047d6ef](https://github.com/pacharanero/sct/commit/047d6efe90f4410fbf1ec47cdaf9a6c1bc7f56fb))
+
+- **serve**: Distinguish missing translations and incorrect displays ([217a5cf](https://github.com/pacharanero/sct/commit/217a5cf4a2a700592fa773d3e9d2f941764880f7))
+
+- **serve**: Refuse incomplete unpaged expansions and expose definitions ([0f997ea](https://github.com/pacharanero/sct/commit/0f997ea011f45231f31b21053294a3d419a6e1e0))
+
+- **serve**: Preserve deprecation markers and inactive validation issues ([c4adfca](https://github.com/pacharanero/sct/commit/c4adfca8bd2985104ee6f2ed9f98cb8c8e044851))
+
+- **serve**: Encode expansion properties with HL7 R4 cross-version extensions ([e7d9dfe](https://github.com/pacharanero/sct/commit/e7d9dfe441a7f9eb883cf0fc8a8193d375781816))
+
+- **serve**: Order repeated codes by numeric version before paging ([3ee83d6](https://github.com/pacharanero/sct/commit/3ee83d622f13acbe471755c291f81c7c1a3bb0ef))
+
+- **serve**: Preserve strict language, provenance and hierarchy in expansions ([a239757](https://github.com/pacharanero/sct/commit/a2397571df24d3cb463ac65f511b7535ceb802b9))
+
+- **serve**: Preserve withdrawn designations and diagnose supplement misuse ([1f4284f](https://github.com/pacharanero/sct/commit/1f4284f65afedada9fdb48eb13d179b3db38c9c5))
+
+- **serve**: Advertise supported request-local expansion controls ([d0e086d](https://github.com/pacharanero/sct/commit/d0e086d46a59790fcf8152e7f2bec33ebecd6bb4))
+
+- **serve**: Validate supplied alternate systems outside ValueSet membership ([ce5ef92](https://github.com/pacharanero/sct/commit/ce5ef92e8ddc1b91d2db349607a90f0a145a9402))
+
+- **serve**: Keep unknown fragment membership indeterminate across validation paths ([3484bd0](https://github.com/pacharanero/sct/commit/3484bd00d319f3c6626a251ebb0a2642d7f27cf5))
+
+- **serve**: Enforce exact SNOMED version pins on inline ValueSet operations ([145018b](https://github.com/pacharanero/sct/commit/145018b3afcfe02040b736165e341fd650b79727))
+
+- **serve**: Identify the verified SNOMED release in pinned inline results ([0d32941](https://github.com/pacharanero/sct/commit/0d329417ed88ae98b61e3e5534130e02771411d4))
+
+- **serve**: Identify pinned SNOMED expansions and report their scope across pages ([f75cb1a](https://github.com/pacharanero/sct/commit/f75cb1a46996c32ff41a42af96b433fceec29208))
+
+- **serve**: Reject ambiguous inline ECL and align hierarchy and association membership ([fda01db](https://github.com/pacharanero/sct/commit/fda01db019f96679086a65b32118731097e23e09))
+
+- **serve**: Separate inline ECL membership failures from preferred displays ([df5c0e8](https://github.com/pacharanero/sct/commit/df5c0e8c604e56d8d44a32d5d5558843005d72dd))
+
+- **serve**: Resolve request-local R4 imports, release differences and expansion annotations ([73ec84b](https://github.com/pacharanero/sct/commit/73ec84bce976399c3b48844505f40274b544eced))
+
+- **serve**: Recheck subsumption in each hierarchy snapshot ([8b99738](https://github.com/pacharanero/sct/commit/8b997388ce634e8a47915369a45d8aaa02931682))
+
+### CI
+
+- Gate protected main on RustSec and align contributor tooling (HS-1 to HS-5) ([24d52be](https://github.com/pacharanero/sct/commit/24d52be62044feb9783468f21b85e0aace4a216a))
+
+### CI / dependencies
+
+- **deps**: Update SQLite, CLI and CI dependencies ([ac8c729](https://github.com/pacharanero/sct/commit/ac8c729060fe8a62486b420b93b137c99967a114))
+
+- **deps**: Bump the routine-minor-and-patch group across 2 directories with 8 updates ([#198](https://github.com/pacharanero/sct/issues/198)) ([aa90cf7](https://github.com/pacharanero/sct/commit/aa90cf7f8141567236a06dc64106feb65c616357))
+
+- **deps**: Bump taiki-e/install-action ([#197](https://github.com/pacharanero/sct/issues/197)) ([9683668](https://github.com/pacharanero/sct/commit/9683668e652f825c9a911a5f2c5f336db9ca7cf1))
+
+- **deps**: Bump taiki-e/install-action ([#199](https://github.com/pacharanero/sct/issues/199)) ([b1e95f3](https://github.com/pacharanero/sct/commit/b1e95f3c11402a0d003acc40c4bdce8301cf693f))
+
+- **deps**: Bump the routine-minor-and-patch group across 2 directories with 2 updates ([#200](https://github.com/pacharanero/sct/issues/200)) ([26dd6e5](https://github.com/pacharanero/sct/commit/26dd6e5efec5228388439ca99044087cb7bf4d6c))
+
+- **deps**: Update install-action for coverage and zizmor ([#211](https://github.com/pacharanero/sct/issues/211)) ([dae41ac](https://github.com/pacharanero/sct/commit/dae41ac972e57d56051569d391e8ec3bdf0b14c5))
+
+- **deps**: Update Rust dependencies and supply AWS-LC for Nix ([#210](https://github.com/pacharanero/sct/issues/210)) ([5b70d49](https://github.com/pacharanero/sct/commit/5b70d49d68e142de9ab05253164a446d76e50e3e))
+
+- **deps**: Replace yanked lockfile entries before release ([8c33e69](https://github.com/pacharanero/sct/commit/8c33e690a8fdfe1abd44acfd12251b7ae9a9b0a9))
+
+### Chores
+
+- Integrate the SQLite provenance regression test from main ([4686065](https://github.com/pacharanero/sct/commit/46860651beb5de6df193a34813e49253fc597257))
+
+### Documentation
+
+- **roadmap**: Queue bounded provenance assurance tasks ([4929663](https://github.com/pacharanero/sct/commit/49296631ccd4e2ce8ad15c9fdef34380058f8887))
+
+- **assurance**: Correct Arrow provenance evidence inventory ([#190](https://github.com/pacharanero/sct/issues/190)) ([291f9df](https://github.com/pacharanero/sct/commit/291f9dfb5546e18d2e933436c1078bfa5d82c29a))
+
+- Add a favicon variant of the sct mark without the pipe bars ([#201](https://github.com/pacharanero/sct/issues/201)) ([cef83b4](https://github.com/pacharanero/sct/commit/cef83b4d674d31991ac4538442385e6096e91c67))
+
+- **roadmap**: Record demand gate for an R interface ([#202](https://github.com/pacharanero/sct/issues/202)) ([1a3578a](https://github.com/pacharanero/sct/commit/1a3578a7765743351f5a57b611c4430ff337900f))
+
+- **roadmap**: Queue three overnight assurance tasks ([#203](https://github.com/pacharanero/sct/issues/203)) ([9e65d90](https://github.com/pacharanero/sct/commit/9e65d909decd819b687681db0e48d1a053478e5f))
+
+- **nightly**: Suggest bounded work when the queue is empty ([#204](https://github.com/pacharanero/sct/issues/204)) ([8f0a7bc](https://github.com/pacharanero/sct/commit/8f0a7bccf5d71bdce8aa4da182a90216f5829536))
+
+- **roadmap**: Trim completed work and schedule monthly house-style reviews ([6e04f8d](https://github.com/pacharanero/sct/commit/6e04f8d9a82556909cc9ca2b1421100e74194d92))
+
+- **governance**: Confirm OHTF donation and propose sct after greenbook ([d2f5fe2](https://github.com/pacharanero/sct/commit/d2f5fe297a380243e9e1856d3d06aebc56e02641))
+
+- Identify the SNOMED snapshot and licence for HL7 ecosystem 1.9.3 ([e98daa2](https://github.com/pacharanero/sct/commit/e98daa2f24cc6c7a822e87ed883c61c284bdb52f))
+
+- **serve**: Explain clinical risks and server differences for fragment validation ([fdf1137](https://github.com/pacharanero/sct/commit/fdf113779218c74fdc542803622ef8247dee86b5))
+
+- Record private SNOMED test authorisation and request-level blockers ([b0e9e8b](https://github.com/pacharanero/sct/commit/b0e9e8b45175552b8c62071abba52e30afe15ce3))
+
+- **benchmarks**: Replay ten releases alongside the unreleased serve build ([d9e04c8](https://github.com/pacharanero/sct/commit/d9e04c8aefb1aa9ac17c1a4623195c938efb0e96))
+
+- **roadmap**: Prioritise subsumption correctness and defer SQLite experiments ([5773a95](https://github.com/pacharanero/sct/commit/5773a953a122de6f481dbbc190a664e43e245f23))
+
+### Features
+
+- **search**: Match a partial final word in typeahead ([6f8f234](https://github.com/pacharanero/sct/commit/6f8f234d8717d37ee741a8ba5c2944c9661f71b4))
+
+- **bench**: Replay historical FHIR releases and chart warm latency ([45a5da3](https://github.com/pacharanero/sct/commit/45a5da30fcdb9bd2bb343e9bb6b4c13870476e9d))
+
+- **serve**: Support structured R4 codings and improve discovery (R116) ([7a940ef](https://github.com/pacharanero/sct/commit/7a940efc2965d5e3e2e2b427e3f432afa13b9ff2))
+
+- **serve**: Validate ordered ValueSet batches and support ecosystem wire types ([f20014a](https://github.com/pacharanero/sct/commit/f20014ae1c6d92e24efbfb46090bc28c9419d5b8))
+
+- **serve**: Expand and validate request-local terminology (R117) ([b858a83](https://github.com/pacharanero/sct/commit/b858a83f906b9021dcb9c8d48e9cf6be89ed1753))
+
+- **serve**: Compose request-local ValueSets across systems and languages (R117) ([5926deb](https://github.com/pacharanero/sct/commit/5926deb547b2f8abafc0dc33f40e7e7e6f35ef62))
+
+- **serve**: Validate versioned codings and expand selectable concepts (R17f) ([071eddb](https://github.com/pacharanero/sct/commit/071eddb38d8cb3b18aa879e8225b660d37266439))
+
+- **serve**: Report terminology version failures and resolve display preferences (R17f) ([2466185](https://github.com/pacharanero/sct/commit/24661857be371cee6cd487101fec30a91451c2c1))
+
+- **serve**: Apply explicit versionsMatch to unions and exclusions ([8b7fc9c](https://github.com/pacharanero/sct/commit/8b7fc9c8df783681d0450c1a73becb00e5f814f4))
+
+- **serve**: Distinguish deprecated members from terminology status warnings ([0647365](https://github.com/pacharanero/sct/commit/06473656561dab6e357ebfa4ceb1a46ef309333f))
+
+- **serve**: Apply version-bound supplements and project scalar properties ([c5b9ea5](https://github.com/pacharanero/sct/commit/c5b9ea582ea3c2e15b00e6160b699f0093abd399))
+
+- **serve**: Search request-local expansions before paging (R17f) ([75f9753](https://github.com/pacharanero/sct/commit/75f975345e2750cdb991a11baca7c6c1060280cf))
+
+- **serve**: Resolve case-insensitive ASCII codes without losing submitted spelling ([3a1a4f4](https://github.com/pacharanero/sct/commit/3a1a4f447f60a0648c5bec78664491f039e9dfdb))
+
+- **serve**: Infer unambiguous systems and honour request-local validation controls ([c21a352](https://github.com/pacharanero/sct/commit/c21a3525bb3b073445ad70f0fd26f765ab8d8e7e))
+
+- **serve**: Add bounded whole-value filters and indexed constraint errors ([72fea44](https://github.com/pacharanero/sct/commit/72fea447fbc7623080553054b0f7b7b861370d04))
+
+- **serve**: Look up and validate supplied CodeSystems directly ([157570b](https://github.com/pacharanero/sct/commit/157570bae207191abddcb803f38cafccd9fb1a8e))
+
+- **serve**: Scope contained ValueSet references to the owning definition ([27e0447](https://github.com/pacharanero/sct/commit/27e0447df67b70459d67fc4c213e34ca6fcdb229))
+
+- **serve**: Translate scoped request-local ConceptMap edges in either direction ([87ab480](https://github.com/pacharanero/sct/commit/87ab48074e6768033ca9a0b02d8a3ab0f5e21ab5))
+
+- **serve**: Validate known fragment members and flag indeterminate codes ([ce7f65c](https://github.com/pacharanero/sct/commit/ce7f65ce320047423a491c381c6a0a57e3a90869))
+
+- **serve**: Report ambiguous codings and support explicit membership-only checks ([c24eb83](https://github.com/pacharanero/sct/commit/c24eb83da2bc1e637ede26a215a334565c8574e0))
+
+- **serve**: Allow historical expansions with explicit inactive markers ([ba9cb1d](https://github.com/pacharanero/sct/commit/ba9cb1dc68369778cd64d8c632f0fff7205e5aad))
+
+- **serve**: Bound maximum-size expansion requests by server page limits ([ed7f845](https://github.com/pacharanero/sct/commit/ed7f84505df778e8a7610c730ae184795f1c3d7d))
+
+- **ecl**: Evaluate role groups, cardinalities, dotted paths and inclusive direct neighbours ([83e63e8](https://github.com/pacharanero/sct/commit/83e63e8a500be8b7941a3707cc48fc0a0dfa23ab))
+
+- **serve**: Validate bounded post-coordinated SNOMED expressions against ECL ([b404ce3](https://github.com/pacharanero/sct/commit/b404ce3da8674a1c7bd8bdff07bfe48f0af13fcc))
+
+### Other
+
+- Merge main after PR #206 and remove R113 from the streamlined queue
+
+Signed-off-by: Marcus Baw <marcus@marcusbaw.com> ([09cea9d](https://github.com/pacharanero/sct/commit/09cea9de54dc84f6bdaced348510b1edc704a002))
+
+- Merge pull request #207 from pacharanero/perf/serve-ancestor-page
+
+feat(serve): speed up SNOMED expansion and extend FHIR terminology support ([83c465e](https://github.com/pacharanero/sct/commit/83c465e7f943605ce13ef655ea33577271bf8716))
+
+- Merge pull request #209 from pacharanero/feat/terminology-version-outcomes
+
+feat(serve): extend FHIR terminology resolution and SNOMED ECL validation ([deb7b1e](https://github.com/pacharanero/sct/commit/deb7b1ec4aeb33e86e6e81d5e65a0df3cc4cff3f))
+
+- Merge pull request #212 from pacharanero/perf/serve-subsumption-benchmarks
+
+perf(serve): dispatch to SQLite workers and recheck live hierarchy validity ([03c22a1](https://github.com/pacharanero/sct/commit/03c22a19f6b23c84f964cbf30948f13cb75d8ecc))
+
+### Performance
+
+- **serve**: Validate the ancestor hierarchy once per expansion page (R115a) ([aafedfa](https://github.com/pacharanero/sct/commit/aafedfa89ff52d969c0eb5022de0a7431562d493))
+
+- **serve**: Batch expansion reads and probe ECL membership by key (R115b-g) ([513ae91](https://github.com/pacharanero/sct/commit/513ae91c8fdb20552e3a1271d52cf6f4a1856f2e))
+
+- **ecl**: Reuse compiled closure checks without caching their results ([fdcc171](https://github.com/pacharanero/sct/commit/fdcc1711f9a10c2978272475037dd23eb7acf7e6))
+
+- **serve**: Reuse active descendant joins and baseline official HL7 tests ([803a5d0](https://github.com/pacharanero/sct/commit/803a5d091e0ed9dd3f01feed718e43f3bd3947af))
+
+- **sdk**: Resolve indexed subsumption in a single read statement ([f822d9f](https://github.com/pacharanero/sct/commit/f822d9fcdc68295cdc5fe1bef7e1cb27d85d50b7))
+
+- **serve**: Reuse verified closure structure for ECL point membership ([1d35af9](https://github.com/pacharanero/sct/commit/1d35af968d6aed9284dc19d4b126ef7944423a01))
+
+- **serve**: Skip designation decoding for code-only validation ([58a3016](https://github.com/pacharanero/sct/commit/58a3016758eb27f3ba76dbdc3a44149b14b13f7a))
+
+- **serve**: Dispatch database work to connection-owned threads ([ef6312f](https://github.com/pacharanero/sct/commit/ef6312ffcd3a3079de280dd7112402b6d76c12c7))
+
+### Tests
+
+- **provenance**: Assert complete NDJSON header round trip (R109) ([#195](https://github.com/pacharanero/sct/issues/195)) ([cb85d53](https://github.com/pacharanero/sct/commit/cb85d5337a1a2c0492fe9bbbd2830215c9d060c2))
+
+- **provenance**: Assert full Arrow provenance round trip through IPC (R110) ([#196](https://github.com/pacharanero/sct/issues/196)) ([1e8c0f4](https://github.com/pacharanero/sct/commit/1e8c0f455b63538f5ac6c4b953183b7f2a7fb2c8))
+
+- **paths**: Prove database selection precedence with competing artefacts (R112) ([#205](https://github.com/pacharanero/sct/issues/205)) ([b012087](https://github.com/pacharanero/sct/commit/b012087d99c2832e67c2810f58a5db79ee833fbd))
+
+- **cli**: Prove three read commands leave a SQLite fixture unchanged (R113) ([#206](https://github.com/pacharanero/sct/issues/206)) ([b23c3f0](https://github.com/pacharanero/sct/commit/b23c3f08bf5a93c21ea5ce3c006f1f9cdad9a747))
+
+- **serve**: Protect 388 verified HL7 general passes and document selection rules ([6ceca2d](https://github.com/pacharanero/sct/commit/6ceca2d9050ca982282504e00c4d2bf14067c4ad))
+
+- **serve**: Gate all 412 verified HL7 general passes (R17f) ([10dc7b3](https://github.com/pacharanero/sct/commit/10dc7b313db958d8f387508a0594def96c24ef53))
+
+- **serve**: Protect 516 verified HL7 terminology passes (R17f) ([c657788](https://github.com/pacharanero/sct/commit/c6577889b8b21e1abac6a46b2419d0867b06c20d))
+
+- **serve**: Require all 525 verified HL7 general passes ([325e769](https://github.com/pacharanero/sct/commit/325e769550372844a9a3defb60c973e49b0a8711))
+
+- **serve**: Protect all 571 verified HL7 general passes and document coverage ([30d4fb0](https://github.com/pacharanero/sct/commit/30d4fb0ee3275206709c74bbae6c8883d3ad9687))
+
+- **serve**: Gate all 103 pinned SNOMED cases on authorised workstations ([1c9dc95](https://github.com/pacharanero/sct/commit/1c9dc95f93938133adfb6fe14b5087bedd943f1e))
+
+- **python**: Verify role group counts and nested group refusal ([ea35f37](https://github.com/pacharanero/sct/commit/ea35f371faa09765fd87bf677e8d56f9506bd06b))
+
+- **serve**: Guard warm allocations and compare PR latency on one runner ([5bd741a](https://github.com/pacharanero/sct/commit/5bd741a9a8ce43bba80ee26eaf3ec7e313f12117))
+
+- **sqlite**: Prove SQLite restores the full NDJSON provenance header (R114) ([#208](https://github.com/pacharanero/sct/issues/208)) ([5f0e653](https://github.com/pacharanero/sct/commit/5f0e653c893705af3eaa8d415cfaec94cd77d935))
+
 ## [0.30.0] - 2026-11-22
 
 ### Bug fixes
