@@ -12,13 +12,13 @@
 
 ## Terminology capability
 
-- [~] `R14` Evaluate clinical and frequency-aware ranking, partial final-word matches in multi-word queries, and hierarchy and semantic-tag filters. Check exact terms and the remaining embedding profiles before promoting [hybrid search](../docs/commands/search.md) from experimental.
+- [~] `R14` Measure missed matches at the [final-word prefix limit](../docs/commands/sayt.md) and check that ranking changes preserve exact matches. Evaluate clinical and frequency-aware ranking, hierarchy and semantic-tag filters, and the remaining `R15` profiles before promoting [hybrid search](../docs/commands/search.md) from experimental.
 - [~] `R15` Compare remaining profiles, per-synonym max pooling and clinical models on the [guideline corpus](../docs/commands/bench.md#compare-retrieval-strategies) against the [UK 43.0.0 baseline](https://github.com/pacharanero/sct/blob/b012087d99c2832e67c2810f58a5db79ee833fbd/spec/roadmap.md#L51-L53). Report quality by query class, latency, build time, memory, dimensions and Arrow size before changing defaults.
-- [ ] `R28` Parse and pretty-print SCG expressions and RF2 OWL axioms. Show logical definitions in concept views.
+- [~] `R28` Extend [bounded post-coordinated coding support](ecl.md#post-coordinated-codings) to a reusable SCG parser and pretty-printer. Parse and pretty-print RF2 OWL axioms and show logical definitions in concept views.
 - [ ] `R33` Parse and diagram MRCM domain, attribute and range constraints for authoring and post-coordination checks.
 - [ ] `R13` Design codelist v2 for native codes from multiple systems. Specify migration, validation and FHIR export while preserving v1 and `--include-maps` ([Q4](queries.md#q4)). RF2 exchange is a separate decision ([Q17](queries.md#q17)).
 - [~] `R16` Scope the next FHIR R5 addition against a consumer need ([Q5](queries.md#q5)). Defer national syndication.
-- [~] `R117` Extend inline SNOMED ValueSets to combined filters, imports, includes and exclusions. Apply the same recursion limits and membership checks as [request-local composition](../docs/commands/serve.md#request-local-terminology).
+- [~] `R117` Combine ECL filters, imports and explicit include/exclude groups in inline ValueSets against the installed SNOMED release. Match the recursion limits of [request-local composition](../docs/commands/serve.md#request-local-terminology) and verify that expansion and validation agree.
 - [ ] `R118` Route FHIR operations across multiple local releases. Resolve edition/version pins consistently in metadata, lookup, expansion and validation. Refuse ambiguous or missing versions; coordinate historical dates with `R25`.
 - [ ] `R119` Implement `ConceptMap/$closure` with named, versioned client state separate from read-only terminology data. Test initialisation, incremental updates, replay and edition changes.
 - [ ] `R94` Distinguish unavailable inactivation reasons and associations from loaded-but-empty results across SDK, CLI, MCP and FHIR lookup. Keep lookup lenient ([Q2](queries.md#q2)).
@@ -47,18 +47,18 @@ Human-led stages. See [design gates and acceptance tests](refset-discovery.md) a
 ## Assurance, documentation, and evidence
 
 - [ ] `R122` Replace unmaintained `chrono` ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)) and `unsafe-libyaml` via `serde_yaml_ng` ([RUSTSEC-2024-0449](https://rustsec.org/advisories/RUSTSEC-2024-0449.html)). Check timestamp formats, release date parsing, codelist YAML round trips and the public sign-off value type before migrating. Audit all three lockfiles.
-- [ ] `R106a` Test the [read-only sidecar policy](named-guarantees.md#1-read-only-database-queries) selected in [Q3](queries.md#q3) across CLI, SDK and FHIR, including concurrent writers, live WAL visibility and read-only directories.
+- [ ] `R106a` Settle [Q3](queries.md#q3) for fresh WAL databases. Test the [read-only sidecar policy](named-guarantees.md#1-read-only-database-queries) across CLI, SDK and FHIR, including concurrent writers, live WAL visibility and read-only directories.
 - [ ] `R98` Define reproducible artefact identity and transformation versions separately from build events. Compare synthetic rebuilds across paths, times and platforms without assuming identical SQLite bytes.
-- [~] `R99` Extend [named guarantees](named-guarantees.md) to every promised command and format. Test hostile HOME/XDG, config and terminal conditions and unexpected writes with isolated child processes.
+- [~] `R99` Extend [named guarantees](named-guarantees.md#suggested-sequence-for-the-rest-of-r99) to the remaining SQLite readers and output formats. Test config and embedding discovery under hostile HOME/XDG settings, terminal behaviour, unexpected writes and unintended network access in isolated child processes.
 - [ ] `R100` Explain ECL evaluation stages, predicates, bound values, artefact identity and capability requirements. Verify agreement with normal expansion ([Q11](queries.md#q11); [R98-R100 acceptance](ods-inspired-assurance.md)).
 - [~] `R17` Complete independent FHIR conformance evidence through `R17f`.
-  - [~] `R17f` Meet the R4 terminology-server capability requirements and resolve the outstanding metadata comparison. Track the [fragment safety decision](fhir-conformance.md#fragment-validation) separately.
+  - [~] `R17f` Implement mandatory `ConceptMap` read and search before declaring the R4 terminology-server capability. Verify the remaining [CapabilityStatement comparison](fhir-conformance.md#official-terminology-tests). Keep the three [fragment-policy disagreements](fhir-conformance.md#fragment-validation) visible and unknown membership indeterminate.
 
 ### Benchmarks
 
-- [~] `R20` Broaden FHIR scenarios and comparator profiles. Publish reproducible reports under the [evidence and licensing rules](benchmark-runner.md#fairness-and-publication-rules). Keep the runner in-tree until its contracts stabilise across three independently maintained FHIR servers.
+- [~] `R20` Broaden FHIR scenarios and comparator profiles beyond the [single-client replay](../benchmarks/history/README.md). Publish reproducible reports under the [evidence and licensing rules](benchmark-runner.md#fairness-and-publication-rules). Keep the runner in-tree until its contracts stabilise across three independently maintained FHIR servers.
 - [ ] `R48` Build the [typed runner](benchmark-runner.md) for lookup and lexical search across SDK, CLI, `sct serve` and external FHIR. Retain raw samples and environment metadata; generate reports from canonical JSON and fail CI on drift.
-- [ ] `R49` Extend Criterion and runner coverage to FST/FTS, hierarchy, subsumption, ECL, startup and artefact size. Gate named complexity guarantees on generous synthetic-fixture budgets. Fix breaches or explicitly withdraw the guarantee; never reset baselines automatically.
+- [~] `R49` Extend [synthetic allocation budgets](../tests/serve_allocations.rs) to other named complexity guarantees. Complete Criterion and runner coverage for FST/FTS, hierarchy, subsumption, ECL, startup and artefact size. Fix breaches or explicitly withdraw the guarantee; never reset baselines automatically.
 - [ ] `R50` Migrate FHIR comparisons and synthetic conformance CI. Verify capabilities and semantics before timing identical requests; report payload size and per-byte costs where relevant. Fail on unavailable targets.
 - [ ] `R51` Orchestrate `oha`, preserve raw JSON and generate scaling curves. Retire Bash paths only after fixture, failure and report parity.
 - [ ] `R21` After `R51`, publish throughput and latency by concurrency and pool size from a separate client machine.
