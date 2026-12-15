@@ -61,7 +61,7 @@ cargo build --bin sct && benchmarks/conformance-ci.sh
 ```
 
 `benchmarks/fhir-validator-ci.sh` is the separate independent structural gate.
-It captures eight representative responses from the same synthetic fixture,
+It captures ten representative responses from the same synthetic fixture,
 validates them with checksum-pinned FHIR Validator 6.10.4 and an isolated,
 checksum-verified package cache, then rejects errors and warning-baseline drift:
 

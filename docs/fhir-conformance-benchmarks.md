@@ -47,7 +47,7 @@ published HL7 requirement.
 The independent structural gate runs separately from the repository regression
 suite. It downloads the Validator and its complete package graph by immutable
 coordinate and SHA-256, extracts the packages into an isolated cache, disables
-HTTP access during validation, and checks eight representative responses. It
+HTTP access during validation, and checks ten representative responses. It
 fails on structural errors and on any change to the reviewed warning baseline:
 
 ```bash

@@ -209,14 +209,19 @@ pub fn capability_statement(
             ],
         }),
     ];
+    let search: Vec<_> = super::conceptmaps::SEARCH
+        .iter()
+        .map(|(name, kind)| json!({"name":name,"type":kind}))
+        .collect();
+    let mut maps = json!({
+        "type":"ConceptMap",
+        "interaction":[{"code":"read"},{"code":"search-type"}],
+        "searchParam":search,
+    });
     if translate_available {
-        resources.push(json!({
-            "type": "ConceptMap",
-            "operation": [
-                { "name": "translate", "definition": "http://hl7.org/fhir/OperationDefinition/ConceptMap-translate" },
-            ],
-        }));
+        maps["operation"] = json!([{"name":"translate","definition":"http://hl7.org/fhir/OperationDefinition/ConceptMap-translate"}]);
     }
+    resources.push(maps);
 
     let mut software = json!({"name":"sct", "version":software_version});
     // Only a matching release heading is evidence for the software date.

@@ -237,8 +237,8 @@ while IFS=$'\t' read -r filename path expected_resource; do
   ((response_count += 1))
 done < "$FIXTURES/responses.tsv"
 
-[[ "$response_count" -eq 8 ]] || {
-  printf 'error: response manifest must contain exactly eight resources\n' >&2
+[[ "$response_count" -eq 10 ]] || {
+  printf 'error: response manifest must contain exactly ten resources\n' >&2
   exit 1
 }
 

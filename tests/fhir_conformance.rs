@@ -4364,9 +4364,8 @@ const R4_TRANSLATE_PARAMETERS: [&str; 13] = [
 /// this server actually reads, proven by [`concept_map_translate`] mapping
 /// SNOMED CT to ICD-10 and back. `version` reuses the same loaded-release
 /// identity check `$lookup`, both forms of `$validate-code`, and `$subsumes`
-/// already have. `url`/`conceptMap`/`conceptMapVersion` all name or supply a
-/// distinct `ConceptMap` resource this server has no notion of - it holds one
-/// integrated cross-terminology map for the whole loaded release instead.
+/// already have. `url` selects a local simple-map view. Installed maps have
+/// no independent version, and an inline `conceptMap` is unsupported.
 /// `source`/`target` are ValueSet-scoping URIs, not the same thing as
 /// `targetsystem` - previously `target` was silently accepted as an alias for
 /// `targetsystem`, which is wrong per the R4 definition and is now refused
@@ -4382,7 +4381,9 @@ const TRANSLATE_DISPOSITIONS: [(&str, &str, Disposition); 13] = [
     (
         "url",
         "http://example.org/fhir/ConceptMap/some-map",
-        Disposition::Refused,
+        Disposition::Honoured {
+            covered_by: "concept_map_canonical_limits_translation",
+        },
     ),
     (
         "conceptMap",
@@ -4762,6 +4763,14 @@ fn assert_metadata_matches_routed_operations(base: &str, translate_available: bo
         "`ConceptMap/$translate` must be advertised iff the loaded database has a `crossmaps` \
          table (translate_available={translate_available}), not unconditionally"
     );
+    for resource in ["ValueSet", "ConceptMap"] {
+        for code in ["read", "search-type"] {
+            assert!(
+                declares_interaction(&capability, resource, code),
+                "{resource} {code}"
+            );
+        }
+    }
 
     assert!(
         declares_interaction(&capability, "CodeSystem", "read"),
@@ -4826,6 +4835,164 @@ fn metadata_omits_translate_when_no_crossmaps_table() {
     std::mem::forget(dir);
     let base = start_server_on(db);
     assert_metadata_matches_routed_operations(&base, false);
+    let agent = conformance_agent();
+    let (status, bundle) = fhir_request(&agent, "GET", &format!("{base}/ConceptMap"), "");
+    assert_eq!(status, 200);
+    assert_eq!(bundle["total"], 0);
+    assert!(bundle.get("entry").is_none());
+    assert_eq!(get(&format!("{base}/ConceptMap/ctv3-to-snomed")).0, 404);
+}
+
+#[test]
+fn concept_map_search_and_read_preserve_simple_associations() {
+    use serde_json::json;
+    let (_dir, db) = build_db_all();
+    let conn = conn(&db);
+    conn.execute_batch("INSERT INTO crossmaps (source_system,source_code,target_system,target_code,map_refset,map_source,map_group,map_priority)
+        VALUES ('ctv3','X200','snomed','22298006','rf2-simplemap','rf2_simple_map',1,1),
+               ('ctv3','X200','snomed','73211009','rf2-simplemap','rf2_simple_map',1,1),
+               ('read2','sample','snomed','73211009','rf2-simplemap','rf2_simple_map',1,1)").unwrap();
+    let base = start_server_on(db);
+    let agent = conformance_agent();
+    let maps = format!("{base}/ConceptMap");
+    let url = format!("{maps}/ctv3-to-snomed");
+    let fetch = |suffix: &str| fhir_request(&agent, "GET", &format!("{maps}{suffix}"), "");
+    let (status, bundle) = fetch("");
+    assert_eq!(status, 200);
+    assert_eq!(bundle["type"], "searchset");
+    assert_eq!(bundle["link"][0]["url"], maps);
+    assert_eq!(bundle["total"], 2);
+    let entry = &bundle["entry"][0];
+    assert_eq!(entry["fullUrl"], url);
+    let summary = &entry["resource"];
+    assert_eq!(summary["meta"]["tag"][0]["code"], "SUBSETTED");
+    assert!(summary.get("group").is_none());
+    let filters = [
+        "_id=ctv3-to-snomed".into(),
+        "name=cTv".into(),
+        "source-system=http://read.info/ctv3".into(),
+        format!("url={}", urlencode(&url)),
+    ];
+    for filter in filters {
+        let (status, selected) = fetch(&format!(
+            "?{filter}&status=active&target-system=http://snomed.info/sct"
+        ));
+        assert_eq!(status, 200, "{filter}: {selected}");
+        assert_eq!(selected["entry"], json!([entry]));
+    }
+    for query in [
+        "?status=retired",
+        "?_id=read2-to-snomed&name=Ctv",
+        "?target-system=http://read.info/ctv3",
+        "?url=urn:absent",
+    ] {
+        assert_eq!(fetch(query).1["total"], 0, "{query}");
+    }
+    for query in [
+        "?url=",
+        "?name=a&name=b",
+        "?target=urn:vs",
+        "?status=active,retired",
+        "/ctv3-to-snomed?name=x",
+    ] {
+        let (status, body) = fetch(query);
+        assert_eq!(status, 400, "{query}: {body}");
+        assert_eq!(body["resourceType"], "OperationOutcome");
+    }
+    let (status, map) = fetch("/ctv3-to-snomed");
+    assert_eq!(status, 200);
+    for k in ["resourceType", "url", "name", "status", "id"] {
+        assert_eq!(map[k], summary[k]);
+    }
+    assert_eq!(map["url"], url);
+    assert!(map.get("version").is_none() && map.get("meta").is_none());
+    assert_eq!(
+        map["group"],
+        json!([{"source":"http://read.info/ctv3", "target":"http://snomed.info/sct", "element":[
+            {"code":"C10..","target":[{"code":"73211009","equivalence":"relatedto"}]},
+            {"code":"X200","target":[{"code":"22298006","equivalence":"relatedto"},{"code":"73211009","equivalence":"relatedto"}]}
+        ]}])
+    );
+    assert_eq!(
+        fetch("/read2-to-snomed").1["group"][0]["source"],
+        "http://read.info/readv2"
+    );
+    assert_eq!(fetch("/absent").0, 404);
+    assert_eq!(agent.post(&maps).send_empty().unwrap().status(), 405);
+    assert_eq!(agent.delete(&url).call().unwrap().status(), 405);
+    assert_eq!(agent.put(&url).send_empty().unwrap().status(), 405);
+    assert_eq!(fetch("/ctv3-to-snomed").1, map);
+    conn.execute(
+        "UPDATE crossmaps SET active=0 WHERE source_system='ctv3'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(fetch("/ctv3-to-snomed").0, 404);
+    assert_eq!(fetch("").1["total"], 1);
+}
+
+#[test]
+fn concept_map_canonical_limits_translation() {
+    use serde_json::json;
+    let (_dir, db) = build_db_all();
+    let conn = conn(&db);
+    conn.execute_batch("INSERT INTO crossmaps (source_system,source_code,target_system,target_code,map_refset,map_source,map_group,map_priority,map_rule)
+        VALUES ('ctv3','X200','snomed','73211009','rf2-simplemap','rf2_simple_map',1,1,'conditional'),
+               ('ctv3','X200','snomed','46635009','other','rf2_extended_map',1,1,NULL),
+               ('read2','X200','snomed','73211009','import','nhs_data_migration_item9',1,1,NULL)").unwrap();
+    let base = start_server_on(db);
+    let agent = conformance_agent();
+    let url = format!("{base}/ConceptMap/ctv3-to-snomed");
+    let (_, map) = fhir_request(&agent, "GET", &url, "");
+    assert_eq!(
+        map["group"][0]["element"][1]["target"],
+        json!([{"code":"22298006","equivalence":"relatedto"}])
+    );
+    assert_eq!(get(&format!("{base}/ConceptMap/read2-to-snomed")).0, 404);
+    let path = format!(
+        "ConceptMap/$translate?system=ctv3&code=X200&targetsystem=snomed&url={}",
+        urlencode(&url)
+    );
+    let get_path = |p: &str| fhir_request(&agent, "GET", &format!("{base}/{p}"), "");
+    let (status, result) = get_path(&path);
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(
+        result["parameter"],
+        json!([{"name":"result","valueBoolean":true},{"name":"match","part":[
+        {"name":"equivalence","valueCode":"relatedto"},
+        {"name":"concept","valueCoding":{"system":"http://snomed.info/sct","code":"22298006"}},
+        {"name":"source","valueUri":url}]}])
+    );
+    let body = json!({"resourceType":"Parameters", "parameter":[{"name":"url","valueUri":url}, {"name":"system","valueUri":"http://read.info/ctv3"},{"name":"code","valueCode":"X200"},{"name":"targetsystem","valueUri":"http://snomed.info/sct"}]});
+    assert_eq!(
+        fhir_request(
+            &agent,
+            "POST",
+            &format!("{base}/ConceptMap/$translate"),
+            &body.to_string()
+        )
+        .1,
+        result
+    );
+    let batch = json!({"resourceType":"Bundle","type":"batch","entry":[{"request":{"method":"GET","url":path}}]});
+    assert_eq!(
+        fhir_request(&agent, "POST", &format!("{base}/"), &batch.to_string()).1["entry"][0]
+            ["resource"],
+        result
+    );
+    assert_eq!(
+        get_path(&path.replace("X200", "missing")).1["parameter"][0]["valueBoolean"],
+        false
+    );
+    assert_eq!(get_path(&format!("{path}-missing")).0, 404);
+    for invalid in [
+        path.replace("system=ctv3", "system=read2"),
+        path.replace("targetsystem=snomed", "targetsystem=icd10"),
+        format!("{path}&conceptMapVersion=1"),
+        format!("{path}&version=1"),
+    ] {
+        assert_eq!(get_path(&invalid).0, 400, "{invalid}");
+    }
 }
 
 fn codes(vs: &Value) -> Vec<String> {

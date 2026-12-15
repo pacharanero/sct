@@ -9,6 +9,7 @@
 //! lives in [`ops`] as pure functions; the handlers here are thin transport.
 
 mod batch_validate;
+mod conceptmaps;
 mod expansion;
 pub use expansion::ExpansionOptions;
 pub mod fhir;
@@ -508,6 +509,8 @@ fn build_router(state: AppState, base: &str) -> Router {
             get(valueset_expand_id).post(valueset_expand_id),
         )
         .route("/ConceptMap/$translate", get(translate).post(translate))
+        .route("/ConceptMap", get(conceptmaps::search))
+        .route("/ConceptMap/{id}", get(conceptmaps::read))
         .route("/autocomplete", get(autocomplete))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn(request_timeout))
@@ -1376,38 +1379,42 @@ async fn translate(
         .await;
     }
     let params = input.params;
-    if let Some(e) = unsupported_translate_input(&params) {
-        return fhir_err(e);
-    }
-    if let Err(e) = validate_operation_values(OperationKind::Translate, &params) {
-        return fhir_err(e);
-    }
-    let Some(code) = param(&params, "code").map(str::to_string) else {
-        return fhir_err(FhirError::invalid(
-            "`code` parameter is required".to_string(),
-        ));
-    };
-    let Some(system) = param(&params, "system").map(str::to_string) else {
-        return fhir_err(FhirError::invalid(
-            "`system` parameter is required".to_string(),
-        ));
-    };
-    let Some(target) = param(&params, "targetsystem").map(str::to_string) else {
-        return fhir_err(FhirError::invalid(
-            "`targetsystem` parameter is required".to_string(),
-        ));
-    };
-    let version = param(&params, "version").map(str::to_string);
+    let base = st.impl_url.clone();
     let loaded_version = st.release_version.clone();
     run_db(&st, move |c| {
-        ops::check_lookup_version_against(
-            loaded_version.as_deref(),
-            "version",
-            version.as_deref(),
-        )?;
-        ops::translate(c, &system, &code, &target)
+        installed_translate(c, &base, loaded_version.as_deref(), &params)
     })
     .await
+}
+
+fn installed_translate(
+    conn: &mut Connection,
+    base: &str,
+    release: Option<&str>,
+    params: &[(String, String)],
+) -> Result<serde_json::Value, FhirError> {
+    if let Some(e) = unsupported_translate_input(params) {
+        return Err(e);
+    }
+    validate_operation_values(OperationKind::Translate, params)?;
+    let required = |key: &str| {
+        param(params, key)
+            .ok_or_else(|| FhirError::invalid(format!("`{key}` parameter is required")))
+    };
+    let code = required("code")?;
+    let system = required("system")?;
+    let target = required("targetsystem")?;
+    let version = param(params, "version");
+    if let Some(url) = param(params, "url") {
+        if version.is_some() {
+            return Err(FhirError::invalid(
+                "no source system version is recorded for this ConceptMap",
+            ));
+        }
+        return conceptmaps::translate(conn, base, url, system, code, target);
+    }
+    ops::check_lookup_version_against(release, "version", version)?;
+    ops::translate(conn, system, code, target)
 }
 
 /// `GET|POST /ValueSet/$validate-code` - is `code` in the ValueSet named by
@@ -1517,6 +1524,7 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
     }
     let registry = st.registry.clone();
     let release_version = st.release_version.clone();
+    let base = st.impl_url.clone();
     let include_inactive_by_default = st.expansion.include_inactive_by_default;
     // One deadline for the whole batch (one HTTP request, one 30s budget) -
     // not recomputed per entry, so entries later in the Bundle don't each get
@@ -1544,6 +1552,7 @@ async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> 
                             conn,
                             schema,
                             &registry,
+                            &base,
                             method,
                             url,
                             deadline,
@@ -1570,6 +1579,7 @@ fn run_operation(
     conn: &mut Connection,
     schema: &mut TctSchema,
     registry: &ValueSetRegistry,
+    base: &str,
     method: &str,
     url: &str,
     deadline: Instant,
@@ -1824,27 +1834,7 @@ fn run_operation(
             if let Err(e) = validate_operation_query(OperationKind::Translate, &params) {
                 return (e.status, e.outcome());
             }
-            if let Some(e) = unsupported_translate_input(&params) {
-                return (e.status, e.outcome());
-            }
-            if let Err(e) = validate_operation_values(OperationKind::Translate, &params) {
-                return (e.status, e.outcome());
-            }
-            match (
-                param(&params, "system"),
-                param(&params, "code"),
-                param(&params, "targetsystem"),
-            ) {
-                (Some(system), Some(code), Some(target)) => ops::check_lookup_version_against(
-                    release_version,
-                    "version",
-                    param(&params, "version"),
-                )
-                .and_then(|()| ops::translate(conn, system, code, target)),
-                _ => Err(FhirError::invalid(
-                    "missing required parameters 'system', 'code', 'targetsystem'".to_string(),
-                )),
-            }
+            installed_translate(conn, base, release_version, &params)
         }
         other => Err(FhirError::not_found(format!(
             "unsupported batch operation path '{other}'"
@@ -1896,6 +1886,15 @@ where
         + Send
         + 'static,
 {
+    run_db_reply(st, f, fhir_ok).await
+}
+
+// Large resources can be encoded directly on their worker without building
+// a second, much larger JSON tree on the async runtime.
+async fn run_db_reply<T: Send + 'static, F>(st: &AppState, f: F, ok: fn(T) -> Response) -> Response
+where
+    F: FnOnce(&mut Connection, &mut TctSchema) -> Result<T, FhirError> + Send + 'static,
+{
     let deadline = request_deadline();
     // Reject overload rather than building an unbounded async wait queue.
     let Ok(slot) = st.db_slots.clone().try_acquire_owned() else {
@@ -1905,7 +1904,7 @@ where
         run_db_blocking(conn, schema, deadline, f)
     });
     match reply.await {
-        Ok(Ok(value)) => fhir_ok(value),
+        Ok(Ok(value)) => ok(value),
         Ok(Err(e)) => fhir_err(e),
         Err(_) => fhir_err(FhirError::exception("database worker failed")),
     }
@@ -1913,14 +1912,14 @@ where
 
 /// Reject expired work before touching the worker's connection. Install the
 /// SQL interrupt guard with the original deadline, including time in queue.
-fn run_db_blocking<F>(
+fn run_db_blocking<T, F>(
     conn: &mut Connection,
     schema: &mut TctSchema,
     deadline: Instant,
     f: F,
-) -> Result<serde_json::Value, FhirError>
+) -> Result<T, FhirError>
 where
-    F: FnOnce(&mut Connection, &mut TctSchema) -> Result<serde_json::Value, FhirError>,
+    F: FnOnce(&mut Connection, &mut TctSchema) -> Result<T, FhirError>,
 {
     if Instant::now() >= deadline {
         return Err(FhirError::timeout(format!(
@@ -3863,10 +3862,7 @@ fn unsupported_vs_validate_code_input(params: &[(String, String)]) -> Option<Fhi
 
 /// Refuse a `ConceptMap/$translate` request this server cannot honour, instead
 /// of quietly answering with different input (roadmap `R17b-translate`).
-/// `url`/`conceptMap`/`conceptMapVersion` all name or supply a distinct,
-/// versioned `ConceptMap` resource; this server has no such notion - it holds
-/// one integrated cross-terminology map derived from the single loaded
-/// release, selected by `system`/`targetsystem` alone. `source`/`target` are
+/// `url` selects an unversioned local simple-map view. `source`/`target` are
 /// ValueSet-scoping URIs (not the same parameter as `targetsystem`, which
 /// names a bare code system) that this server cannot resolve - previously
 /// `target` was silently treated as an alias for `targetsystem`, which is
@@ -3882,13 +3878,7 @@ fn unsupported_translate_input(params: &[(String, String)]) -> Option<FhirError>
             return Some(FhirError::invalid(format!("`{key}` requires tx-resource")));
         }
     }
-    const UNSUPPORTED: [(&str, &str); 8] = [
-        (
-            "url",
-            "this server holds one integrated cross-terminology map for the loaded release \
-             rather than separate ConceptMap resources by canonical URL; supply `system`, \
-             `code`, and `targetsystem` instead",
-        ),
+    const UNSUPPORTED: [(&str, &str); 7] = [
         (
             "conceptMap",
             "an inline ConceptMap resource cannot be honoured; this server only translates \
@@ -3896,8 +3886,7 @@ fn unsupported_translate_input(params: &[(String, String)]) -> Option<FhirError>
         ),
         (
             "conceptMapVersion",
-            "only meaningful alongside `url`, which is not supported; there is no separate \
-             ConceptMap version to pin",
+            "there is no separate installed ConceptMap version to pin",
         ),
         (
             "source",
@@ -4498,6 +4487,7 @@ mod tests {
                 &mut conn,
                 &mut TctSchema::default(),
                 &registry,
+                "http://localhost/fhir",
                 "GET",
                 url,
                 expired,
