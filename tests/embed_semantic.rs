@@ -249,6 +249,10 @@ cases:
     query: sugar diabetes
     expected_ids: ["73211009"]
     classes: [colloquial-language]
+  - id: exact-mi
+    query: Myocardial infarction
+    expected_ids: ["22298006"]
+    classes: [exact-term]
 "#,
     )
     .unwrap();
@@ -266,7 +270,8 @@ cases:
     assert!(output.status.success());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["schema_version"], 1);
-    assert_eq!(report["corpus"]["case_count"], 2);
+    assert_eq!(report["corpus"]["case_count"], 3);
+    assert_eq!(report["metrics_by_class"]["exact-term"]["cases"], 1);
     assert_eq!(report["artifact"]["vector_count"], 24);
     assert_eq!(report["artifact"]["dimensions"], DIM);
     assert_eq!(report["artifact"]["model_digest_verified"], true);
@@ -297,6 +302,18 @@ cases:
     assert!(output.status.success());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["schema_version"], 2);
+    for strategy in ["dense", "lexical", "fuzzy", "hybrid"] {
+        let ranking = &report["comparison"]["strategies"][strategy];
+        let exact = &ranking["metrics_by_class"]["exact-term"];
+        assert_eq!(exact["cases"], 1, "{strategy}");
+        assert_eq!(ranking["cases"][2]["id"], "exact-mi");
+        let rank = ranking["cases"][2]["rank"].as_u64().unwrap();
+        assert_eq!(
+            exact["mean_reciprocal_rank_at_cutoff"],
+            1.0 / rank as f64,
+            "{strategy}"
+        );
+    }
     assert_eq!(
         report["comparison"]["policy"]["method"],
         "weighted-reciprocal-rank-fusion-v1"

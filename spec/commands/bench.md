@@ -10,6 +10,21 @@ Implementation notes where the shipped command resolves something this document 
 - **`--no-provenance` (§3.4).** Withholds edition, release date, and release id - the release identity §3.4 names. Concept count and schema version are retained: they identify no release, and a benchmark without a concept count is not interpretable.
 - **`--pipeline` (§3.1).** Ships as `sct ndjson` → `sct sqlite` → `sct fst build`, each run once. `sct parquet` and `sct tct` are not timed: neither is on the path to a queryable database, and `sct tct` on a full Monolith would dominate the run.
 
+### Exact preferred-term controls (R14/R15)
+
+On 15 December 2026, reran the [guideline corpus and exact-term controls](../../docs/commands/bench.md#exact-term-controls) on UK Monolith 43.0.0. The 67 guideline queries have 47 distinct expected SCTIDs. Each control uses one of those SCTIDs and its preferred term from the matching SQLite database. Both Nomic profiles used 768 dimensions, 843,975 vectors, verified model digests, matching content fingerprints, a cutoff of 100, equal fusion weights and `k = 60`.
+
+| Strategy | Exact top 1 / 47 | Exact top 10 / 47 | Exact MRR | Guideline top 1 / 67 | Guideline top 10 / 67 | Guideline MRR |
+|---|---:|---:|---:|---:|---:|---:|
+| Lexical | 10 | 30 | 0.346 | 6 | 17 | 0.142 |
+| Fuzzy | 46 | 47 | 0.989 | 18 | 23 | 0.292 |
+| Dense Nomic v1.5 | 42 | 47 | 0.940 | 12 | 31 | 0.285 |
+| Dense Nomic v2 MoE | 42 | 46 | 0.931 | 17 | 30 | 0.335 |
+| Hybrid Nomic v1.5 | 35 | 44 | 0.818 | 21 | 31 | 0.383 |
+| Hybrid Nomic v2 MoE | 34 | 42 | 0.785 | 23 | 32 | 0.383 |
+
+In an offline replay, moving candidates with a matching normalised preferred term to the front of the retained hybrid results, preserving order within both groups, raised exact top 1 to 47/47 for both profiles. One control matched two preferred terms. On the guideline corpus no expected rank improved and `kidney-disease` fell from 2 to 3 (v1.5) and 3 to 4 (v2). Review the intended specificity of that query and test ambiguous labels before changing ranking. Keep hybrid experimental. These controls use the same concepts as the guideline corpus and do not establish generalisation.
+
 ## 1. Why
 
 `sct` makes performance claims - "almost ridiculously fast on modern hardware" in the README, a benchmarks page with figures from three machines. A user has no way to check any of that on their own hardware without cloning the repository and running a Bash suite that expects Docker, `oha`, and a comparator server.

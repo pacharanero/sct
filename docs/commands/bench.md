@@ -88,6 +88,12 @@ Dense-only reports retain schema version 1. Comparison reports use schema versio
 - Every retained candidate for every case, including source-native scores where available. Lexical FTS exposes rank rather than a score, so lexical `score` is `null`; scores must not be compared across strategies.
 - Each hybrid candidate's contributing source ranks, so its fused score can be independently checked.
 
+#### Exact-term controls
+
+Can a strategy retrieve a concept when the query is its preferred term? For a separate control corpus, take the distinct `expected_ids` from the guideline corpus and look up each active concept's `preferred_term` in the same release. Use one case per SCTID, with a unique `id`, that term as `query`, the single SCTID in `expected_ids` and `classes: [exact-term]`. Keep the generated terms and ranked results local. Use a local Ollama endpoint for licensed queries.
+
+Repeat the comparison with `--corpus` pointing to the controls, the same model and `--limit 100` for both runs. Compare `metrics_by_class` for each strategy. The class labels come from the supplied corpus. The benchmark does not infer clinical intent or assume that a preferred term uniquely identifies a concept. Keep the two scores separate: exact terms are much easier than the original clinical queries.
+
 Hierarchy operations reach the CLI through `sct ecl expand`, which is the CLI's expression of exactly those relations: `<!` for children, `>` for ancestors, and `<<left AND right` for subsumption (non-empty precisely when `left` subsumes `right`).
 
 ---

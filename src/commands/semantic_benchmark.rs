@@ -113,6 +113,7 @@ struct CorpusCase {
 enum QueryClass {
     CategoryDrift,
     ColloquialLanguage,
+    ExactTerm,
     Idiom,
     Misspelling,
     SynonymDilution,
