@@ -69,7 +69,7 @@ benchmarks/fhir-validator-ci.sh --tx-general
 
 With [request-local terminology](commands/serve.md#request-local-terminology), 593 of 597 executed cases passed (99.3%), four failed and the runner skipped three additional actions by mode. All 571 previously protected cases still passed. CI checks the number of passes for each name in `benchmarks/fixtures/fhir-validator-ci/general-passes.json` because two names occur twice. Three failures concern unknown codes in fragments. The fourth concerns the server capability declaration. This suite exercises generic terminology resources beyond the supported SNOMED subset. It does not measure SNOMED ECL accuracy.
 
-Three failures reflect a deliberate clinical safety decision. For [unknown codes in fragments](commands/serve.md#unknown-codes-in-fragments), `sct` returns an `OperationOutcome` where the suite expects `result=true` with a warning.
+Three failures reflect a deliberate clinical safety decision. For [unknown codes in fragments](commands/serve.md#unknown-codes-in-fragments), `sct` returns an `OperationOutcome` where the suite expects `result=true` with a warning. We [asked HL7](https://github.com/HL7/fhir-tx-ecosystem-ig/issues/114) how a client should distinguish unknown membership from a confirmed match.
 
 CI retains the full output under `target/fhir-validator/tx-general/`. The wrapper checks execution and report integrity. A successful wrapper exit can include interoperability failures: check `summary.json` for the actual results and `run-manifest.json` for the runner exit status.
 

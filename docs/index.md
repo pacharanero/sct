@@ -10,6 +10,8 @@ hardware. Free and open source. No Java. No Elasticsearch. Docker optional.
 [:octicons-arrow-right-24: Why build this?](why/why-build-this.md) ·
 [:octicons-arrow-right-24: Benchmarks](benchmarks.md)
 
+**FHIR R4 interoperability:** [sct serve](commands/serve.md) v0.31.0 passed 593 of 597 executed HL7 general terminology tests (99.3%) and all 103 SNOMED CT ECL tests on the licensed test subontology. The HL7 Validator found no structural errors in eight sample responses. [Test versions, four failures and limits of the evidence](fhir-conformance-benchmarks.md).
+
 ---
 
 ## Install

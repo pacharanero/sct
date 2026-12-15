@@ -121,6 +121,8 @@ The shared evaluator matches grouped constraints within one positive RF2 group a
 
 [FHIR R4](https://hl7.org/fhir/R4/valueset-operation-validate-code.html) defines a boolean result and permits warnings on success. It has no third result for unknown membership. The [HL7 test fixture](https://github.com/HL7/fhir-tx-ecosystem-ig/blob/643b66c6539645977776c367aaf112b2e8399781/tests/fragment/fragment-code-bad-code-response-parameters.json) and [FHIR reference server implementation](https://github.com/HealthIntersections/fhirserver/blob/ec46dff3fe631ddeeaa000a3ca9530e0dd8c9eac/library/ftx/fhir_valuesets.pas#L1023-L1036) use `true` with `UNKNOWN_CODE_IN_FRAGMENT`. Count all three differing cases as failures in the unmodified suite. This is a local safety decision, not a claim of clinical safety approval.
 
+We [asked HL7 for clarification](https://github.com/HL7/fhir-tx-ecosystem-ig/issues/114) on 15 December 2026. Is `true` required when the server cannot tell, and what machine-readable signal distinguishes uncertainty from a confirmed match with an unrelated warning? Keep Q18 in force pending review of the answer.
+
 ## Delivery stages
 
 ### Shipped R17a: independent structural gate

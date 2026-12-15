@@ -15,6 +15,8 @@ sct --version
 
 For [Windows](#shell-one-liners) and other installation options, see [Installation](#installation). The [quick start](#quick-start) uses your own licensed SNOMED CT release. Core builds and native queries work offline; downloads, URL imports and Ollama-backed features use the network.
 
+**FHIR R4 interoperability:** `sct serve` v0.31.0 passed 593 of 597 executed HL7 general terminology tests (99.3%) and all 103 SNOMED CT ECL tests on the licensed test subontology. The HL7 Validator found no structural errors in eight sample responses. [Test versions, four failures and limits of the evidence](docs/fhir-conformance-benchmarks.md).
+
 ```mermaid
 flowchart TD
     TRUD(["NHS TRUD API"]) -->|"sct trud download"| RF2["RF2 Snapshot release"]

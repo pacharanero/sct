@@ -2,6 +2,9 @@
 
 Run a lightweight, local, read-only **SNOMED CT-focused subset of the FHIR R4 terminology service** over a SQLite database. It is designed for development, testing, and small deployments that need the documented operations without Elasticsearch, a JVM, or a remote dependency.
 
+!!! info "FHIR R4 interoperability in v0.31.0"
+    With HL7 Validator 6.10.4 and Terminology Ecosystem 1.9.3, `sct` passed **593 of 597** executed `general` cases (99.3%, three more skipped by mode) and **103 of 103** `sct-ecl` cases on the licensed test subontology. Eight sample responses had zero base R4 structural errors. The four general failures concern capability discovery and [unknown codes in fragments](#unknown-codes-in-fragments). See [evidence and limitations](../fhir-conformance-benchmarks.md) for the exact scope.
+
 !!! note "Included by default"
     `sct serve` is compiled in by default (the `serve` Cargo feature is part of `default`), so it is present in the released binaries, `cargo install sct-rs`, and `s/install`. For a minimal build without the async HTTP stack, use `--no-default-features`.
 
