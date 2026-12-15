@@ -127,8 +127,8 @@ while IFS=$'\t' read -r kind identifier filename url expected_sha; do
   ((package_count += 1))
 done < "$FIXTURES/downloads.tsv"
 
-[[ -n "$validator_jar" && "$package_count" -eq 8 ]] || {
-  printf 'error: download manifest must contain one Validator JAR and eight packages\n' >&2
+[[ -n "$validator_jar" && "$package_count" -eq 9 ]] || {
+  printf 'error: download manifest must contain one Validator JAR and nine packages\n' >&2
   exit 1
 }
 
@@ -278,6 +278,7 @@ java -Duser.home="$tmp/home" -Duser.language=en -Duser.country=GB \
   -version 4.0.1 \
   -ig 'hl7.terminology#7.4.0' \
   -ig 'hl7.fhir.uv.extensions#5.3.0' \
+  -ig 'hl7.fhir.uv.application-feature#1.0.0' \
   -tx n/a \
   -txCache n/a \
   -no-http-access \

@@ -52,7 +52,7 @@ Human-led stages. See [design gates and acceptance tests](refset-discovery.md) a
 - [~] `R99` Extend [named guarantees](named-guarantees.md#suggested-sequence-for-the-rest-of-r99) to the remaining SQLite readers and output formats. Test config and embedding discovery under hostile HOME/XDG settings, terminal behaviour, unexpected writes and unintended network access in isolated child processes.
 - [ ] `R100` Explain ECL evaluation stages, predicates, bound values, artefact identity and capability requirements. Verify agreement with normal expansion ([Q11](queries.md#q11); [R98-R100 acceptance](ods-inspired-assurance.md)).
 - [~] `R17` Complete independent FHIR conformance evidence through `R17f`.
-  - [~] `R17f` Implement mandatory `ConceptMap` read and search before declaring the R4 terminology-server capability. Verify the remaining [CapabilityStatement comparison](fhir-conformance.md#official-terminology-tests). Keep the three [fragment-policy disagreements](fhir-conformance.md#fragment-validation) visible and unknown membership indeterminate.
+  - [~] `R17f` Review [HL7's response on fragment membership](https://github.com/HL7/fhir-tx-ecosystem-ig/issues/114) against [Q18](fhir-conformance.md#fragment-validation). Keep unknown membership indeterminate and resolve the [test-version declaration](fhir-conformance.md#official-terminology-tests) only when the evidence supports it.
 
 ### Benchmarks
 

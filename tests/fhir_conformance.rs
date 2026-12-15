@@ -4758,6 +4758,25 @@ fn assert_metadata_matches_routed_operations(base: &str, translate_available: bo
     );
 
     let declares_concept_map = declared.iter().any(|(r, _, _)| r == "ConceptMap");
+    if translate_available {
+        assert_eq!(
+            capability["instantiates"],
+            serde_json::json!(["http://hl7.org/fhir/CapabilityStatement/terminology-server"])
+        );
+    } else {
+        assert!(capability.get("instantiates").is_none());
+    }
+    assert!(capability["extension"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|feature| {
+            feature["url"]
+                == "http://hl7.org/fhir/uv/application-feature/StructureDefinition/feature"
+                && feature["extension"][0]["valueCanonical"]
+                    == "http://hl7.org/fhir/uv/tx-ecosystem/FeatureDefinition/CodeSystemAsParameter"
+                && feature["extension"][1]["valueBoolean"] == true
+        }));
     assert_eq!(
         declares_concept_map, translate_available,
         "`ConceptMap/$translate` must be advertised iff the loaded database has a `crossmaps` \
