@@ -191,6 +191,26 @@ impl Index {
         hits
     }
 
+    /// Check the complete description posting, including synonyms and retired
+    /// concepts, before any search depth or display limit can hide a collision.
+    #[cfg(feature = "cli")]
+    pub(crate) fn unique_active_preferred(&self, query: &str) -> Option<u64> {
+        let key = normalise(query);
+        if key.is_empty() {
+            return None;
+        }
+        let (_, offset) = format::unpack(self.descriptions.get(key.as_bytes())?);
+        let postings = &self.mmap[self.postings.clone()];
+        let mut pos = offset as usize;
+        // A singleton's first delta is the concept id. Inspect the declared
+        // count, never infer uniqueness from a partially decoded posting.
+        if format::read_uvarint(postings, &mut pos)? != 1 {
+            return None;
+        }
+        let id = format::read_uvarint(postings, &mut pos)?;
+        (self.is_active(id) && normalise(&self.preferred_term(id)?) == key).then_some(id)
+    }
+
     /// Prefix search over the normalised key space (autocomplete).
     pub fn lookup_prefix(&self, prefix: &str, limit: usize) -> Result<Vec<Hit>> {
         let key = normalise(prefix);

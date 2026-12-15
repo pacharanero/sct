@@ -90,6 +90,8 @@ Dense-only reports retain schema version 1. Comparison reports use schema versio
 
 #### Exact-term controls
 
+Add `--prefer-exact` to a comparison with `--db` and `--index` to test the [hybrid preference](search.md#hybrid-experimental-weighted-fusion). Compare the same corpus and depth with and without the flag. Only the hybrid ordering changes. Check individual cases for regressions even if the top-1 rate improves.
+
 Can a strategy retrieve a concept when the query is its preferred term? For a separate control corpus, take the distinct `expected_ids` from the guideline corpus and look up each active concept's `preferred_term` in the same release. Use one case per SCTID, with a unique `id`, that term as `query`, the single SCTID in `expected_ids` and `classes: [exact-term]`. Keep the generated terms and ranked results local. Use a local Ollama endpoint for licensed queries.
 
 Repeat the comparison with `--corpus` pointing to the controls, the same model and `--limit 100` for both runs. Compare `metrics_by_class` for each strategy. The class labels come from the supplied corpus. The benchmark does not infer clinical intent or assume that a preferred term uniquely identifies a concept. Keep the two scores separate: exact terms are much easier than the original clinical queries.

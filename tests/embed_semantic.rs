@@ -365,6 +365,51 @@ cases:
     assert_eq!(value["results"][0]["source_ranks"]["dense"], 1);
     assert_eq!(value["fusion"]["rrf_k"], 60);
     assert_eq!(value["fusion"]["dense_weight"], 1.0);
+    assert!(value["results"][0].get("exact_preferred").is_none());
+
+    // Exact preferred terms and synonym-only hits must remain distinguishable
+    // across both public consumers of the same fusion policy.
+    let mut exact_results = Vec::new();
+    for comparison in [false, true] {
+        let mut c = Command::cargo_bin("sct").unwrap();
+        if comparison {
+            c.args(["bench", "semantic", "--corpus"])
+                .arg(&corpus)
+                .args(["--warmup", "0"]);
+        } else {
+            c.args(["search", "hybrid", "Myocardial infarction", "--depth", "5"]);
+        }
+        c.arg("--db")
+            .arg(&db)
+            .arg("--index")
+            .arg(&fst)
+            .arg("--embeddings")
+            .arg(&arrow)
+            .arg("--ollama-url")
+            .arg(server.uri())
+            .args(["--prefer-exact", "--format", "json", "--limit", "5"]);
+        let output = tokio::task::spawn_blocking(move || c.output().unwrap())
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let hit = if comparison {
+            let cases = &report["comparison"]["strategies"]["hybrid"]["cases"];
+            assert!(cases[0]["results"][0].get("exact_preferred").is_none());
+            &cases[2]["results"][0]
+        } else {
+            assert_eq!(report["fusion"]["prefer_exact"], true);
+            &report["results"][0]
+        };
+        assert_eq!(hit["id"], "22298006");
+        assert_eq!(hit["exact_preferred"], true);
+        exact_results.push(hit["source_ranks"].clone());
+    }
+    assert_eq!(exact_results[0], exact_results[1]);
 
     let mut c = Command::cargo_bin("sct").unwrap();
     c.args(["search", "hybrid", "--db"])

@@ -25,6 +25,10 @@ On 15 December 2026, reran the [guideline corpus and exact-term controls](../../
 
 In an offline replay, moving candidates with a matching normalised preferred term to the front of the retained hybrid results, preserving order within both groups, raised exact top 1 to 47/47 for both profiles. One control matched two preferred terms. On the guideline corpus no expected rank improved and `kidney-disease` fell from 2 to 3 (v1.5) and 3 to 4 (v2). Review the intended specificity of that query and test ambiguous labels before changing ranking. Keep hybrid experimental. These controls use the same concepts as the guideline corpus and do not establish generalisation.
 
+The UK 43.0.0 database had 6,421 normalised preferred labels shared by multiple active concepts. Five of the 47 controls had multiple matches in the full description index, including synonyms and tag-stripped FSNs. Checking only the top results would hide some of these collisions. `--prefer-exact` therefore checks the entire exact posting before promoting one active preferred-term match from the fuzzy candidates. It leaves ambiguous matches in their original order and preserves source ranks and RRF scores.
+
+With `--prefer-exact`, exact top 1 reached 44/47 on both profiles (MRR 0.954 and 0.949 respectively). No control lost rank. Guideline top 1 and top 10 stayed the same. Only `kidney-disease` lost rank, by one place on each profile (overall guideline MRR 0.380 and 0.381). The query does not specify chronicity but the expected concept does. Keep that case visible for clinical review and the preference opt-in.
+
 ## 1. Why
 
 `sct` makes performance claims - "almost ridiculously fast on modern hardware" in the README, a benchmarks page with figures from three machines. A user has no way to check any of that on their own hardware without cloning the repository and running a Bash suite that expects Docker, `oha`, and a comparator server.

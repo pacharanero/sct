@@ -14,7 +14,7 @@ Fuzzy search shares the typeahead engine: a multi-word query such as `infarction
 sct search lexical  <QUERY|-> [the same options as `sct lexical`]
 sct search semantic <QUERY|-> [the same options as `sct semantic`]
 sct search fuzzy    <QUERY|-> [--index <FILE>] [--limit <N>] [--format text|json|yaml] [--ids]
-sct search hybrid   <QUERY|-> [--db <FILE>] [--index <FILE>] [--embeddings <FILE>] [--dense-weight <W>] [--lexical-weight <W>] [--fuzzy-weight <W>] [--rrf-k <K>] [--limit <N>] [--format text|json|yaml] [--ids]
+sct search hybrid   <QUERY|-> [--db <FILE>] [--index <FILE>] [--embeddings <FILE>] [--dense-weight <W>] [--lexical-weight <W>] [--fuzzy-weight <W>] [--rrf-k <K>] [--prefer-exact] [--limit <N>] [--format text|json|yaml] [--ids]
 ```
 
 ---
@@ -60,6 +60,10 @@ The JSON shape matches `sct sayt --stdio` and `sct serve`'s `/autocomplete` exac
 `sct fst search --fuzzy <N>` still exists as the lower-level primitive: a single Levenshtein pass at an explicit edit distance, with no prefix/word fallback and no `--format`/batch/provenance handling, useful for development and benchmarking (`benchmarks/fst_bench.rs`). `sct search fuzzy` sits above it the same way `sct lexical` sits above raw FTS5, or `sct sqlite` sits above hand-written SQL.
 
 ## `hybrid`: experimental weighted fusion
+
+Use `sct search hybrid --prefer-exact "myocardial infarction"` when looking up a known preferred term. Before applying `--limit`, this puts an active result first only if the FST search found it, its preferred term matches and no other indexed concept shares the wording through a preferred term, synonym or fully specified name without the semantic tag. Even an inactive alternative in the index blocks promotion. Matching uses Unicode NFC, lowercase and collapsed whitespace. Punctuation and accents matter.
+
+This option requires a positive fuzzy weight and an index built with display terms. The result carries `exact_preferred: true` in structured output. Scores and source ranks retain their original values, so use the returned order. Uniqueness only applies to this index. Review the concept before coding, especially when a query leaves out a qualifier such as chronicity.
 
 `sct search hybrid` runs the meaning-based, keyword and typo-tolerant searches and merges them with weighted reciprocal-rank fusion (RRF). Each concept earns `weight / (k + position)` points from every search that finds it, and the points are added up. A concept several searches agree on rises; one found by a single search stays lower.
 
