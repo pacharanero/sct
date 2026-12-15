@@ -2,6 +2,9 @@
 
 Run a lightweight, local, read-only **SNOMED CT-focused subset of the FHIR R4 terminology service** over a SQLite database. It is designed for development, testing, and small deployments that need the documented operations without Elasticsearch, a JVM, or a remote dependency.
 
+!!! info "FHIR R4 interoperability in v0.31.0"
+    With HL7 Validator 6.10.4 and Terminology Ecosystem 1.9.3, `sct` passed **593 of 597** executed `general` cases (99.3%, three more skipped by mode) and **103 of 103** `sct-ecl` cases on the licensed test subontology. Eight sample responses had zero base R4 structural errors. The four general failures concern capability discovery and [unknown codes in fragments](#unknown-codes-in-fragments). See [evidence and limitations](../fhir-conformance-benchmarks.md) for the exact scope.
+
 !!! note "Included by default"
     `sct serve` is compiled in by default (the `serve` Cargo feature is part of `default`), so it is present in the released binaries, `cargo install sct-rs`, and `s/install`. For a minimal build without the async HTTP stack, use `--no-default-features`.
 
@@ -93,6 +96,8 @@ The Caddy layer remains the right answer for a real deployment; reach for this f
 | `GET /ValueSet` | Searchset Bundle of the stored `.codelist` ValueSets |
 | `GET /ValueSet/{id}` | The stored ValueSet resource (with `compose`) |
 | `ValueSet/{id}/$expand` | Expand a stored ValueSet by id |
+| `GET /ConceptMap` | Discover installed simple maps in a searchset Bundle |
+| `GET /ConceptMap/{id}` | Read one complete local simple map |
 | `ConceptMap/$translate` | Map a code across terminologies when the loaded database has `crossmaps` data (SNOMED CT ↔ ICD-10 / OPCS-4 / CTV3 / Read v2) |
 | `POST /` (batch) | A FHIR `batch` Bundle of `$lookup`, `$validate-code`, `$subsumes`, `$expand`, or `$translate` operation calls, executed in one request |
 
@@ -325,6 +330,21 @@ The canonical URL of a served list is `{server-base}/ValueSet/{id}`, unless the 
 curl 'http://localhost:8080/ValueSet?status=draft'
 ```
 
+### Finding and reading ConceptMaps
+
+Search for a map, then follow the returned `entry.fullUrl` to read its mappings. For example, with CTV3 associations loaded:
+
+```bash
+curl -G 'http://localhost:8080/ConceptMap' --data-urlencode 'source-system=http://read.info/ctv3'
+curl 'http://localhost:8080/ConceptMap/ctv3-to-snomed'
+```
+
+Search accepts `_id`, `url`, `status`, `source-system`, `target-system` (exact matches) and `name` (case-insensitive prefix). Supply each once. Filters combine with AND. The system filters refer to `group.source` and `group.target`. The maps have no independent publication date, version or ValueSet scope. Unsupported filters return HTTP 400. Search returns summaries marked `SUBSETTED` and a total of zero when no map matches. A missing read returns HTTP 404.
+
+`ctv3-to-snomed` and `read2-to-snomed` appear only for active simple associations recorded by `sct sqlite`. An `sct read2 import` migration map, an extended classification map with rules or advice, and request-local resources are outside these views. A read returns all distinct associations in the view as `relatedto`. A source code may have several targets. Check target activity separately. Reads over 64 MiB return `too-costly` rather than part of a map. Restrict access to users licensed to receive the complete mapping data.
+
+Supply the returned `url` on `ConceptMap/$translate` to restrict results to that map and direction. Include `system`, `code` and `targetsystem`. Unknown URLs, conflicting systems, source `version` and `conceptMapVersion` pins fail the request. The views track the installed database, so set `--public-url` for stable canonical URLs behind a proxy. Omit `url` for the wider integrated mapping operation below.
+
 ### Cross-terminology translation (`ConceptMap/$translate`)
 
 Map a code between SNOMED CT, ICD-10, OPCS-4, CTV3, and Read v2 using the same maps as [`sct map`](map.md). `$translate` is advertised in `/metadata` only when the loaded SQLite database has the `crossmaps` table. `sct trud download --multi-terminology` builds the full map set; manually, ICD-10 / OPCS-4 need [`sct ndjson --refsets all`](ndjson.md), and Read v2 needs [`sct read2 import`](read2.md) over TRUD item 9.
@@ -365,7 +385,7 @@ Errors are FHIR `OperationOutcome` resources with the appropriate status (`404` 
 This is **Phase 1**. Known boundaries (see [`spec/commands/serve.md`](https://github.com/pacharanero/sct/blob/main/spec/commands/serve.md) for the full picture):
 
 - **Single edition / single version** per process - the server serves whatever is in `--db`. `CodeSystem/$lookup`'s `system` and `version` parameters are checked against the loaded release rather than logged and ignored: a `system` other than SNOMED CT, or a `version` that doesn't match what's loaded, is refused with a `400` rather than silently answered from whatever *is* loaded. `$expand`'s equivalent `check-system-version`/`system-version` parameters, and `$validate-code`'s `url`/`system` and `version`/`systemVersion` parameters (both the `CodeSystem` and `ValueSet` forms), all behave the same way.
-- **Stored ValueSets** come from `.codelist` files (read-only, served from `--codelists`); there is no write/CRUD API for ValueSets, and no stored `ConceptMap` resources. `$closure`, multi-version routing, and FHIR R5 are later phases.
+- **Stored ValueSets** come from `.codelist` files (read-only, served from `--codelists`). ConceptMaps are read-only views of local simple maps. `$closure`, multi-version routing, and FHIR R5 are later phases.
 - **FHIR interoperability is deliberately scoped** - operation endpoints accept GET query parameters and standard POST `Parameters`, with exact per-operation datatype and cardinality checks. Inline SNOMED ValueSets use the documented expansion and membership subset; arbitrary transient terminology resources remain unsupported. The repository regression profile is not HL7 certification; see [FHIR conformance and benchmarks](../fhir-conformance-benchmarks.md) for the independent evidence layers and current baseline.
 - **`^` (refset) ECL** depends on refsets being loaded (`sct ndjson --refsets simple` + `sct sqlite`); **attribute refinement** depends on the schema-v4 `concept_relationships` table (rebuild with a current `sct`).
 - **No auth / SMART on FHIR** - run it behind your own gateway if exposing it beyond localhost.

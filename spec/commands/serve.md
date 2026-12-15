@@ -642,6 +642,10 @@ This unblocks the `^` ECL member-of operator for Simple refsets.
 
 ### ConceptMap storage
 
+`GET /ConceptMap` discovers local, read-only views of the unconditional RF2 simple-map rows in `crossmaps`. Each view has one direction (CTV3 or Read v2 to SNOMED CT), a stable local id and a canonical under the advertised base URL. Search returns `SUBSETTED` summaries. `GET /ConceptMap/{id}` returns every distinct edge in the view, grouped by source code. Treat these associations as `relatedto`, never proof of equivalence. Keep the SNOMED release separate from a map version. Do not publish extended maps with rule, priority or advice semantics, separately imported migration maps, or request-local resources through this projection.
+
+Resolve `url` on installed `$translate` against these exact views. A missing map, a system mismatch or an unsupported version pin must not fall through to integrated translation. Use the same selection in batch entries. A search with no matching maps succeeds with an empty Bundle; an unavailable read returns 404. Apply the SQLite worker, snapshot and deadline limits to these interactions. Build a complete read before sending a success status and refuse oversized maps rather than truncating one.
+
 `ConceptMap/$translate` reads the same general `crossmaps` table as
 `sct transcode`. CTV3 / Read v2 rows are represented as external source code ->
 SNOMED CT target rows. ICD-10 / OPCS-4 rows are represented as SNOMED CT source

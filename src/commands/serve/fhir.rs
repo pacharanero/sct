@@ -209,14 +209,19 @@ pub fn capability_statement(
             ],
         }),
     ];
+    let search: Vec<_> = super::conceptmaps::SEARCH
+        .iter()
+        .map(|(name, kind)| json!({"name":name,"type":kind}))
+        .collect();
+    let mut maps = json!({
+        "type":"ConceptMap",
+        "interaction":[{"code":"read"},{"code":"search-type"}],
+        "searchParam":search,
+    });
     if translate_available {
-        resources.push(json!({
-            "type": "ConceptMap",
-            "operation": [
-                { "name": "translate", "definition": "http://hl7.org/fhir/OperationDefinition/ConceptMap-translate" },
-            ],
-        }));
+        maps["operation"] = json!([{"name":"translate","definition":"http://hl7.org/fhir/OperationDefinition/ConceptMap-translate"}]);
     }
+    resources.push(maps);
 
     let mut software = json!({"name":"sct", "version":software_version});
     // Only a matching release heading is evidence for the software date.
@@ -228,8 +233,18 @@ pub fn capability_statement(
     {
         software["releaseDate"] = json!(date);
     }
-    json!({
+    // CodeSystems can be supplied as tx-resource even on an installation
+    // without crossmaps. TestCaseVersion is a claim of passing the suite,
+    // not the version we run: see spec/fhir-conformance.md (Q18).
+    let mut statement = json!({
         "resourceType": "CapabilityStatement",
+        "extension": [{
+            "url":"http://hl7.org/fhir/uv/application-feature/StructureDefinition/feature",
+            "extension":[
+                {"url":"definition","valueCanonical":"http://hl7.org/fhir/uv/tx-ecosystem/FeatureDefinition/CodeSystemAsParameter"},
+                {"url":"value","valueBoolean":true}
+            ]
+        }],
         "url": format!("{impl_url}/metadata"),
         "name": "SctCapabilityStatement",
         "title": "sct FHIR R4 terminology server",
@@ -250,7 +265,14 @@ pub fn capability_statement(
             "interaction": [{ "code": "batch" }],
             "resource": resources,
         }],
-    })
+    });
+    // The ecosystem IG uses this spelling for R4 discovery. $translate
+    // is mandatory alongside ValueSet and ConceptMap read and search.
+    if translate_available {
+        statement["instantiates"] =
+            json!(["http://hl7.org/fhir/CapabilityStatement/terminology-server"]);
+    }
+    statement
 }
 
 /// The `/metadata?mode=terminology` TerminologyCapabilities statement - the

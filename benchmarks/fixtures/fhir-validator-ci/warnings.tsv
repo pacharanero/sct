@@ -11,3 +11,4 @@
 08-expand.json	ValueSet.expansion: Warning - Because the expansion uses system 'http://snomed.info/sct' without a version, it should list the system using the expansion parameter 'used-codesystem' {null}
 08-expand.json	ValueSet.expansion: Warning - The expansion provided is has 3 extra codes (44054006, 46635009, 73211009) that are not in the expansion using default expansion parameters {VALUESET_EXPANSION_EXTRA}
 08-expand.json	ValueSet: Warning - Constraint failed: dom-6: 'A resource should have narrative for robust management' (defined in http://hl7.org/fhir/StructureDefinition/DomainResource) (Best Practice Recommendation) {http://hl7.org/fhir/StructureDefinition/DomainResource#dom-6}
+10-concept-map-read.json	ConceptMap.group[0].source: Warning - The Source Code System http://read.info/ctv3 is not fully defined and populated, and no sourceScope is specified, so the source code checking will not be performed {CONCEPTMAP_GROUP_SOURCE_UNKNOWN}
