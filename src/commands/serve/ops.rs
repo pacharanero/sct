@@ -208,6 +208,34 @@ fn fetch_concept(conn: &Connection, code: &str) -> Result<Option<ConceptDesignat
         .map_err(|error| FhirError::exception(error.to_string()))
 }
 
+struct ValidatedConcept {
+    preferred_term: String,
+    active: bool,
+    display_error: Option<String>,
+}
+
+fn check_concept(
+    conn: &Connection,
+    code: &str,
+    display: Option<&str>,
+) -> Result<Option<ValidatedConcept>, FhirError> {
+    if let Some(label) = display {
+        return Ok(fetch_concept(conn, code)?.map(|c| ValidatedConcept {
+            display_error: (!c.matches(label))
+                .then(|| format!("Display '{label}' does not match any designation for {code}")),
+            preferred_term: c.preferred_term,
+            active: c.active,
+        }));
+    }
+    let status = crate::sdk::query_concept_status(conn, code)
+        .map_err(|error| FhirError::exception(error.to_string()))?;
+    Ok(status.map(|(preferred_term, active)| ValidatedConcept {
+        preferred_term,
+        active,
+        display_error: None,
+    }))
+}
+
 /// SNOMED release version recorded in the DB provenance, for the `version`
 /// parameter and CapabilityStatement.
 pub fn release_version(conn: &Connection) -> Option<String> {
@@ -517,21 +545,16 @@ pub fn validate_code(
     code: &str,
     display: Option<&str>,
 ) -> Result<Value, FhirError> {
-    match fetch_concept(conn, code)? {
+    match check_concept(conn, code, display)? {
         None => Ok(parameters(vec![
             json!({ "name": "result", "valueBoolean": false }),
             json!({ "name": "message", "valueString": format!("Code '{code}' not found in SNOMED CT") }),
         ])),
         Some(c) => {
-            let mut result = true;
+            let result = c.display_error.is_none();
             let mut messages = Vec::new();
-            if let Some(d) = display {
-                if !c.matches(d) {
-                    result = false;
-                    messages.push(format!(
-                        "Display '{d}' does not match any designation for {code}"
-                    ));
-                }
+            if let Some(message) = c.display_error {
+                messages.push(message);
             }
             if !c.active {
                 // Name the reason and the replacement here, not just the fact
@@ -573,6 +596,21 @@ pub fn subsumes(conn: &Connection, code_a: &str, code_b: &str) -> Result<Value, 
     subsumption_response(crate::sdk::query_subsumption(conn, code_a, code_b))
 }
 
+/// Use only the structural checks cached for this connection. Another writer
+/// may have invalidated or rebuilt the closure since the previous request.
+pub(super) fn subsumes_with_schema(
+    conn: &Connection,
+    schema: &mut crate::ecl::eval::TctSchema,
+    code_a: &str,
+    code_b: &str,
+) -> Result<Value, FhirError> {
+    let snapshot = crate::ecl::eval::ReadSnapshot::begin(conn).map_err(classify_ecl_error)?;
+    let usable = schema.usable(&snapshot).map_err(classify_ecl_error)?;
+    subsumes_with_tct(conn, code_a, code_b, usable)
+}
+
+/// Low-level operation for callers that have verified `tct` in their current
+/// read snapshot. Use [`subsumes`] when no such snapshot is held.
 pub fn subsumes_with_tct(
     conn: &Connection,
     code_a: &str,
@@ -1815,11 +1853,20 @@ pub fn validate_code_in_ecl(
     deadline: Option<Instant>,
     display: Option<&str>,
 ) -> Result<Value, FhirError> {
-    validate_constraint(conn, ecl, code, deadline, display, None)
+    validate_constraint(
+        conn,
+        &mut Default::default(),
+        ecl,
+        code,
+        deadline,
+        display,
+        None,
+    )
 }
 
 pub(super) fn validate_constraint(
     conn: &mut Connection,
+    schema: &mut crate::ecl::eval::TctSchema,
     ecl: &str,
     code: &str,
     deadline: Option<Instant>,
@@ -1829,7 +1876,7 @@ pub(super) fn validate_constraint(
     check_budget(deadline)?;
     let guard = DeadlineGuard::install(conn, deadline)?;
     let conn = &*guard.conn;
-    let _snapshot = crate::ecl::eval::ReadSnapshot::begin(conn).map_err(classify_ecl_error)?;
+    let snapshot = crate::ecl::eval::ReadSnapshot::begin(conn).map_err(classify_ecl_error)?;
     let expr = crate::ecl::parse(ecl)
         .map_err(|error| FhirError::invalid(format!("ECL error: {error:#}")))?;
     let limits = crate::ecl::eval::EvalLimits {
@@ -1866,7 +1913,7 @@ pub(super) fn validate_constraint(
         }
         return Ok(parameters(parts));
     }
-    let present = match crate::ecl::eval::indexed_membership(conn, &expr, code)
+    let present = match crate::ecl::eval::indexed_membership(&snapshot, schema, &expr, code)
         .map_err(classify_ecl_error)?
     {
         Some(present) => present,
@@ -1877,7 +1924,8 @@ pub(super) fn validate_constraint(
     };
     if !present {
         if let Some(url) = canonical {
-            let preferred = fetch_concept(conn, code)?.map(|c| c.preferred_term);
+            let preferred = crate::sdk::lookup_preferred_term_opt(conn, code)
+                .map_err(|error| FhirError::exception(error.to_string()))?;
             return Ok(super::transient::outside_constraint(
                 url,
                 code,
@@ -1903,7 +1951,7 @@ fn validate_display_for_member(
     code: &str,
     display: Option<&str>,
 ) -> Result<Value, FhirError> {
-    let Some(c) = fetch_concept(conn, code)? else {
+    let Some(c) = check_concept(conn, code, display)? else {
         // The code is a member of the stored set (membership is already
         // confirmed by the caller), but it is absent from the loaded
         // `concepts` table - a real situation when a codelist comes from a
@@ -1924,21 +1972,11 @@ fn validate_display_for_member(
         }
         return Ok(parameters(params));
     };
-    let mut result = true;
-    let mut messages = Vec::new();
-    if let Some(d) = display {
-        if !c.matches(d) {
-            result = false;
-            messages.push(format!(
-                "Display '{d}' does not match any designation for {code}"
-            ));
-        }
-    }
     let mut params = vec![
-        json!({ "name": "result", "valueBoolean": result }),
+        json!({ "name": "result", "valueBoolean": c.display_error.is_none() }),
         json!({ "name": "display", "valueString": c.preferred_term }),
     ];
-    for message in messages {
+    if let Some(message) = c.display_error {
         params.push(json!({ "name": "message", "valueString": message }));
     }
     Ok(parameters(params))

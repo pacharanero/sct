@@ -2,7 +2,7 @@
 
 ![Single-client release latency](../../docs/assets/release-latency.svg)
 
-[The measured series](uk-42-5-2026-12-12.json) contains the warm HTTP samples behind the [chart and table](../../docs/benchmarks.md#release-latency). Run a new series with the same binaries plus the next release to extend it. Replaying all versions together avoids comparing timings from different machines.
+[The 14 December replay](uk-42-5-2026-12-14.json) contains the warm HTTP samples behind the [chart and table](../../docs/benchmarks.md#release-latency). It includes ten official releases and one unreleased build. The [12 December release-only replay](uk-42-5-2026-12-12.json) is retained separately. Replay the whole series together when adding a build.
 
 ## Reproduce a series
 
@@ -12,13 +12,31 @@ Use Python 3.11+ and a Linux x86-64 host. The optional downloader uses GitHub CL
 python3 benchmarks/history/fetch.py target/history-bins \
   v0.18.2 v0.18.4 v0.20.1 v0.22.0 v0.24.4 v0.25.0 v0.27.0 v0.28.0 v0.29.1 v0.30.0
 python3 benchmarks/history/measure.py target/history-bins/v* \
+  --candidate target/release/sct ef6312ffcd3a3079de280dd7112402b6d76c12c7 \
+  --rounds 6 --samples 250 \
   --db /path/to/frozen-copy.db --dataset 'UK Monolith 42.5.0' --out target/replay.json
 python3 -B benchmarks/history/chart.py target/replay.json --svg target/replay.svg
 ```
 
-Use an offline, checkpointed copy of your own licensed database with the same closure and indexes for every binary. The client checks the database hash before and after. Each release starts in a temporary working directory on a loopback port with eight pooled connections where supported. The client uses one sequential HTTP connection, times from sending the request through reading the body, then checks status, FHIR shape and results outside the timer. It checks the lookup display, subsumption outcome and a unique ordered page of active diabetes codes against the recursive hierarchy. All rounds and releases must return the same code sequence. Any failure aborts publication. Startup, warm-ups and JSON parsing are excluded.
+For the last point, supply the binary built at the indicated commit with `cargo build --locked --release --features serve --bin sct`. The supplied commit identifies that build even though it reports `sct 0.30.0`. The runner records the binary hash and rejects a candidate identical to a release. Omit `--candidate` for a release-only series.
+
+Use an offline, checkpointed copy of your own licensed database with the same closure and indexes for every binary. The client checks the database hash before and after. Each build starts in a temporary working directory on a loopback port with eight pooled connections where supported. The client uses one sequential HTTP connection, times from sending the request through reading the body, then checks status, FHIR shape and results outside the timer. It checks the lookup display, subsumption outcome and a unique ordered page of active diabetes codes against the recursive hierarchy. All rounds and builds must return the same code sequence. Any failure aborts publication. Startup, warm-ups and JSON parsing are excluded.
 
 `sct-history/1` records environment, requests, database and executable hashes, pool size, bytes and raw nanoseconds per round. The default is three rounds in alternating order with ten warm-ups and 100 samples per case. Each plotted value is the median of the per-round medians or nearest-rank p95s. `chart.py` prints the Markdown table; CI regenerates both views to check for drift. Keep the reviewed data separate from exploratory runs under `target/`.
+
+## Pull request regression checks
+
+`cargo test --test serve_allocations` checks warm, single-threaded Rust allocation counts and requested bytes through JSON encoding on the synthetic fixture. It covers lookup, code validation, indexed subsumption and standalone ECL validation. It excludes HTTP dispatch, SQLite's native allocations and fixture setup. The standalone membership call includes a full closure check. The limits include headroom for build differences. Run with `-- --nocapture` to inspect the counts before changing a budget.
+
+PR CI also builds the PR base and proposed merge independently with the same Rust toolchain. The following replay takes two trusted `sct` binaries, including builds with identical version strings:
+
+```bash
+python3 -B benchmarks/history/compare.py /path/to/base/sct target/release/sct --out target/paired.json
+```
+
+The client builds one synthetic SQLite database using the base binary. Both servers stay up on loopback with eight connections each. One sequential HTTP client per server measures lookup, subsumption, expansion, code validation and positive and negative ECL membership. Every response must pass the scenario checks. An HTTP, content or dataset failure fails the run.
+
+Each case has ten blocks of four windows, alternating base/candidate/candidate/base and the reverse. A window includes ten untimed warm-ups and 150 timed requests. For each of p50 and p95 the client divides the candidate's mean window percentile in each block by the base's. `sct-serve-paired/1` retains the raw nanoseconds, geometric mean ratio and a paired 95% t interval on the ten log ratios. Ratios above one indicate higher latency. A lower bound above 1.05 flags a possible regression. These are per-metric screening signals on a small fixture, not capacity estimates. Hosted CI reports timings and retains samples for 14 days. Add `--enforce` on controlled hardware to exit non-zero on a flag.
 
 ## Future releases
 

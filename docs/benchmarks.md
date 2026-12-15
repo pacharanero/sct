@@ -2,26 +2,27 @@
 
 ## Release latency
 
-The largest change across these ten releases was in subsumption. The median fell from 0.673 ms to 0.076 ms. Expansion initially fell sharply too, but the fastest release in this sample was 0.18.4. These are elapsed times for a single client, including HTTP overhead.
+The largest improvement since 0.30.0 was in ValueSet expansion. Median latency fell from 0.885 ms to 0.333 ms in the unreleased build, a 62% reduction. Lookup latency fell by 33% and subsumption by 11%. These timings include HTTP overhead for one client.
 
-[![Median and p95 latency for lookup, subsumption and expansion across ten releases. The data table follows.](assets/release-latency.svg)](assets/release-latency.svg)
+[![Median and p95 latency for lookup, subsumption and expansion across ten releases and the unreleased build. The data table follows.](assets/release-latency.svg)](assets/release-latency.svg)
 
-On 12 December 2026 we replayed the official Linux x86-64 binaries on one Intel Core Ultra 9 185H against the same UK Monolith 42.5.0 database (1,151,519 concepts). Each point shows the median of three rounds of 100 requests after ten warm-ups per operation, reversing release order in the middle round. All 9,000 timed responses passed the result checks. The three panels use different vertical scales.
+On 14 December 2026 we replayed ten official Linux x86-64 binaries and a local release build of `ef6312f` on one Intel Core Ultra 9 185H against the same UK Monolith 42.5.0 database (1,151,519 concepts). The shaded point is unreleased. Each point shows the median of six rounds of 250 requests after ten warm-ups per operation, reversing build order each round. All 49,500 timed responses passed the result checks. The three panels use different vertical scales.
 
 **Median / p95 in milliseconds**. Lookup requests myocardial infarction. Subsumption asks whether diabetes mellitus subsumes type 1 diabetes. Expansion requests the first 100 of 127 members of `<<73211009`.
 
-| Release | Lookup | Subsumption | Expansion |
+| Build | Lookup | Subsumption | Expansion |
 |---|---:|---:|---:|
-| 0.18.2 | 0.627 / 0.891 | 0.673 / 0.860 | 1.496 / 2.391 |
-| 0.18.4 | 0.255 / 0.397 | 0.128 / 0.197 | 0.622 / 0.907 |
-| 0.20.1 | 0.191 / 0.358 | 0.094 / 0.132 | 0.657 / 1.077 |
-| 0.22.0 | 0.244 / 0.437 | 0.274 / 0.469 | 0.775 / 0.978 |
-| 0.24.4 | 0.251 / 0.463 | 0.331 / 0.587 | 0.911 / 1.457 |
-| 0.25.0 | 0.231 / 0.415 | 0.264 / 0.550 | 0.907 / 1.176 |
-| 0.27.0 | 0.221 / 0.512 | 0.314 / 0.561 | 0.951 / 1.375 |
-| 0.28.0 | 0.297 / 0.457 | 0.114 / 0.168 | 0.949 / 1.414 |
-| 0.29.1 | 0.161 / 0.358 | 0.082 / 0.139 | 0.956 / 1.277 |
-| 0.30.0 | 0.198 / 0.416 | 0.076 / 0.092 | 0.906 / 1.404 |
+| 0.18.2 | 0.618 / 0.892 | 0.660 / 0.974 | 1.500 / 2.061 |
+| 0.18.4 | 0.171 / 0.313 | 0.117 / 0.202 | 0.623 / 0.935 |
+| 0.20.1 | 0.184 / 0.366 | 0.087 / 0.178 | 0.624 / 0.978 |
+| 0.22.0 | 0.189 / 0.376 | 0.278 / 0.527 | 0.736 / 1.151 |
+| 0.24.4 | 0.203 / 0.362 | 0.266 / 0.467 | 0.891 / 1.181 |
+| 0.25.0 | 0.188 / 0.371 | 0.275 / 0.479 | 0.910 / 1.282 |
+| 0.27.0 | 0.207 / 0.343 | 0.302 / 0.438 | 0.942 / 1.261 |
+| 0.28.0 | 0.205 / 0.430 | 0.079 / 0.127 | 0.922 / 1.255 |
+| 0.29.1 | 0.168 / 0.306 | 0.078 / 0.167 | 0.888 / 1.248 |
+| 0.30.0 | 0.148 / 0.292 | 0.082 / 0.175 | 0.885 / 1.285 |
+| Unreleased `ef6312f` | 0.099 / 0.238 | 0.073 / 0.156 | 0.333 / 0.657 |
 
 Connection pooling became available between the first two points. The replay uses eight connections where supported. Expansion payloads grew from 11,226 to 11,276 bytes in the later releases. The numbers include those product differences. [Raw samples, historical comparisons and reproduction commands](https://github.com/pacharanero/sct/tree/main/benchmarks/history).
 

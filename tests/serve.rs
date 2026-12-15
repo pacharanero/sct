@@ -373,6 +373,52 @@ fn validate_code_known_and_unknown() {
 }
 
 #[test]
+fn validation_reads_designations_only_for_a_supplied_display() {
+    let (_dir, db) = build_db_with(true);
+    let mut c = conn(&db);
+    let code = "22298006";
+    let preferred = "Myocardial infarction";
+    let members = HashSet::from([code.to_owned()]);
+    let validate = |c: &mut Connection, display: Option<&str>| {
+        [
+            ops::validate_code(c, code, display),
+            ops::validate_code_in_set(c, &members, code, "http://x/ValueSet/test", display),
+            ops::validate_code_in_ecl(c, "<<22298006", code, None, display),
+        ]
+    };
+    for (label, expected) in [
+        (None, true),
+        (Some(preferred), true),
+        (Some("Myocardial infarction (disorder)"), true),
+        (Some("Heart attack"), true),
+        (Some("Asthma"), false),
+    ] {
+        for response in validate(&mut c, label) {
+            let response = response.unwrap();
+            assert_eq!(param_bool(&response, "result"), Some(expected));
+            assert_eq!(param_str(&response, "display"), Some(preferred));
+            assert_eq!(param_str(&response, "message").is_some(), !expected);
+        }
+    }
+
+    // Missing designation evidence must never silently accept or reject a
+    // supplied display. Code-only validation does not depend on that field.
+    c.execute(
+        "UPDATE concepts SET synonyms='invalid JSON' WHERE id=?1",
+        [code],
+    )
+    .unwrap();
+    for response in validate(&mut c, None) {
+        let response = response.unwrap();
+        assert_eq!(param_bool(&response, "result"), Some(true));
+        assert_eq!(param_str(&response, "display"), Some(preferred));
+    }
+    for response in validate(&mut c, Some("Heart attack")) {
+        assert_eq!(response.unwrap_err().status, 500);
+    }
+}
+
+#[test]
 fn subsumes_all_outcomes() {
     let (_d, db) = build_db();
     let c = conn(&db);
@@ -389,6 +435,53 @@ fn subsumes_all_outcomes() {
     let error = ops::subsumes(&c, "not-an-sctid", "73211009").unwrap_err();
     assert_eq!(error.status, 400);
     assert_eq!(error.code, "invalid");
+}
+
+#[test]
+fn subsumption_checks_exact_identifiers_in_both_directions() {
+    let (_dir, db) = build_db_with_inactive(true, true);
+    let mut c = conn(&db);
+    for indexed in [false, true] {
+        for (a, b, expected) in [
+            ("46635009", "73211009", "subsumed-by"),
+            ("73211009", "46635009", "subsumes"),
+            ("195967001", "22298006", "not-subsumed"),
+            ("9468002", "9468002", "equivalent"),
+        ] {
+            let out = ops::subsumes_with_tct(&c, a, b, indexed).unwrap();
+            assert_eq!(param_code(&out, "outcome"), Some(expected));
+        }
+        for (a, b, missing) in [
+            ("999999999", "999999999", "999999999"),
+            ("999999999", "888888888", "999999999"),
+            ("046635009", "73211009", "046635009"),
+            ("73211009", "046635009", "046635009"),
+        ] {
+            let error = ops::subsumes_with_tct(&c, a, b, indexed).unwrap_err();
+            assert_eq!(error.status, 404);
+            assert!(error.diagnostics.contains(missing));
+        }
+        let error = ops::subsumes_with_tct(&c, "73211009", "invalid", indexed).unwrap_err();
+        assert_eq!(error.status, 400);
+    }
+
+    // A closure row alone cannot establish the presence of a concept. The
+    // prepared statement must see the caller's snapshot, not a cached answer.
+    let tx = c.transaction().unwrap();
+    tx.execute("DELETE FROM concepts WHERE id = '46635009'", [])
+        .unwrap();
+    assert!(tx
+        .prepare(
+            "SELECT 1 FROM concept_ancestors WHERE ancestor_id=73211009 AND descendant_id=46635009"
+        )
+        .unwrap()
+        .exists([])
+        .unwrap());
+    let error = ops::subsumes_with_tct(&tx, "73211009", "46635009", true).unwrap_err();
+    assert_eq!(error.status, 404);
+    tx.rollback().unwrap();
+    let out = ops::subsumes_with_tct(&c, "73211009", "46635009", true).unwrap();
+    assert_eq!(param_code(&out, "outcome"), Some("subsumes"));
 }
 
 #[test]
@@ -598,6 +691,86 @@ fn expand_deadline_also_bounds_the_simple_fast_path() {
     .unwrap_err();
     assert_eq!(error.status, 408);
     assert_eq!(error.code, "timeout");
+}
+
+#[test]
+fn pooled_membership_rechecks_external_hierarchy_and_schema_changes() {
+    let (_dir, db) = build_db_with(true);
+    let mut writer = conn(&db);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        serve_listener(db, "/", None, None, 1, Vec::new(), listener).unwrap();
+    });
+    // A single connection exercises the same verified schema on each request.
+    let member = || {
+        let url = format!("http://127.0.0.1:{port}/ValueSet/$validate-code?url=http://snomed.info/sct?fhir_vs=ecl/%3C%3C73211009&system=http://snomed.info/sct&code=46635009");
+        let response: Value = serde_json::from_str(&get_with_retry(&url)).unwrap();
+        param_bool(&response, "result").unwrap()
+    };
+    let check_hierarchy = |expected: bool| {
+        let outcomes = if expected {
+            ["subsumes", "subsumed-by"]
+        } else {
+            ["not-subsumed"; 2]
+        };
+        let base = format!("http://127.0.0.1:{port}");
+        let urls = [
+            "CodeSystem/$subsumes?codeA=73211009&codeB=46635009",
+            "CodeSystem/$subsumes?codeA=46635009&codeB=73211009",
+        ];
+        for (url, outcome) in urls.iter().zip(outcomes) {
+            let response: Value =
+                serde_json::from_str(&get_with_retry(&format!("{base}/{url}"))).unwrap();
+            assert_eq!(param_code(&response, "outcome"), Some(outcome), "{url}");
+        }
+        let batch = serde_json::json!({"resourceType":"Bundle", "type":"batch",
+            "entry": urls.map(|url| serde_json::json!({"request":{"method":"GET","url":url}}))
+        });
+        let body = ureq::post(format!("{base}/"))
+            .header("Content-Type", "application/fhir+json")
+            .send(batch.to_string())
+            .unwrap()
+            .into_body()
+            .read_to_string()
+            .unwrap();
+        let response: Value = serde_json::from_str(&body).unwrap();
+        for (i, outcome) in outcomes.iter().enumerate() {
+            let entry = &response["entry"][i];
+            assert_eq!(entry["response"]["status"], "200");
+            assert_eq!(param_code(&entry["resource"], "outcome"), Some(*outcome));
+        }
+        assert_eq!(member(), expected);
+    };
+    check_hierarchy(true);
+    check_hierarchy(true);
+
+    // Ordinary writes do not change SQLite's schema version. The completion
+    // marker must still force a recursive read instead of the stale closure.
+    let delete = "DELETE FROM concept_isa WHERE child_id='46635009' AND parent_id='73211009'";
+    assert_eq!(writer.execute(delete, []).unwrap(), 1);
+    check_hierarchy(false);
+    writer
+        .execute(
+            "INSERT INTO concept_isa(child_id,parent_id) VALUES ('46635009','73211009')",
+            [],
+        )
+        .unwrap();
+    sct_rs::commands::tct::build(&mut writer, false).unwrap();
+    check_hierarchy(true);
+
+    // With a missing trigger, DDL is the only signal: the stale closure
+    // continues to claim it is complete after deletion of the source edge.
+    writer
+        .execute_batch("DROP TRIGGER tct_invalidate_isa_delete")
+        .unwrap();
+    assert_eq!(writer.execute(delete, []).unwrap(), 1);
+    assert!(writer
+        .prepare("SELECT 1 FROM concept_ancestors_meta WHERE schema_version=1")
+        .unwrap()
+        .exists([])
+        .unwrap());
+    check_hierarchy(false);
 }
 
 #[test]

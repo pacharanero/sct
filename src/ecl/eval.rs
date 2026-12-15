@@ -396,14 +396,45 @@ fn eval_op(
     Ok(set_from(out))
 }
 
+/// Structural evidence for one pooled connection. SQLite changes the schema
+/// cookie on DDL, but ordinary writes can invalidate the closure without
+/// touching the schema. Always read its completion marker in the same
+/// snapshot as the hierarchy query, even on a cache hit.
+#[cfg(feature = "serve")]
+#[derive(Default)]
+pub(crate) struct TctSchema {
+    verified_version: Option<i64>,
+}
+
+#[cfg(feature = "serve")]
+impl TctSchema {
+    pub(crate) fn usable(&mut self, snapshot: &ReadSnapshot<'_>) -> Result<bool> {
+        let conn = snapshot.conn;
+        let version = conn
+            .prepare_cached("PRAGMA main.schema_version")?
+            .query_row([], |row| row.get::<_, i64>(0))?;
+        if self.verified_version == Some(version) {
+            return tct_marker_complete(conn);
+        }
+        self.verified_version = None;
+        let usable = has_tct(conn)?;
+        if usable {
+            self.verified_version = Some(version);
+        }
+        Ok(usable)
+    }
+}
+
 /// Point membership for a single focus. Caller holds a ReadSnapshot. Return
 /// None when the bounded evaluator should handle the expression instead.
 #[cfg(feature = "serve")]
 pub(crate) fn indexed_membership(
-    conn: &Connection,
+    snapshot: &ReadSnapshot<'_>,
+    schema: &mut TctSchema,
     expr: &Expr,
     code: &str,
 ) -> Result<Option<bool>> {
+    let conn = snapshot.conn;
     let (op, inner) = match expr {
         Expr::Op(op, inner) => (Some(*op), inner.as_ref()),
         _ => (None, expr),
@@ -416,7 +447,7 @@ pub(crate) fn indexed_membership(
         op,
         Some(Op::DescendantOf | Op::DescendantOrSelfOf | Op::AncestorOf | Op::AncestorOrSelfOf)
     );
-    if transitive && !has_tct(conn)? {
+    if transitive && !schema.usable(snapshot)? {
         return Ok(None);
     }
     if let Some(term) = term {
@@ -533,6 +564,10 @@ pub(crate) fn has_tct_completion_marker(conn: &Connection) -> Result<bool> {
         return Ok(false);
     }
 
+    tct_marker_complete(conn)
+}
+
+fn tct_marker_complete(conn: &Connection) -> Result<bool> {
     conn.prepare_cached(
         "SELECT COUNT(*) = 1
              AND MIN(schema_version) = ?1

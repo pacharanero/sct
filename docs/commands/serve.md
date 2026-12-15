@@ -142,6 +142,8 @@ curl -X POST 'http://localhost:8080/ValueSet/$expand' \
 
 ## Transitive closure fallback
 
+Direct and batch `$subsumes` calls recheck the closure in the same SQLite snapshot as the relationship query. If another connection edits the hierarchy, the server uses recursive traversal until the closure is valid again. A rebuild takes effect without restarting the server.
+
 At startup, `sct serve` checks whether the database has a usable transitive closure table: a transactionally completed table with the expected schema, indexes, and source/closure invalidation triggers. Ancestor lookup, subsumption, and hierarchy ECL expansion use indexed TCT queries when usable and correct recursive-CTE fallbacks otherwise. A missing, legacy, stale, or damaged TCT produces the shared build-or-repair instruction on server stderr, never inside a FHIR response; run `sct tct --db <db>` to remove the warning and accelerate those operations.
 
 ## Request-local terminology

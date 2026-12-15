@@ -85,6 +85,10 @@ For FHIR text-filter expansions, a filter exceeding the server's match limit is 
 
 For SCT-H02, `membership_matches_bounded_ecl_for_simple_and_compound_sets` in `tests/serve.rs` compares FHIR point membership with full ECL evaluation on the synthetic release, with and without a closure. `expansion_totals_match_across_page_boundaries` checks ordered membership and totals including zero-count and out-of-range pages. These checks cover implementation consistency, not clinical suitability.
 
+`pooled_membership_rechecks_external_hierarchy_and_schema_changes` exercises a warm HTTP connection pool while another connection edits the source hierarchy, rebuilds the closure and drops an invalidation trigger. Direct and batch subsumption in both directions must agree with simple ECL membership. Structural checks are reused only for the same connection and SQLite schema version. Each read snapshot still checks the closure completion marker before using the index.
+
+`validation_reads_designations_only_for_a_supplied_display` checks preferred terms, fully specified names, synonyms and mismatches for installed CodeSystem, stored ValueSet and ECL validation. A malformed synonym list fails a supplied display check with a server error. Successful code-only validation does not establish the integrity of unused designations.
+
 `active_descendant_pages_preserve_totals_and_designations_across_inactive_rows` compares paged active descendants against the unrestricted synthetic expansion with the known inactive concept removed. It checks ordering, designations and exact totals, including empty pages.
 
 For structured FHIR inputs, `structured_coding_uses_the_same_validation_and_mapping_contracts` in `tests/fhir_conformance.rs` checks conflicting identities, version rejection, per-coding display validation and multiple codings on synthetic data. A successful validation of one coding does not establish equivalence between the supplied codings.
@@ -162,6 +166,10 @@ For pinned inline ValueSets, `installed_inline_versions_are_enforced_before_expa
 `postcoordinated_validation_checks_components_groups_and_coding_identity` checks individual and batch responses, with and without a closure table. A misleading annotation, wrong range or ambiguous combination must not establish membership. The [bounded expression profile](spec/ecl.md#post-coordinated-codings) does not check every MRCM rule or establish that a structure can take laterality. A positive result is evidence of structural membership only. Clinical authoring requires independent validation of the model and intended meaning.
 
 `transient_whole_release_difference_can_be_version_specific` checks the default code difference between two complete releases and the explicit version-specific alternative. `transient_core_imports_respect_supplied_identities_and_versions` checks that a conflicting pin cannot silently select a bundled R4 list. Unknown enumerated members of complete systems are omitted. A fragment still cannot establish absence.
+
+`subsumption_checks_exact_identifiers_in_both_directions` checks that indexed and recursive subsumption require both submitted identifiers to exist, including for equivalence. A numeric alias or a dangling closure row cannot establish a relationship. The indexed query observes one SQLite snapshot and reuses the prepared statement, not previous answers.
+
+For SCT-H06, `workers_keep_admission_skip_cancelled_jobs_and_recover_from_panics` checks the single-worker queue under cancellation and failure. `database_overload_is_refused_and_recovers` and `run_db_blocking_interrupts_queries_at_the_deadline` check overload refusal, expired work and SQL interruption. A worker failure must not become a negative terminology result.
 
 ### Supplier / deployer evidence interface
 

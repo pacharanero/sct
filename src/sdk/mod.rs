@@ -1088,14 +1088,29 @@ fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
 
 /// Preferred term for a concept that may legitimately be absent from this
 /// edition, so a missing row is `None` rather than an error.
-fn lookup_preferred_term_opt(conn: &Connection, id: &str) -> Result<Option<String>, SctError> {
-    conn.query_row(
-        "SELECT preferred_term FROM concepts WHERE id = ?1",
-        [id],
-        |row| row.get::<_, String>(0),
-    )
-    .optional()
-    .map_err(SctError::query)
+pub(crate) fn lookup_preferred_term_opt(
+    conn: &Connection,
+    id: &str,
+) -> Result<Option<String>, SctError> {
+    conn.prepare_cached("SELECT preferred_term FROM concepts WHERE id = ?1")
+        .map_err(SctError::query)?
+        .query_row([id], |row| row.get(0))
+        .optional()
+        .map_err(SctError::query)
+}
+
+/// Code validation needs the preferred display and activity, but the full
+/// designation list is only evidence for checking a supplied display.
+#[cfg(feature = "serve")]
+pub(crate) fn query_concept_status(
+    conn: &Connection,
+    id: &str,
+) -> Result<Option<(String, bool)>, SctError> {
+    conn.prepare_cached("SELECT preferred_term, active FROM concepts WHERE id = ?1")
+        .map_err(SctError::query)?
+        .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()
+        .map_err(SctError::query)
 }
 
 #[cfg(feature = "serve")]
@@ -1447,24 +1462,31 @@ fn query_subsumption_inner(
     right: &str,
     known_tct: Option<bool>,
 ) -> Result<Subsumption, SctError> {
-    let _snapshot = crate::ecl::eval::ReadSnapshot::begin(conn).map_err(anyhow_query)?;
     let left_id = parse_sctid(left)?;
     let right_id = parse_sctid(right)?;
-    require_concept(conn, left)?;
-    if left != right {
-        require_concept(conn, right)?;
-    }
     if left == right {
+        require_concept(conn, left)?;
         return Ok(Subsumption::Equivalent);
     }
+    // The server holds the snapshot in which it verified the closure. The
+    // SDK probe and recursive fallback also need a multi-statement snapshot.
+    let _snapshot = if known_tct == Some(true) {
+        None
+    } else {
+        Some(crate::ecl::eval::ReadSnapshot::begin(conn).map_err(anyhow_query)?)
+    };
     let tct = match known_tct {
         Some(tct) => tct,
         None => crate::ecl::eval::has_tct(conn).map_err(anyhow_query)?,
     };
     if tct {
+        // Probe the exact TEXT identifiers as well as the integer closure
+        // keys. A numeric alias or a dangling edge cannot establish existence.
         let mut stmt = conn
             .prepare_cached(
                 "SELECT
+                     EXISTS(SELECT 1 FROM concepts WHERE id = ?1),
+                     EXISTS(SELECT 1 FROM concepts WHERE id = ?2),
                      EXISTS(
                          SELECT 1 FROM concept_ancestors
                          WHERE ancestor_id = ?1 AND descendant_id = ?2
@@ -1475,9 +1497,16 @@ fn query_subsumption_inner(
                      )",
             )
             .map_err(SctError::query)?;
-        let (left_subsumes, right_subsumes): (bool, bool) = stmt
-            .query_row(params![left, right], |row| Ok((row.get(0)?, row.get(1)?)))
+        let (has_left, has_right, left_subsumes, right_subsumes): (bool, bool, bool, bool) = stmt
+            .query_row(params![left, right], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
             .map_err(SctError::query)?;
+        if !has_left || !has_right {
+            return Err(SctError::ConceptNotFound {
+                id: if has_left { right } else { left }.to_owned(),
+            });
+        }
         return Ok(if left_subsumes {
             Subsumption::Subsumes
         } else if right_subsumes {
@@ -1486,6 +1515,8 @@ fn query_subsumption_inner(
             Subsumption::NotSubsumed
         });
     }
+    require_concept(conn, left)?;
+    require_concept(conn, right)?;
     let right_ancestors =
         crate::ecl::eval::ancestors_with_tct(conn, right_id, tct).map_err(|source| {
             SctError::Query {
@@ -1655,11 +1686,9 @@ fn parse_sctid(id: &str) -> Result<u64, SctError> {
 
 fn require_concept(conn: &Connection, id: &str) -> Result<(), SctError> {
     let exists = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM concepts WHERE id = ?1)",
-            [id],
-            |row| row.get::<_, bool>(0),
-        )
+        .prepare_cached("SELECT 1 FROM concepts WHERE id = ?1")
+        .map_err(SctError::query)?
+        .exists([id])
         .map_err(SctError::query)?;
     if exists {
         Ok(())

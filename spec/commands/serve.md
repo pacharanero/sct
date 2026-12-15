@@ -324,9 +324,7 @@ For active-only `<` and `<<` pages with a validated closure, read display and de
 GET /CodeSystem/$subsumes?system=http://snomed.info/sct&codeA=44054006&codeB=73211009
 ```
 
-Returns a `Parameters` resource with outcome `subsumedBy`, `subsumes`, `equivalent`, or
-`not-subsumed`. Implemented via recursive CTE on `concept_isa` - same query as `sct lexical`
-subsumption.
+Returns a `Parameters` resource with outcome `subsumed-by`, `subsumes`, `equivalent`, or `not-subsumed`. Direct and batch requests verify the transitive closure in the same read snapshot as the relationship query (`R120`). Only structural evidence is reused across requests on a connection, keyed by the SQLite schema version. If the completion marker is invalid or the schema is unsuitable, traversal uses `concept_isa` instead.
 
 ---
 
@@ -422,6 +420,8 @@ version loaded.
 ---
 
 ## HTTP server architecture
+
+After startup, each SQLite connection belongs to one dedicated worker thread. Handlers dispatch to the most recently idle worker or queue in arrival order. The database admission limit covers both queued and running work. A cancelled waiter cannot release a running job's slot. Workers skip abandoned jobs, check the original HTTP deadline before executing and enforce it through SQLite's progress handler. Batch entries share one connection and deadline. Autocomplete uses a separate Tokio blocking task and admission limit.
 
 `sct serve` reuses the Axum + Tokio HTTP stack already present in `--features gui`. It should
 be a separate `serve` Cargo feature that can be compiled without the GUI:

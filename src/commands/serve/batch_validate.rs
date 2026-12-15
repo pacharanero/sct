@@ -23,7 +23,7 @@ pub(super) async fn handle(
     let deadline = request_deadline();
     let registry = st.registry.clone();
     let version = st.release_version.clone();
-    run_db(&st, move |conn| {
+    run_db_with_schema(&st, move |conn, schema| {
         let _permit = permit;
         let root: Value = serde_json::from_str(&body)
             .map_err(|_| FhirError::invalid("expected a Parameters resource"))?;
@@ -122,7 +122,7 @@ pub(super) async fn handle(
                     if mode.is_some() {
                         return Err(FhirError::invalid("unsupported lenient-display-validation"));
                     }
-                    target.validate(conn, &input, version.as_deref(), pinned, deadline)
+                    target.validate(conn, schema, &input, version.as_deref(), pinned, deadline)
                 }
             });
             let resource = match result {
@@ -278,6 +278,7 @@ impl Target<'_> {
     pub(super) fn validate(
         &self,
         c: &mut Connection,
+        schema: &mut TctSchema,
         input: &OperationInput,
         version: Option<&str>,
         pinned: bool,
@@ -300,15 +301,22 @@ impl Target<'_> {
                         canonical,
                     } => ops::validate_constraint(
                         c,
+                        schema,
                         expression,
                         code,
                         Some(deadline),
                         display,
                         Some(canonical),
                     ),
-                    Self::Ecl(Some(ecl)) => {
-                        ops::validate_code_in_ecl(c, ecl, code, Some(deadline), display)
-                    }
+                    Self::Ecl(Some(ecl)) => ops::validate_constraint(
+                        c,
+                        schema,
+                        ecl,
+                        code,
+                        Some(deadline),
+                        display,
+                        None,
+                    ),
                     Self::Ecl(None) => ops::validate_code(c, code, display),
                     Self::Transient(_) => Err(FhirError::invalid("unexpected transient set")),
                 }?;
