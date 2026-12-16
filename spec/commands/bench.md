@@ -67,6 +67,28 @@ To test representation separately from candidate generation, take the union of t
 
 Sixteen targets entered the top ten and none left. The second strategy used 3.52 times as many vectors. It also omitted the hierarchy path. This is a shortlist experiment with known targets, not evidence of full-release recall or an isolated measurement of hierarchy effects. Check against every active concept before considering a storage change.
 
+### Independent synthetic probe (R15)
+
+Use the state names and coded transitions in [Synthea](https://github.com/synthetichealth/synthea/tree/0857400eacbbecc5a67c7d05740efa227d22db39/src/main/resources/modules) as an external source of queries and targets. These are artificial workflow labels. The author of a state could have used the coding display as inspiration. They are not independently reviewed clinical search logs. Requiring some word overlap with the coding display favours text matching. Keep this comparison separate from R62 and from any decision on a default model.
+
+`benchmarks/semantic-synthea.py` checks the input archive digest, reads the active concepts in SQLite and excludes guideline queries, guideline targets, ambiguous state labels and exact preferred terms. It selects one example per concept by deterministic SHA-256 order. Freeze both input files before running any models. Python 3.11 or newer, with a local R62 JSON report:
+
+```bash
+curl -fL https://codeload.github.com/synthetichealth/synthea/tar.gz/0857400eacbbecc5a67c7d05740efa227d22db39 -o target/synthea.tgz
+python3 benchmarks/semantic-synthea.py --archive target/synthea.tgz --db "$DB" --guideline-report "$REPORT" --output-dir .private/heldout
+```
+
+Pass each generated JSON file (a YAML subset) to `sct bench semantic --corpus` with the same database, index, model-specific embeddings and `--limit 100`. The two input SHA-256 digests on UK 43.0.0 were `d0f521df1be4c336f60f7dd987eccb842b6a9154b18b372c16bf6afcedd577a7` (conditions) and `449e3bd3f2bd22d68688efae212e78ed43845a4ef149e51b8e030ac076acb3b1` (procedures). Retain generated cases and reports locally.
+
+| Hybrid model | Condition top 10 / 100 | Procedure top 10 / 100 | Overall top 1 / 200 | Overall top 10 / 200 | MRR |
+|---|---:|---:|---:|---:|---:|
+| Nomic v1.5 | 73 | 58 | 74 | 131 | 0.453 |
+| Nomic v2 MoE | 64 | 59 | 75 | 123 | 0.457 |
+| EmbeddingGemma | 73 | 52 | 76 | 125 | 0.469 |
+| Qwen3 Embedding 0.6B | 65 | 63 | 67 | 128 | 0.438 |
+
+EmbeddingGemma led on first hits and MRR, while Nomic v1.5 retrieved six more targets in the top ten. The shortlist and model choice depend on the intended workload. Retain the defaults pending clinical review.
+
 ## 1. Why
 
 `sct` makes performance claims - "almost ridiculously fast on modern hardware" in the README, a benchmarks page with figures from three machines. A user has no way to check any of that on their own hardware without cloning the repository and running a Bash suite that expects Docker, `oha`, and a comparator server.

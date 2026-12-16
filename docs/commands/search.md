@@ -101,6 +101,8 @@ UK Monolith 43.0.0, 843,975 concepts, equal weights, `k = 60`, depth 100. Mean r
 
 **Already know the term?** On 47 exact preferred terms, fuzzy search alone ranked 46 first. Hybrid search with EmbeddingGemma ranked 32 first, rising to 44 with `--prefer-exact`. Try [the benchmark](bench.md#compare-retrieval-strategies) on your own queries. Hybrid search remains experimental.
 
+**Does the result carry over?** On a separate set of 200 synthetic workflow labels from Synthea, hybrid search with Nomic v1.5 put 131 targets in the first ten, against 125 for EmbeddingGemma. The models tied on conditions. The difference came from procedure labels. These labels are a proxy for search queries. We still need independently reviewed clinical examples before changing defaults.
+
 **It does not quietly degrade.** The database, FST index and embeddings must come from the same release and content (checked by release identifier and fingerprint), and if Ollama is unreachable the command fails with a message saying so rather than returning keyword-only results. To run without the meaning-based part on purpose, pass `--dense-weight 0`; Ollama is then not contacted.
 
 `--db`, `--embeddings` and `--index` use the usual discovery order; with no `--index`, the `.fst` beside the database with the same name is used first. Batch stdin (`-`) accepts up to 100 queries.

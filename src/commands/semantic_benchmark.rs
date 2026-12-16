@@ -121,6 +121,8 @@ enum QueryClass {
     Idiom,
     Misspelling,
     SynonymDilution,
+    SyntheticCondition,
+    SyntheticProcedure,
 }
 
 #[derive(Debug, Serialize)]
