@@ -43,11 +43,23 @@ There is no default mode and no bare `sct search <query>` - naming one explicitl
 
 `sct sayt` searches as you type, live in a terminal or over a stdio/HTTP line protocol - built for a session, not a single query. `sct search fuzzy` calls the exact same `search_typeahead` engine (whole-term prefix, then multi-word intersection, then a Levenshtein-tolerant fuzzy fallback when the cheaper passes found little) but wraps it as an ordinary one-shot command: `--format text|json|yaml`, `--ids` for piping, batch stdin (`-`), and a `--provenance` footer, matching the conventions every other `sct` query command follows.
 
-```console
-$ sct search fuzzy "asthm" --index snomed.fst
-195967001           Asthma (disorder)
+```bash
+sct search fuzzy "asthm" --index snomed.fst
+```
 
-$ sct search fuzzy "asthma" --index snomed.fst --format json
+Example output:
+
+``` { .text .no-copy }
+195967001           Asthma (disorder)
+```
+
+```bash
+sct search fuzzy "asthma" --index snomed.fst --format json
+```
+
+Example output:
+
+``` { .text .no-copy }
 {
   "results": [
     { "id": "195967001", "display": "Asthma", "score": 0.8, "tag": "disorder", "active": true }
@@ -63,8 +75,13 @@ The JSON shape matches `sct sayt --stdio` and `sct serve`'s `/autocomplete` exac
 
 `sct search hybrid` runs the meaning-based, keyword and typo-tolerant searches and merges them with weighted reciprocal-rank fusion (RRF). Each concept earns `weight / (k + position)` points from every search that finds it, and the points are added up. A concept several searches agree on rises; one found by a single search stays lower.
 
-```console
-$ sct search hybrid "heart attack" --limit 3
+```bash
+sct search hybrid "heart attack" --limit 3
+```
+
+Example output:
+
+``` { .text .no-copy }
 22298006            Myocardial infarction  [dense #1, lexical #2, fuzzy #1]
 ```
 

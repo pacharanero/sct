@@ -12,8 +12,13 @@ sct history <SCTID> [--db <FILE>] [-f text|json|yaml]
 
 ## Example
 
-```text
-$ sct history 9468002 --db snomed.db
+```bash
+sct history 9468002 --db snomed.db
+```
+
+Example output:
+
+``` { .text .no-copy }
   [9468002] Inactive example disorder
   INACTIVE - Duplicate
     Replaced by: [22298006] Myocardial infarction
@@ -26,8 +31,13 @@ Use a database built with `sct ndjson --include-inactive --refsets all` followed
 
 Without `--refsets all` the command **refuses to run**, because the Association reference sets it reports were never ingested:
 
-```text
-$ sct history 9468002 --db simple.db
+```bash
+sct history 9468002 --db simple.db
+```
+
+Example output:
+
+``` { .text .no-copy }
 Error: sct history needs historical association data, which this database did not load
 (its Association reference sets were never ingested). Rebuild with `sct ndjson --refsets all`
 then `sct sqlite`.

@@ -49,8 +49,13 @@ sct sayt --stdio --index snomed.fst
 
 One query per line on **stdin**; one line of JSON per query on **stdout**, flushed immediately:
 
-```console
-$ printf 'myoc\ntype 2 diab\n' | sct sayt --stdio --index snomed.fst --limit 3
+```bash
+printf 'myoc\ntype 2 diab\n' | sct sayt --stdio --index snomed.fst --limit 3
+```
+
+Example output:
+
+``` { .text .no-copy }
 {"query":"myoc","hits":[{"id":"9516401000001103","display":"Myocet","score":0.788,"tag":"product"}, ...]}
 {"query":"type 2 diab","hits":[{"id":"44054006","display":"Type 2 diabetes mellitus","score":0.8,"tag":"disorder"}, ...]}
 ```
@@ -71,8 +76,13 @@ sct serve --db snomed.db --fst snomed.fst
 
 Then a browser front-end hits it per keystroke (debounced):
 
-```console
-$ curl 'http://localhost:8080/autocomplete?q=myocard&count=5'
+```bash
+curl 'http://localhost:8080/autocomplete?q=myocard&count=5'
+```
+
+Example output:
+
+``` { .text .no-copy }
 {"query":"myocard","hits":[{"id":"22298006","display":"Myocardial infarction","score":0.77,"tag":"disorder"}, ...]}
 ```
 

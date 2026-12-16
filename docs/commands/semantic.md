@@ -86,8 +86,13 @@ Text and `--ids` output flatten result sets in query order; `--ids` cannot be co
 
 ## Output
 
+```bash
+sct semantic "can't stop peeing"
 ```
-$ sct semantic "can't stop peeing"
+
+Example output:
+
+``` { .text .no-copy }
 
 0.6815 | 87557004 | Urge incontinence of urine
 0.6762 | 249296002 | Sudden stoppage of urine flow
@@ -138,8 +143,13 @@ Real, verified failures from testing against the UK Monolith with `nomic-embed-t
 
 **Idiomatic phrases the model has no medical grounding for.** A colloquial phrase that doesn't share a vocabulary root with its clinical concept can fail outright, with no signal in the score that anything went wrong:
 
+```bash
+sct semantic "sticky blood" --limit 3
 ```
-$ sct semantic "sticky blood" --limit 3
+
+Example output:
+
+``` { .text .no-copy }
 0.6286 | 276403006 | Neonatal cord sticky
 0.6222 | 104051000119105 | Exposure to body fluid due to accidental needle stick injury
 0.6195 | 77262006 | Heel stick

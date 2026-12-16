@@ -57,8 +57,13 @@ sct trud auth your-key-here         # as an argument (lands in shell history)
 The key is checked against TRUD before it is stored, so a typo is caught immediately rather
 than on your first download:
 
-```console
-$ sct trud auth < my-trud-key.txt
+```bash
+sct trud auth < my-trud-key.txt
+```
+
+Example output:
+
+``` { .text .no-copy }
 sct trud auth: key verified against TRUD (uk_monolith subscribed)
 sct trud auth: stored key ********3456
 sct trud auth: wrote /home/you/.config/sct/config.toml
