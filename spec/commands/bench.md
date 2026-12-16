@@ -29,6 +29,44 @@ The UK 43.0.0 database had 6,421 normalised preferred labels shared by multiple 
 
 With `--prefer-exact`, exact top 1 reached 44/47 on both profiles (MRR 0.954 and 0.949 respectively). No control lost rank. Guideline top 1 and top 10 stayed the same. Only `kidney-disease` lost rank, by one place on each profile (overall guideline MRR 0.380 and 0.381). The query does not specify chronicity but the expected concept does. Keep that case visible for clinical review and the preference opt-in.
 
+### Four embedding profiles (R15)
+
+16 December 2026. [Hybrid results and settings](../../docs/commands/search.md#which-search-works-best) on UK Monolith 43.0.0, 843,975 concepts. The two overnight builds used the local RTX 4070 Laptop GPU. The runner verified the model digest and matching SQLite, FST and Arrow content fingerprints. Counts below use default ranking unless marked `--prefer-exact`.
+
+| Measure | EmbeddingGemma | Qwen3 Embedding 0.6B |
+|---|---:|---:|
+| Dimensions | 768 | 1,024 |
+| Build time | 102.5 min | 253.3 min |
+| Arrow size | 2.50 GiB | 3.30 GiB |
+| Ollama VRAM after build, not peak | 650 MiB | 2,261 MiB |
+| Query embedding / Arrow scan, 67 queries | 0.40 / 19.55 s | 0.61 / 26.29 s |
+| Dense top 1 / top 10 / MRR, 67 queries | 20 / 38 / 0.387 | 14 / 29 / 0.284 |
+| Hybrid top 1 / top 10 / MRR, 47 exact controls | 32 / 46 / 0.784 | 36 / 43 / 0.820 |
+| Same with `--prefer-exact` | 44 / 47 / 0.957 | 44 / 47 / 0.955 |
+
+The timings are single batch observations with uncontrolled filesystem cache state. Query classes overlap. Hybrid top-10 hits by class:
+
+| Class | Nomic v1.5 | Nomic v2 MoE | EmbeddingGemma | Qwen3 |
+|---|---:|---:|---:|---:|
+| Synonym dilution (26) | 17 | 18 | 22 | 18 |
+| Colloquial language (23) | 5 | 5 | 6 | 5 |
+| Category drift (11) | 4 | 4 | 4 | 3 |
+| Misspelling (10) | 7 | 7 | 8 | 8 |
+| Idiom (5) | 0 | 0 | 1 | 0 |
+
+The exact preference cost one rank on `kidney-disease` with all four models. With Qwen3 it also cost one place on `prediabetes` and `learning-difficulties`, while three other ranks improved. Keep the preference opt-in.
+
+### Synonym pooling pilot (R15)
+
+To test representation separately from candidate generation, take the union of the expected IDs and the first 20 dense EmbeddingGemma results for every guideline query. This deliberately puts all 47 targets in a 1,212-concept shortlist. Over the same 67 queries, compare one vector for the current paragraph with one per distinct non-empty preferred term, FSN or synonym. For the second strategy use the maximum cosine similarity per concept, then rank concepts, breaking ties by ID as in dense search.
+
+| Representation | Vectors | Top 1 | Top 10 | MRR at 100 |
+|---|---:|---:|---:|---:|
+| Combined paragraph | 1,212 | 20 | 38 | 0.396 |
+| Separate descriptions | 4,267 | 21 | 54 | 0.470 |
+
+Sixteen targets entered the top ten and none left. The second strategy used 3.52 times as many vectors. It also omitted the hierarchy path. This is a shortlist experiment with known targets, not evidence of full-release recall or an isolated measurement of hierarchy effects. Check against every active concept before considering a storage change.
+
 ## 1. Why
 
 `sct` makes performance claims - "almost ridiculously fast on modern hardware" in the README, a benchmarks page with figures from three machines. A user has no way to check any of that on their own hardware without cloning the repository and running a Bash suite that expects Docker, `oha`, and a comparator server.
