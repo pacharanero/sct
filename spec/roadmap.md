@@ -35,7 +35,10 @@ Human-led stages. See [design gates and acceptance tests](refset-discovery.md) a
 
 ## Browser SDK
 
-- [ ] `R3` Compare a compact NDJSON-derived artefact with SQLite WASM/OPFS for the [browser SDK](sdk.md). Benchmark load time and memory, and verify lookup, autocomplete, hierarchy, subsumption and an ECL subset against Rust fixtures. Host only synthetic data; keep users' artefacts and queries in-browser.
+- [ ] `R3` Explore a [local WebAssembly playground](sdk.md#r3---webassembly-and-browser-demo) when browser work resumes. Ship the engine and synthetic examples. Users supply their own licensed edition.
+  - [ ] `R3a` Try a full local `.fst` in a Web Worker. Share Rust typeahead between a keyboard-accessible search component and a terminal-style prompt. Check native parity, memory, startup and keystroke latency offline.
+  - [ ] `R3b` Compare a compact NDJSON-derived artefact with SQLite WASM/OPFS for lookup, hierarchy, subsumption and a bounded ECL subset. Measure storage and import costs, including browser-only RF2 preparation.
+  - [ ] `R3c` Assess direct acquisition from NHS TRUD and other national distributors against their licence and browser authentication requirements. Retain local file import regardless of provider support.
 
 ## Foundation and interface consistency
 

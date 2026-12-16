@@ -150,13 +150,27 @@ The live PyPI namespace check on 2026-07-24 found that `sct` is the actively mai
 
 Compiling pure Rust functions to `wasm32-unknown-unknown` is straightforward; compiling the current native query stack is not. `rusqlite`'s bundled SQLite and `memmap2` assume native files and memory mapping, while browser WASM uses sandboxed linear memory and browser file APIs. A full UK Monolith database is also several gigabytes, close to or beyond practical browser memory limits even before indexes. The project must not pretend that adding `wasm-bindgen` makes `snomed.db` browser-compatible.
 
-### Proposed browser data path
+### First experiment: search an edition on the user's device
 
-The preferred first design is a browser-specific, read-only artefact derived locally from canonical NDJSON, for example `release.sct-web`. A native command (provisionally `sct web build`) creates the compact artefact from the user's licensed data; the browser loads it through the File System Access API or file picker and queries it locally. Nothing is uploaded, and the public site never hosts licensed SNOMED content.
+Start `R3a` with **Open a local index** and **Try synthetic examples**. The existing UK Monolith 43.2.0 `.fst` with display terms covers 844,952 active concepts in about 135 MiB. This is a file-size observation, not a browser memory or latency result. The file picker lets someone with a prepared index try `sct` without installing it or running a terminology server. Show the edition, scope and activity information so a subset cannot be mistaken for a full release.
+
+Run the Rust reader in a Web Worker using browser-accessible bytes in place of native memory mapping. Share `search_typeahead` between a reusable search component and a terminal-style prompt that accepts a documented subset of `sct` commands. Show the equivalent command beside a visual search so users can take it back to the CLI. Render only the latest query's results. A prompt should report unsupported commands explicitly. This first experiment needs neither embeddings nor a SQLite database.
+
+Measure time to first usable search, peak memory including copies and keystroke-to-display latency on desktop and mobile. Compare IDs, order and inactive markers with the native reader on the same index. Test with the network disconnected after loading the page. Treat the synthetic fixture as a functional check; use a locally supplied national edition to demonstrate scale.
+
+### Beyond the search index
+
+For `R3b`, compare a browser-specific read-only artefact derived locally from canonical NDJSON with browser SQLite. A native command (provisionally `sct web build`) could prepare a compact file. To remove the need for any native preparation, also measure importing a user-selected RF2 ZIP in the browser through the same canonical NDJSON pipeline. Check temporary space, progress, cancellation and recovery before promising this on ordinary devices.
 
 The artefact should contain only what the demo needs: concept identity/display records, a compact lexical/FST index, IS-A adjacency or closure data, provenance, and optionally selected refsets. It remains regenerable from canonical NDJSON, preserving the project's primary-data invariant. Full-edition versus subset artefacts must be benchmarked before selecting a format; a codelist/ECL-limited subset may be the realistic browser-first path.
 
 An alternative is official SQLite WASM + OPFS behind a JavaScript storage adapter. Evaluate it against the derived artefact, but do not make the Rust engine depend on a browser SQLite implementation until the trade-off is measured. Selection criteria are initial load time, memory, query latency, browser support, implementation complexity and ability to keep all licensed bytes local.
+
+### Access to licensed releases
+
+For `R3c`, offer links to official distributors so users can sign in there and select their downloaded file locally. Direct transfer from a distributor into the browser is a later option per country. Confirm the provider permits this use, supports browser-safe authorisation and cross-origin downloads, and provides a way to verify the release. The native [TRUD API key](../docs/commands/trud.md#getting-a-trud-api-key) is a secret. Do not ask users to paste it into the site or send credentials or release files through an `sct` proxy. Local processing avoids hosting national releases but does not remove the user's licensing obligations.
+
+Default to session-only processing. If users opt into persistent browser storage, show the space used and offer deletion. Keep names, file contents, commands and search terms out of URLs, telemetry and remote logs. Verify the local query path separately from any explicit download.
 
 ### WASM surface and demo
 
@@ -164,7 +178,7 @@ An alternative is official SQLite WASM + OPFS behind a JavaScript storage adapte
 - Add browser query methods only through the same contracts as the Rust SDK.
 - Ship a tiny synthetic artefact with the public demo so it works immediately without licensed data.
 - Let users select their own locally generated artefact; show release provenance prominently and state that the file remains in the browser.
-- Support lookup, autocomplete, hierarchy navigation, subsumption and a clearly documented ECL subset in the first useful demo. Do not claim full parity until shared conformance cases pass.
+- Expand beyond autocomplete to lookup, hierarchy navigation, subsumption and a documented ECL subset as each operation passes shared conformance cases.
 - Host the static demo under the existing documentation site, with no runtime backend and no analytics that could observe terminology queries or filenames.
 - Consider an npm package only after the browser API stabilises; check the package name at implementation time.
 
