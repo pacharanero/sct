@@ -63,6 +63,20 @@ Human-led stages. See [design gates and acceptance tests](refset-discovery.md) a
 - [ ] `R51` Orchestrate `oha`, preserve raw JSON and generate scaling curves. Retire Bash paths only after fixture, failure and report parity.
 - [ ] `R21` After `R51`, publish throughput and latency by concurrency and pool size from a separate client machine.
 
+### Research publications (deferred)
+
+Resume when the maintainer selects a first article. The [publication plan](research-publication.md) records the evidence, open questions and review needed for each piece. The order below is editorial priority, not a dependency chain.
+
+- [ ] `R123` Launch a Research section with one readable, reproducible article, a reusable article format and [feedback routes](research-publication.md#feedback) through GitHub Issues and the Open Health Hub `sct` category. Link the existing benchmark and conformance pages.
+  - [ ] `R123a` Lead with [hybrid SNOMED CT search](research-publication.md#search): when does improving the first result make the shortlist worse? Repeat the paired comparisons (`R14`, `R15`).
+  - [ ] `R123b` Measure the cost of keeping SQLite hierarchy answers correct during edits. First white-paper candidate after independent replication.
+  - [ ] `R123c` Explain unknown membership in FHIR CodeSystem fragments, including client behaviour and the current HL7 position (`R17f`).
+  - [ ] `R123d` Test whether a codelist expressed as ECL preserves its clinical intent across releases (`R25`).
+  - [ ] `R123e` Show when relationship grouping changes ECL membership (`R100`).
+  - [ ] `R123f` Measure the memory and disk needed to build a national release on modest hardware.
+  - [ ] `R123g` Isolate which Rust optimisations improved FHIR performance on equivalent responses (`R20`, `R49`).
+  - [ ] `R123h` Show how to distinguish missing history evidence from a known absence of replacements (`R94`).
+
 ## Larger product capabilities
 
 - [ ] `R61` Deliver [LOINC](loinc.md) independently of SNOMED, in this order:
