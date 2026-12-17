@@ -14,7 +14,7 @@ Fuzzy search shares the typeahead engine: a multi-word query such as `infarction
 sct search lexical  <QUERY|-> [the same options as `sct lexical`]
 sct search semantic <QUERY|-> [the same options as `sct semantic`]
 sct search fuzzy    <QUERY|-> [--index <FILE>] [--limit <N>] [--format text|json|yaml] [--ids]
-sct search hybrid   <QUERY|-> [--db <FILE>] [--index <FILE>] [--embeddings <FILE>] [--dense-weight <W>] [--lexical-weight <W>] [--fuzzy-weight <W>] [--rrf-k <K>] [--limit <N>] [--format text|json|yaml] [--ids]
+sct search hybrid   <QUERY|-> [--db <FILE>] [--index <FILE>] [--embeddings <FILE>] [--dense-weight <W>] [--lexical-weight <W>] [--fuzzy-weight <W>] [--rrf-k <K>] [--prefer-exact] [--limit <N>] [--format text|json|yaml] [--ids]
 ```
 
 ---
@@ -61,6 +61,10 @@ The JSON shape matches `sct sayt --stdio` and `sct serve`'s `/autocomplete` exac
 
 ## `hybrid`: experimental weighted fusion
 
+Use `sct search hybrid --prefer-exact "myocardial infarction"` when looking up a known preferred term. Before applying `--limit`, this puts an active result first only if the FST search found it, its preferred term matches and no other indexed concept shares the wording through a preferred term, synonym or fully specified name without the semantic tag. Even an inactive alternative in the index blocks promotion. Matching uses Unicode NFC, lowercase and collapsed whitespace. Punctuation and accents matter.
+
+This option requires a positive fuzzy weight and an index built with display terms. The result carries `exact_preferred: true` in structured output. Scores and source ranks retain their original values, so use the returned order. Uniqueness only applies to this index. Review the concept before coding, especially when a query leaves out a qualifier such as chronicity.
+
 `sct search hybrid` runs the meaning-based, keyword and typo-tolerant searches and merges them with weighted reciprocal-rank fusion (RRF). Each concept earns `weight / (k + position)` points from every search that finds it, and the points are added up. A concept several searches agree on rises; one found by a single search stays lower.
 
 ```console
@@ -80,7 +84,24 @@ The weights are the sliders:
 | `--rrf-k` | `60` | Small `k` rewards top positions heavily; large `k` flattens the differences. |
 | `--depth` | `100` | How many results each search contributes before fusing. |
 
-**Experimental.** The defaults come from the `R62` comparison (67 guideline-derived queries, UK Monolith 43.0.0): fused search found the expected concept first about 31-34% of the time, against 18-25% for meaning-based search alone, and about a third of the queries were missed by every search. Moving `k` between 10 and 200 made no difference, and weights tuned on that corpus did not generalise, so equal weights are the default. Exact-term queries and the other embedding profiles have not been checked yet, so treat this as evidence-backed, not a clinical guarantee. See [`sct bench`](bench.md#compare-retrieval-strategies) to repeat the comparison on your own release, and [`spec/roadmap.md`](https://github.com/pacharanero/sct/blob/main/spec/roadmap.md) (`R14`/`R15`) for what remains.
+### Which search works best?
+
+`sct sayt` suggests concepts while you type, using the local FST. `sct search hybrid` takes a completed query and combines fuzzy, keyword and meaning-based results. The embedding model affects only the meaning-based part.
+
+On **67 guideline-derived queries**, hybrid search with EmbeddingGemma put the expected concept in the first ten results seven more times than Nomic v2. Both ranked it first 23 times.
+
+| Hybrid search model | First result | First ten | MRR |
+|---|---:|---:|---:|
+| EmbeddingGemma | 23/67 | **39/67** | 0.415 |
+| Nomic v2 MoE | 23/67 | 32/67 | 0.383 |
+| Nomic v1.5 | 21/67 | 31/67 | 0.383 |
+| Qwen3 Embedding 0.6B | 20/67 | 33/67 | 0.376 |
+
+UK Monolith 43.0.0, 843,975 concepts, equal weights, `k = 60`, depth 100. Mean reciprocal rank (MRR) awards 1 for first place, ½ for second, ⅓ for third and zero for a miss at depth 100.
+
+**Already know the term?** On 47 exact preferred terms, fuzzy search alone ranked 46 first. Hybrid search with EmbeddingGemma ranked 32 first, rising to 44 with `--prefer-exact`. Try [the benchmark](bench.md#compare-retrieval-strategies) on your own queries. Hybrid search remains experimental.
+
+**Does the result carry over?** On a separate set of 200 synthetic workflow labels from Synthea, hybrid search with Nomic v1.5 put 131 targets in the first ten, against 125 for EmbeddingGemma. The models tied on conditions. The difference came from procedure labels. These labels are a proxy for search queries. We still need independently reviewed clinical examples before changing defaults.
 
 **It does not quietly degrade.** The database, FST index and embeddings must come from the same release and content (checked by release identifier and fingerprint), and if Ollama is unreachable the command fails with a message saying so rather than returning keyword-only results. To run without the meaning-based part on purpose, pass `--dense-weight 0`; Ollama is then not contacted.
 

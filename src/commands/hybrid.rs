@@ -91,6 +91,11 @@ pub struct Args {
     #[arg(long, default_value = "1.0")]
     pub fuzzy_weight: f64,
 
+    /// Put a unique, active exact preferred-term match first. Requires FST
+    /// display terms and a positive fuzzy weight. Keeps the original RRF scores.
+    #[arg(long)]
+    pub prefer_exact: bool,
+
     /// Output format.
     #[arg(long, short = 'f', value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
@@ -115,6 +120,8 @@ pub(crate) enum RetrievalStrategy {
 #[derive(Debug, Clone, Copy, Serialize)]
 pub(crate) struct FusionPolicy {
     pub method: &'static str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub prefer_exact: bool,
     pub rrf_k: usize,
     pub dense_weight: f64,
     pub lexical_weight: f64,
@@ -148,16 +155,68 @@ impl FusionPolicy {
         );
         Ok(Self {
             method: FUSION_METHOD,
+            prefer_exact: false,
             rrf_k,
             dense_weight,
             lexical_weight,
             fuzzy_weight,
         })
     }
+
+    pub(crate) fn with_exact_preference(mut self, enabled: bool) -> Result<Self> {
+        if enabled {
+            anyhow::ensure!(
+                self.fuzzy_weight > 0.0,
+                "--prefer-exact requires a positive --fuzzy-weight"
+            );
+            self.prefer_exact = true;
+            self.method = "unique-preferred-term-then-weighted-rrf-v1";
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn check_index(self, index: &Index) -> Result<()> {
+        anyhow::ensure!(
+            !self.prefer_exact || index.has_terms(),
+            "--prefer-exact requires an FST with preferred terms; rebuild without --no-terms"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn rank(
+        self,
+        index: &Index,
+        query: &str,
+        dense: &[ComparisonCandidate],
+        lexical: &[ComparisonCandidate],
+        fuzzy: &[ComparisonCandidate],
+        limit: usize,
+    ) -> Vec<ComparisonCandidate> {
+        let mut results = fuse_rankings(dense, lexical, fuzzy, usize::MAX, self);
+        if self.prefer_exact {
+            if let Some(id) = index.unique_active_preferred(query) {
+                let id = id.to_string();
+                if let Some(pos) = results.iter().position(|candidate| {
+                    candidate.id == id
+                        && candidate.active
+                        && candidate
+                            .source_ranks
+                            .contains_key(&RetrievalStrategy::Fuzzy)
+                }) {
+                    results[pos].exact_preferred = true;
+                    results[..=pos].rotate_right(1);
+                }
+            }
+        }
+        results.truncate(limit);
+        results
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ComparisonCandidate {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub exact_preferred: bool,
     pub id: String,
     pub preferred_term: String,
     /// Source-native score. Lexical FTS exposes only rank, so this is null for
@@ -172,6 +231,7 @@ pub(crate) struct ComparisonCandidate {
 impl ComparisonCandidate {
     pub(crate) fn dense(concept: ScoredConcept) -> Self {
         Self {
+            exact_preferred: false,
             id: concept.id,
             preferred_term: concept.preferred_term,
             score: Some(f64::from(concept.score)),
@@ -182,6 +242,7 @@ impl ComparisonCandidate {
 
     pub(crate) fn lexical(concept: SearchHit) -> Self {
         Self {
+            exact_preferred: false,
             id: concept.id,
             preferred_term: concept.preferred_term,
             score: None,
@@ -192,6 +253,7 @@ impl ComparisonCandidate {
 
     pub(crate) fn fuzzy(concept: crate::index::Hit) -> Self {
         Self {
+            exact_preferred: false,
             id: concept.concept_id.to_string(),
             preferred_term: concept.term,
             score: Some(f64::from(concept.score)),
@@ -273,6 +335,7 @@ pub(crate) fn fuse_rankings(
     let mut results: Vec<_> = fused
         .into_iter()
         .map(|(id, candidate)| ComparisonCandidate {
+            exact_preferred: false,
             id,
             preferred_term: candidate.preferred_term,
             score: Some(candidate.score),
@@ -305,7 +368,8 @@ pub fn run(args: Args) -> Result<()> {
         args.dense_weight,
         args.lexical_weight,
         args.fuzzy_weight,
-    )?;
+    )?
+    .with_exact_preference(args.prefer_exact)?;
     let depth = args.depth.max(args.limit);
 
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
@@ -314,6 +378,7 @@ pub fn run(args: Args) -> Result<()> {
     let snomed = Snomed::open(&db).with_context(|| format!("opening {}", db.display()))?;
     let index = Index::open(&index_path)
         .with_context(|| format!("opening FST index {}", index_path.display()))?;
+    policy.check_index(&index)?;
     let embedding_provenance = semantic::read_arrow_provenance(&embeddings)?;
     verify_same_content(
         snomed.provenance(),
@@ -385,8 +450,10 @@ pub fn run(args: Args) -> Result<()> {
 
     let mut budget = ResultBudget::new();
     let mut fused = Vec::with_capacity(queries.len());
-    for ((dense, lexical), fuzzy) in dense.iter().zip(&lexical).zip(&fuzzy) {
-        let results = fuse_rankings(dense, lexical, fuzzy, args.limit, policy);
+    for (query, ((dense, lexical), fuzzy)) in
+        queries.iter().zip(dense.iter().zip(&lexical).zip(&fuzzy))
+    {
+        let results = policy.rank(&index, query, dense, lexical, fuzzy, args.limit);
         budget.retain(results.len(), "hybrid search")?;
         fused.push(results);
     }
@@ -484,13 +551,17 @@ fn write_output(
 }
 
 fn candidate_json(candidate: &ComparisonCandidate) -> Value {
-    json!({
+    let mut value = json!({
         "id": candidate.id,
         "preferred_term": candidate.preferred_term,
         "score": candidate.score,
         "active": candidate.active,
         "source_ranks": candidate.source_ranks,
-    })
+    });
+    if candidate.exact_preferred {
+        value["exact_preferred"] = json!(true);
+    }
+    value
 }
 
 /// `[marker]<id>  <term>  [dense #3, lexical #1]` - the bracket shows which
@@ -508,8 +579,13 @@ fn render_line(candidate: &ComparisonCandidate) -> String {
     } else {
         INACTIVE_MARKER
     };
+    let exact = if candidate.exact_preferred {
+        "exact preferred term, "
+    } else {
+        ""
+    };
     format!(
-        "{marker}{:<18}  {}  [{sources}]",
+        "{marker}{:<18}  {}  [{exact}{sources}]",
         candidate.id,
         single_line(&candidate.preferred_term)
     )
@@ -532,6 +608,7 @@ mod tests {
 
     fn candidate(id: &str) -> ComparisonCandidate {
         ComparisonCandidate {
+            exact_preferred: false,
             id: id.into(),
             preferred_term: id.into(),
             score: None,
@@ -542,6 +619,58 @@ mod tests {
 
     fn equal_policy() -> FusionPolicy {
         FusionPolicy::new(60, 1.0, 1.0, 1.0).unwrap()
+    }
+
+    #[test]
+    fn exact_preference_requires_a_unique_active_label_before_truncation() {
+        let mut records = String::new();
+        for (id, term, synonyms, active) in [
+            ("22298006", "Café alpha", vec!["Alias"], true),
+            ("73211009", "Beta", vec![], true),
+            ("44054006", "Gamma", vec!["Beta"], false),
+            ("46635009", "Shared", vec![], true),
+            ("404684003", "Shared", vec![], true),
+        ] {
+            let record = json!({"id":id,"fsn":format!("{term} (finding)"),"preferred_term":term,"synonyms":synonyms,"active":active,"hierarchy":"Test","hierarchy_path":[],"parents":[],"children_count":0,"attributes":{},"module":"x","effective_time":"","schema_version":3});
+            records.push_str(&format!("{record}\n"));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.fst");
+        let mut file = std::fs::File::create(&path).unwrap();
+        crate::index::build(records.as_bytes(), &mut file).unwrap();
+        drop(file);
+        let index = Index::open(&path).unwrap();
+        for query in [
+            "Alias",
+            "Beta",
+            "Gamma",
+            "Shared",
+            "Cafe alpha",
+            "Café-alpha",
+            "Café",
+        ] {
+            assert_eq!(index.unique_active_preferred(query), None, "{query}");
+        }
+        let query = "CAFE\u{301}  alpha";
+        let fuzzy: Vec<_> = index
+            .search_typeahead(query, 1, true)
+            .into_iter()
+            .map(ComparisonCandidate::fuzzy)
+            .collect();
+        let other = [candidate("73211009")];
+        let original = equal_policy().rank(&index, query, &other, &other, &fuzzy, 2);
+        assert_eq!(original[0].id, "73211009");
+        let policy = equal_policy().with_exact_preference(true).unwrap();
+        let ranked = policy.rank(&index, query, &other, &other, &fuzzy, 1);
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].id, "22298006");
+        assert!(ranked[0].exact_preferred);
+        assert_eq!(ranked[0].score, original[1].score);
+        assert_eq!(ranked[0].source_ranks, original[1].source_ranks);
+        assert!(FusionPolicy::new(60, 1.0, 1.0, 0.0)
+            .unwrap()
+            .with_exact_preference(true)
+            .is_err());
     }
 
     #[test]
