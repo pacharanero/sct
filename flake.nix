@@ -44,7 +44,7 @@
 
             meta = {
               description = "Local-first SNOMED CT toolchain: query, FHIR terminology server, crossmaps, codelists";
-              homepage = "https://github.com/pacharanero/sct";
+              homepage = "https://pacharanero.github.io/sct/";
               license = pkgs.lib.licenses.agpl3Plus;
               mainProgram = "sct";
               platforms = systems;
