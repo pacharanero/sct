@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::commands::hybrid::{
-    fuse_rankings, verify_same_content, ComparisonCandidate, FusionPolicy, RetrievalStrategy,
+    verify_same_content, ComparisonCandidate, FusionPolicy, RetrievalStrategy,
 };
 use crate::commands::semantic::{self, ScoredConcept};
 use crate::index::Index;
@@ -70,6 +70,10 @@ pub struct Args {
     #[arg(long, default_value = "1.0")]
     pub fuzzy_weight: f64,
 
+    /// Apply hybrid search's unique active preferred-term priority to the comparison.
+    #[arg(long, requires_all = ["db", "index"])]
+    pub prefer_exact: bool,
+
     /// Ranked results retained per case and searched for expected concepts.
     #[arg(long, default_value = "1000")]
     pub limit: usize,
@@ -113,9 +117,12 @@ struct CorpusCase {
 enum QueryClass {
     CategoryDrift,
     ColloquialLanguage,
+    ExactTerm,
     Idiom,
     Misspelling,
     SynonymDilution,
+    SyntheticCondition,
+    SyntheticProcedure,
 }
 
 #[derive(Debug, Serialize)]
@@ -282,7 +289,8 @@ pub fn run(args: Args) -> Result<()> {
         args.dense_weight,
         args.lexical_weight,
         args.fuzzy_weight,
-    )?;
+    )?
+    .with_exact_preference(args.prefer_exact)?;
     let resolved = crate::paths::resolve_embeddings(args.embeddings.as_deref())?;
     let embeddings = resolved.path;
     ensure_distinct_output(
@@ -764,6 +772,7 @@ fn build_comparison(
     let snomed = Snomed::open(db).with_context(|| format!("opening {}", db.display()))?;
     let index = Index::open(index_path)
         .with_context(|| format!("opening FST index {}", index_path.display()))?;
+    policy.check_index(&index)?;
     verify_same_content(
         snomed.provenance(),
         embedding_provenance,
@@ -833,7 +842,10 @@ fn build_comparison(
         .iter()
         .zip(&lexical_results)
         .zip(&fuzzy_results)
-        .map(|((dense, lexical), fuzzy)| fuse_rankings(dense, lexical, fuzzy, limit, policy))
+        .zip(cases)
+        .map(|(((dense, lexical), fuzzy), case)| {
+            policy.rank(&index, &case.query, dense, lexical, fuzzy, limit)
+        })
         .collect();
     let hybrid_batch_ns = elapsed_ns(fusion_started);
 
