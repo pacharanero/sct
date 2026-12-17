@@ -45,7 +45,10 @@ benchmarks/profiles/
 site/
 
 # Agents - scratch output from agent tooling, never part of the repo
-.claude
+# Claude scratch files stay out, but the shared settings are tracked, even where the folder is ignored globally.
+!/.claude/
+**/.claude/*
+!/.claude/settings.json
 .playwright-mcp/
 .playwright/
 playwright-report/
