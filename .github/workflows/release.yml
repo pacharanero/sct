@@ -478,7 +478,7 @@ jobs:
           cat > Formula/sct.rb <<EOF
           class Sct < Formula
             desc "Local-first SNOMED CT toolchain: RF2 → NDJSON, SQLite, Parquet, embeddings, MCP server"
-            homepage "https://github.com/pacharanero/sct"
+            homepage "https://pacharanero.github.io/sct/"
             version "$VERSION"
             license "AGPL-3.0-or-later"
 
@@ -532,7 +532,7 @@ jobs:
           {
               "version": "$VERSION",
               "description": "Local-first SNOMED CT toolchain: RF2 to NDJSON, SQLite, Parquet, embeddings, MCP server",
-              "homepage": "https://github.com/pacharanero/sct",
+              "homepage": "https://pacharanero.github.io/sct/",
               "license": "AGPL-3.0-or-later",
               "architecture": {
                   "64bit": {
