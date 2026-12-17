@@ -54,7 +54,9 @@ The timings are single batch observations with uncontrolled filesystem cache sta
 | Misspelling (10) | 7 | 7 | 8 | 8 |
 | Idiom (5) | 0 | 0 | 1 | 0 |
 
-The exact preference cost one rank on `kidney-disease` with all four models. With Qwen3 it also cost one place on `prediabetes` and `learning-difficulties`, while three other ranks improved. Keep the preference opt-in.
+Replaying both policies on the same source rankings moved `kidney-disease` down one place with each model. No other guideline target changed rank in that paired comparison. Keep the preference opt-in.
+
+The two Qwen3 runs had different dense result orderings on 29 of 67 queries despite matching recorded settings. Ordinary fusion on the second run's inputs already raised top-ten hits from 33 to 34. The cause of that variation is unknown. Compare policies on fixed inputs and measure variation between runs separately.
 
 ### Synonym pooling pilot (R15)
 
@@ -87,7 +89,7 @@ Pass each generated JSON file (a YAML subset) to `sct bench semantic --corpus` w
 | EmbeddingGemma | 73 | 52 | 76 | 125 | 0.469 |
 | Qwen3 Embedding 0.6B | 65 | 63 | 67 | 128 | 0.438 |
 
-EmbeddingGemma led on first hits and MRR, while Nomic v1.5 retrieved six more targets in the top ten. The shortlist and model choice depend on the intended workload. Retain the defaults pending clinical review.
+Among hybrid strategies, EmbeddingGemma led on first hits and MRR, while Nomic v1.5 retrieved six more targets in the top ten. Dense Nomic v1.5 alone retrieved 137/200 in the top ten. Retain the defaults pending clinical review.
 
 ## 1. Why
 

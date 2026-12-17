@@ -72,13 +72,14 @@ sct bench semantic \
   --db snomed.db \
   --index snomed.fst \
   --corpus benchmarks/scenarios/semantic-search-guideline.yaml \
+  --limit 100 \
   --format json \
   --output retrieval-comparison.json
 ```
 
 `--db` and `--index` must be supplied together. Before measuring anything, the runner requires the database, FST index, and Arrow artefact to have the same release identifier and canonical-content fingerprint, then verifies that every expected concept exists in both the database and embeddings. Missing provenance, legacy artefacts without fingerprints, mismatched releases, and mismatched content all fail rather than producing an invalid comparison.
 
-The hybrid candidate uses weighted reciprocal-rank fusion over the three complete retained rankings. The default is equal weights with `k = 60`; use `--dense-weight`, `--lexical-weight`, `--fuzzy-weight`, and `--rrf-k` to test alternatives or set a source weight to zero for an ablation run. These flags and defaults are shared with [`sct search hybrid`](search.md#hybrid-experimental-weighted-fusion), which uses the same fusion code, so a benchmark run reproduces what the command returns.
+The hybrid candidate uses weighted reciprocal-rank fusion over the three complete retained rankings. The default is equal weights with `k = 60`; use `--dense-weight`, `--lexical-weight`, `--fuzzy-weight`, and `--rrf-k` to test alternatives or set a source weight to zero for an ablation run. The benchmark and [`sct search hybrid`](search.md#hybrid-experimental-weighted-fusion) share the fusion code. Match the benchmark's `--limit` to the command's `--depth` (100 by default) when comparing the same inputs.
 
 Dense-only reports retain schema version 1. Comparison reports use schema version 2 and add a `comparison` object containing:
 
@@ -90,7 +91,7 @@ Dense-only reports retain schema version 1. Comparison reports use schema versio
 
 #### Exact-term controls
 
-Add `--prefer-exact` to a comparison with `--db` and `--index` to test the [hybrid preference](search.md#hybrid-experimental-weighted-fusion). Compare the same corpus and depth with and without the flag. Only the hybrid ordering changes. Check individual cases for regressions even if the top-1 rate improves.
+Add `--prefer-exact` to a comparison with `--db` and `--index` to test the [hybrid preference](search.md#hybrid-experimental-weighted-fusion). Compare the same corpus and depth with and without the flag. Check that the source rankings match before attributing changes to the preference. Check individual cases for regressions even if the top-1 rate improves.
 
 Can a strategy retrieve a concept when the query is its preferred term? For a separate control corpus, take the distinct `expected_ids` from the guideline corpus and look up each active concept's `preferred_term` in the same release. Use one case per SCTID, with a unique `id`, that term as `query`, the single SCTID in `expected_ids` and `classes: [exact-term]`. Keep the generated terms and ranked results local. Use a local Ollama endpoint for licensed queries.
 
