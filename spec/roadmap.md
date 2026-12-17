@@ -36,9 +36,10 @@ Human-led stages. See [design gates and acceptance tests](refset-discovery.md) a
 ## Browser SDK
 
 - [ ] `R3` Explore a [local WebAssembly playground](sdk.md#r3---webassembly-and-browser-demo) when browser work resumes. Ship the engine and synthetic examples. Users supply their own licensed edition.
-  - [ ] `R3a` Try a full local `.fst` in a Web Worker. Share Rust typeahead between a keyboard-accessible search component and a terminal-style prompt. Check native parity, memory, startup and keystroke latency offline.
-  - [ ] `R3b` Compare a compact NDJSON-derived artefact with SQLite WASM/OPFS for lookup, hierarchy, subsumption and a bounded ECL subset. Measure storage and import costs, including browser-only RF2 preparation.
-  - [ ] `R3c` Assess direct acquisition from NHS TRUD and other national distributors against their licence and browser authentication requirements. Retain local file import regardless of provider support.
+  - [ ] `R3a` [Prove local search](sdk.md#first-experiment-search-an-edition-on-the-users-device) with an existing `.fst` in a Web Worker. Share Rust typeahead between a reusable search component and a command prompt. Check native parity, keyboard use, offline operation, memory, startup and keystroke latency on a full edition.
+  - [ ] `R3b` [Extend beyond search](sdk.md#beyond-the-search-index) after `R3a`. Compare a compact NDJSON-derived artefact with SQLite WASM/OPFS for lookup, hierarchy, subsumption and bounded ECL. Test browser-only RF2 import, interrupted upgrades, quotas and deletion.
+  - [ ] `R3c` [Assess each distributor](sdk.md#access-to-licensed-releases) separately, starting with NHS TRUD. Link to official sign-in and retain file import. Enable direct downloads only after verifying permission, browser authorisation, cross-origin access and integrity.
+  - [ ] `R3d` [Qualify the static demo](sdk.md#wasm-completion-criteria) for each supported browser and operation. Start with `R3a` alone if it passes. Publish measured limits, shared conformance results and evidence that queries and local content stay on the device.
 
 ## Foundation and interface consistency
 

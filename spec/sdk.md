@@ -146,6 +146,8 @@ The live PyPI namespace check on 2026-07-24 found that `sct` is the actively mai
 
 ## R3 - WebAssembly and browser demo
 
+Status: proposed, deferred. [Roadmap](roadmap.md#browser-sdk). The first decision is whether someone can open a national search index and type responsively without installing `sct` or contacting a terminology server. `R3a` can ship through `R3d` without waiting for browser RF2 conversion or distributor integration. Keep a visible distinction between opening a prepared file, building an index in the browser and acquiring a release.
+
 ### Constraint: native storage does not come for free
 
 Compiling pure Rust functions to `wasm32-unknown-unknown` is straightforward; compiling the current native query stack is not. `rusqlite`'s bundled SQLite and `memmap2` assume native files and memory mapping, while browser WASM uses sandboxed linear memory and browser file APIs. A full UK Monolith database is also several gigabytes, close to or beyond practical browser memory limits even before indexes. The project must not pretend that adding `wasm-bindgen` makes `snomed.db` browser-compatible.
@@ -158,6 +160,13 @@ Run the Rust reader in a Web Worker using browser-accessible bytes in place of n
 
 Measure time to first usable search, peak memory including copies and keystroke-to-display latency on desktop and mobile. Compare IDs, order and inactive markers with the native reader on the same index. Test with the network disconnected after loading the page. Treat the synthetic fixture as a functional check; use a locally supplied national edition to demonstrate scale.
 
+| `R3a` milestone | Acceptance check |
+|---|---|
+| Read a local index | Build the browser reader without native file mapping. Check version, lengths, offsets and display tables before enabling search. Truncated, unsupported and unlabelled indexes give actionable errors. A failed file selection must never silently switch the user to synthetic data. |
+| Share the search engine | Replay exact, partial final-word, reordered, typo and no-hit queries against native `sct sayt --stdio` and the worker with identical limits and fuzzy settings. Preserve SCTIDs as strings, including values outside JavaScript's safe integer range. Check duplicate labels, punctuation, accents and inactive concepts. |
+| Compare two interfaces | Type `infarction myo`, navigate with arrows, select with Enter and dismiss with Escape. Verify the search component and prompt return the same ordered concepts. Announce results to screen readers. Show the matching CLI command using a file placeholder. Parse supported commands as data, without executing shell code. |
+| Handle rapid changes | Replay typing, deletion and a release switch while searches are pending. Discard replies for older queries or indexes. Clear the old selection on switch. On worker failure, offer a clean restart and identify which dataset is open. |
+
 ### Beyond the search index
 
 For `R3b`, compare a browser-specific read-only artefact derived locally from canonical NDJSON with browser SQLite. A native command (provisionally `sct web build`) could prepare a compact file. To remove the need for any native preparation, also measure importing a user-selected RF2 ZIP in the browser through the same canonical NDJSON pipeline. Check temporary space, progress, cancellation and recovery before promising this on ordinary devices.
@@ -166,11 +175,17 @@ The artefact should contain only what the demo needs: concept identity/display r
 
 An alternative is official SQLite WASM + OPFS behind a JavaScript storage adapter. Evaluate it against the derived artefact, but do not make the Rust engine depend on a browser SQLite implementation until the trade-off is measured. Selection criteria are initial load time, memory, query latency, browser support, implementation complexity and ability to keep all licensed bytes local.
 
+For `R3b`, run the same fixture and query set through both storage options. Compare cold open and reopen, bytes stored, peak temporary space, memory and response times. Check fingerprint and release identity before combining files. Exercise unknown IDs, reflexive and directional subsumption, grouped relationships and unsupported ECL. Missing hierarchy or refset evidence must produce an explicit limitation rather than an empty answer.
+
+For a browser build, compare the canonical content fingerprint with a native build using the same RF2 input, locale, activity and refset options. Bound decompressed bytes and check available storage. Stage a replacement separately and activate it only after validation. Simulate cancellation, tab closure, storage exhaustion and eviction. Recover the previous complete edition if available, otherwise ask for a file. Test deletion after a browser restart.
+
 ### Access to licensed releases
 
 For `R3c`, offer links to official distributors so users can sign in there and select their downloaded file locally. Direct transfer from a distributor into the browser is a later option per country. Confirm the provider permits this use, supports browser-safe authorisation and cross-origin downloads, and provides a way to verify the release. The native [TRUD API key](../docs/commands/trud.md#getting-a-trud-api-key) is a secret. Do not ask users to paste it into the site or send credentials or release files through an `sct` proxy. Local processing avoids hosting national releases but does not remove the user's licensing obligations.
 
 Default to session-only processing. If users opt into persistent browser storage, show the space used and offer deletion. Keep names, file contents, commands and search terms out of URLs, telemetry and remote logs. Verify the local query path separately from any explicit download.
+
+Record `R3c` as a per-provider decision: official portal, supported editions, terms reviewed and date, credential flow, allowed download origins including redirects, checksum source and fallback. Start with portal links. Test authorised direct transfer only with provider-approved test credentials. Cancelled sign-in, expired access, denied subscription, blocked cross-origin requests and mismatched checksums must leave the current edition intact. If a provider requires a reusable secret in the page, keep portal download and local import as the supported route.
 
 ### WASM surface and demo
 
@@ -183,6 +198,10 @@ Default to session-only processing. If users opt into persistent browser storage
 - Consider an npm package only after the browser API stabilises; check the package name at implementation time.
 
 ### WASM completion criteria
+
+Apply `R3d` to each release of the playground. Record browser and OS versions, device memory and storage mode for desktop Chromium, Firefox and Safari, plus Android Chrome and iOS Safari where available. Mark untested combinations explicitly. For each dataset size record cold and warm starts, median and 95th-percentile keystroke-to-display time, peak memory where measurable and failure behaviour. Agree the target devices and latency budget before measuring. If a full edition exceeds a device's limits, publish the measured boundary and label any subset explicitly.
+
+Exercise the static site with a synthetic marker in the filename, content and query. Check network traffic while connected as well as usability offline, including error paths, switching releases and clearing data. Verify session-only mode leaves no application copy after closing. Check the distributable package and site assets for licensed content before publication. Publish only synthetic fixtures and reviewed aggregate measurements.
 
 - `wasm32-unknown-unknown` builds in CI from the canonical Rust code without native SQLite/mmap dependencies leaking into the target.
 - The public demo runs against the bundled synthetic fixture and a user-selected local artefact.
