@@ -88,9 +88,18 @@ sct completions --dir ~/.elvish/lib elvish
 ## Example
 
 ```bash
-$ sct completions install --shell zsh
-$ exec zsh
-$ sct <TAB>
+sct completions install --shell zsh
+```
+
+```bash
+exec zsh
+```
+
+Type `sct ` and press **Tab**.
+
+Example output:
+
+``` { .text .no-copy }
 codelist     completions  diagram      diff         ecl          embed
 fst          gui          help         info         lexical      lookup
 map          markdown     mcp          ndjson       parquet      paths

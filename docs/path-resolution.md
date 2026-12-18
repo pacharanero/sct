@@ -117,8 +117,13 @@ The message lists every step that was tried - so it's always obvious whether to 
 
 `sct paths` prints the currently resolved locations:
 
+```bash
+sct paths
 ```
-$ sct paths
+
+Example output:
+
+``` { .text .no-copy }
 data home:       ~/.local/share/sct                                           default
 config home:     ~/.config/sct                                                default
 config file:     ~/.config/sct/config.toml                                    exists
@@ -138,11 +143,23 @@ The right-hand column says exactly *which* resolution rule matched. Useful when 
 
 Every build command names its output after its input, so you can tell which release an artefact came from without opening it:
 
-```console
-$ sct ndjson --rf2 SnomedCT_MonolithRF2_PRODUCTION_20260701T120000Z.zip
-Output: snomedct-monolithrf2-production-20260701t120000z.ndjson
+```bash
+sct ndjson --rf2 SnomedCT_MonolithRF2_PRODUCTION_20260701T120000Z.zip
+```
 
-$ sct sqlite --ndjson snomedct-monolithrf2-production-20260701t120000z.ndjson
+Example output:
+
+``` { .text .no-copy }
+Output: snomedct-monolithrf2-production-20260701t120000z.ndjson
+```
+
+```bash
+sct sqlite --ndjson snomedct-monolithrf2-production-20260701t120000z.ndjson
+```
+
+Example output:
+
+``` { .text .no-copy }
 Output: snomedct-monolithrf2-production-20260701t120000z.db
 ```
 
