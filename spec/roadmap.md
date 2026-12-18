@@ -12,8 +12,8 @@
 
 ## Terminology capability
 
-- [~] `R14` Measure missed matches at the [final-word prefix limit](../docs/commands/sayt.md) and check that ranking changes preserve exact matches. Evaluate clinical and frequency-aware ranking, hierarchy and semantic-tag filters, and the remaining `R15` profiles before promoting [hybrid search](../docs/commands/search.md) from experimental.
-- [~] `R15` Compare remaining profiles, per-synonym max pooling and clinical models on the [guideline corpus](../docs/commands/bench.md#compare-retrieval-strategies) against the [UK 43.0.0 baseline](https://github.com/pacharanero/sct/blob/b012087d99c2832e67c2810f58a5db79ee833fbd/spec/roadmap.md#L51-L53). Report quality by query class, latency, build time, memory, dimensions and Arrow size before changing defaults.
+- [~] `R14` Get clinical review of `kidney-disease` and test the [opt-in exact preference](commands/bench.md#exact-preferred-term-controls-r14r15) on independent queries before changing defaults. Check [final-word prefix coverage](commands/fst.md#final-word-prefix-coverage-r14) on further editions. Evaluate clinical and frequency-aware ranking, hierarchy and semantic-tag filters before promoting [hybrid search](../docs/commands/search.md) from experimental.
+- [~] `R15` Compare full-release synonym pooling and clinical models against the [four-profile baseline](commands/bench.md#four-embedding-profiles-r15). Validate on independently reviewed clinical queries and measure peak memory, build cost, scan time and index growth before changing defaults.
 - [~] `R28` Extend [bounded post-coordinated coding support](ecl.md#post-coordinated-codings) to a reusable SCG parser and pretty-printer. Parse and pretty-print RF2 OWL axioms and show logical definitions in concept views.
 - [ ] `R33` Parse and diagram MRCM domain, attribute and range constraints for authoring and post-coordination checks.
 - [ ] `R13` Design codelist v2 for native codes from multiple systems. Specify migration, validation and FHIR export while preserving v1 and `--include-maps` ([Q4](queries.md#q4)). RF2 exchange is a separate decision ([Q17](queries.md#q17)).
@@ -35,7 +35,11 @@ Human-led stages. See [design gates and acceptance tests](refset-discovery.md) a
 
 ## Browser SDK
 
-- [ ] `R3` Compare a compact NDJSON-derived artefact with SQLite WASM/OPFS for the [browser SDK](sdk.md). Benchmark load time and memory, and verify lookup, autocomplete, hierarchy, subsumption and an ECL subset against Rust fixtures. Host only synthetic data; keep users' artefacts and queries in-browser.
+- [ ] `R3` Explore a [local WebAssembly playground](sdk.md#r3---webassembly-and-browser-demo) when browser work resumes. Ship the engine and synthetic examples. Users supply their own licensed edition.
+  - [ ] `R3a` [Prove local search](sdk.md#first-experiment-search-an-edition-on-the-users-device) with an existing `.fst` in a Web Worker. Share Rust typeahead between a reusable search component and a command prompt. Check native parity, keyboard use, offline operation, memory, startup and keystroke latency on a full edition.
+  - [ ] `R3b` [Extend beyond search](sdk.md#beyond-the-search-index) after `R3a`. Compare a compact NDJSON-derived artefact with SQLite WASM/OPFS for lookup, hierarchy, subsumption and bounded ECL. Test browser-only RF2 import, interrupted upgrades, quotas and deletion.
+  - [ ] `R3c` [Assess each distributor](sdk.md#access-to-licensed-releases) separately, starting with NHS TRUD. Link to official sign-in and retain file import. Enable direct downloads only after verifying permission, browser authorisation, cross-origin access and integrity.
+  - [ ] `R3d` [Qualify the static demo](sdk.md#wasm-completion-criteria) for each supported browser and operation. Start with `R3a` alone if it passes. Publish measured limits, shared conformance results and evidence that queries and local content stay on the device.
 
 ## Foundation and interface consistency
 
@@ -62,6 +66,20 @@ Human-led stages. See [design gates and acceptance tests](refset-discovery.md) a
 - [ ] `R50` Migrate FHIR comparisons and synthetic conformance CI. Verify capabilities and semantics before timing identical requests; report payload size and per-byte costs where relevant. Fail on unavailable targets.
 - [ ] `R51` Orchestrate `oha`, preserve raw JSON and generate scaling curves. Retire Bash paths only after fixture, failure and report parity.
 - [ ] `R21` After `R51`, publish throughput and latency by concurrency and pool size from a separate client machine.
+
+### Research publications (deferred)
+
+Resume when the maintainer selects a first article. The [publication plan](research-publication.md) records the evidence, open questions and review needed for each piece. The order below is editorial priority, not a dependency chain.
+
+- [ ] `R123` Launch a Research section with one readable, reproducible article, a reusable article format and [feedback routes](research-publication.md#feedback) through GitHub Issues and the Open Health Hub `sct` category. Link the existing benchmark and conformance pages.
+  - [ ] `R123a` Lead with [hybrid SNOMED CT search](research-publication.md#search): when does improving the first result make the shortlist worse? Repeat the paired comparisons (`R14`, `R15`).
+  - [ ] `R123b` Measure the cost of keeping SQLite hierarchy answers correct during edits. First white-paper candidate after independent replication.
+  - [ ] `R123c` Explain unknown membership in FHIR CodeSystem fragments, including client behaviour and the current HL7 position (`R17f`).
+  - [ ] `R123d` Test whether a codelist expressed as ECL preserves its clinical intent across releases (`R25`).
+  - [ ] `R123e` Show when relationship grouping changes ECL membership (`R100`).
+  - [ ] `R123f` Measure the memory and disk needed to build a national release on modest hardware.
+  - [ ] `R123g` Isolate which Rust optimisations improved FHIR performance on equivalent responses (`R20`, `R49`).
+  - [ ] `R123h` Show how to distinguish missing history evidence from a known absence of replacements (`R94`).
 
 ## Larger product capabilities
 

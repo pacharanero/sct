@@ -6,6 +6,14 @@
 
 Typeahead intersects exact preceding words with a prefix of the final word, after its existing prefix, exact-word and optional fuzzy passes. Partial-word results fill spare slots without displacing existing results and are ordered deterministically by concept ID. The word FST expansion visits at most 50,000 keys; this bounds the scan but can omit matches. Word postings are per concept rather than per description, so matching words need not occur in the same description. Exact-word `lookup_words` is unchanged.
 
+### Final-word prefix coverage (R14)
+
+On the UK Monolith 43.0.0 index, the widest single-character prefix covered 14,166 of 181,510 distinct words. All 64 initial characters were below the 50,000-key cap. Every longer non-empty prefix selects a subset of one of these ranges, so the cap omitted no final-word matches on this build. This bound says nothing about the separate whole-description stream, fuzzy search, ranking or the number of free result slots. Keep the cap and check other editions with:
+
+```bash
+SCT_AUDIT_FST=/path/to/snomed.fst cargo test --lib final_word_prefix_coverage -- --ignored --nocapture
+```
+
 ---
 
 ## 1. Why

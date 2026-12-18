@@ -191,6 +191,26 @@ impl Index {
         hits
     }
 
+    /// Check the complete description posting, including synonyms and retired
+    /// concepts, before any search depth or display limit can hide a collision.
+    #[cfg(feature = "cli")]
+    pub(crate) fn unique_active_preferred(&self, query: &str) -> Option<u64> {
+        let key = normalise(query);
+        if key.is_empty() {
+            return None;
+        }
+        let (_, offset) = format::unpack(self.descriptions.get(key.as_bytes())?);
+        let postings = &self.mmap[self.postings.clone()];
+        let mut pos = offset as usize;
+        // A singleton's first delta is the concept id. Inspect the declared
+        // count, never infer uniqueness from a partially decoded posting.
+        if format::read_uvarint(postings, &mut pos)? != 1 {
+            return None;
+        }
+        let id = format::read_uvarint(postings, &mut pos)?;
+        (self.is_active(id) && normalise(&self.preferred_term(id)?) == key).then_some(id)
+    }
+
     /// Prefix search over the normalised key space (autocomplete).
     pub fn lookup_prefix(&self, prefix: &str, limit: usize) -> Result<Vec<Hit>> {
         let key = normalise(prefix);
@@ -560,6 +580,36 @@ fn intersect_sorted(a: &[u64], b: &[u64]) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every non-empty final-word prefix is contained in the range for its
+    /// first Unicode scalar. Check all such ranges without emitting any keys.
+    #[test]
+    #[ignore = "requires a local index in SCT_AUDIT_FST"]
+    fn final_word_prefix_coverage() -> Result<()> {
+        let path =
+            std::env::var_os("SCT_AUDIT_FST").context("set SCT_AUDIT_FST to a local index")?;
+        let index = Index::open(Path::new(&path))?;
+        let mut widths = HashMap::<char, usize>::new();
+        let mut stream = index.words.stream();
+        while let Some((key, _)) = stream.next() {
+            let first = std::str::from_utf8(key)?
+                .chars()
+                .next()
+                .context("empty word")?;
+            *widths.entry(first).or_default() += 1;
+        }
+        let widest = widths.values().max().context("empty word index")?;
+        eprintln!(
+            "{} words; {} initial characters; widest prefix {widest}; visit cap {STREAM_VISIT_CAP}",
+            index.words.len(),
+            widths.len()
+        );
+        anyhow::ensure!(
+            *widest <= STREAM_VISIT_CAP,
+            "some prefixes exceed the cap; compare postings before inferring concept misses"
+        );
+        Ok(())
+    }
 
     #[test]
     fn intersect_basic() {
