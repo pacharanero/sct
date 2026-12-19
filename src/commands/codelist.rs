@@ -19,6 +19,7 @@
 use anyhow::{bail, Context, Result};
 use chrono::Local;
 use clap::{Parser, Subcommand};
+use indexmap::IndexMap;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -49,7 +50,7 @@ pub struct Args {
 pub enum Verb {
     /// Scaffold a new .codelist file from template.
     New(NewArgs),
-    /// Add a concept to a codelist (resolved from the SNOMED CT database).
+    /// Add concepts to a codelist (resolved from the SNOMED CT database).
     Add(AddArgs),
     /// Move a concept to an explicit exclusion record.
     Remove(RemoveArgs),
@@ -115,9 +116,18 @@ pub struct AddArgs {
     /// Also add all active descendants.
     #[arg(long)]
     pub include_descendants: bool,
-    /// Inline comment to append to added lines.
+    /// Apply the same inline comment to every new concept.
     #[arg(long)]
     pub comment: Option<String>,
+    /// Read one SCTID and its comment per row, separated by a tab (UTF-8, no header).
+    /// Use `-` for stdin. Adds the whole batch in one revision (up to 10,000 rows or 8 MiB).
+    #[arg(
+        long,
+        value_name = "FILE",
+        value_parser = crate::paths::tilde_pathbuf,
+        conflicts_with_all = ["sctids", "ecl", "include_descendants", "comment"]
+    )]
+    pub comments_tsv: Option<PathBuf>,
 }
 
 #[derive(Parser, Debug)]
@@ -507,13 +517,26 @@ fn cmd_new(args: NewArgs) -> Result<()> {
 }
 
 fn cmd_add(args: AddArgs) -> Result<()> {
-    if args.sctids.is_empty() && args.ecl.is_none() {
-        bail!("provide at least one SCTID, or an ECL expression with --ecl");
+    if args.sctids.is_empty() && args.ecl.is_none() && args.comments_tsv.is_none() {
+        bail!("provide at least one SCTID, --ecl or --comments-tsv");
     }
 
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
     let conn = open_db(&db)?;
-    let mut cl = read_codelist(&args.file)?;
+    let comments = args
+        .comments_tsv
+        .as_deref()
+        .map(read_comments_tsv)
+        .transpose()?;
+    let cl = read_codelist(&args.file)?;
+    if let Some(rows) = comments {
+        return add_concepts(
+            &conn,
+            &args.file,
+            cl,
+            rows.into_iter().map(|(id, comment)| (id, Some(comment))),
+        );
+    }
     let parsed_ecl = args
         .ecl
         .as_deref()
@@ -534,30 +557,6 @@ fn cmd_add(args: AddArgs) -> Result<()> {
     } else {
         None
     };
-
-    // Auto-populate snomed_release from the DB's provenance the first time
-    // we touch this codelist with a real DB. Don't overwrite an existing
-    // value - the user may have set it deliberately to a different release.
-    if cl.front_matter.snomed_release.is_none() {
-        if let Ok(Some(p)) = crate::provenance::read_sqlite(&conn) {
-            if !p.release_date.is_empty() {
-                cl.front_matter.snomed_release = Some(p.release_date.clone());
-            }
-        }
-    }
-
-    // Collect existing active IDs to deduplicate.
-    let mut existing: HashSet<String> = cl
-        .body
-        .iter()
-        .filter_map(|l| {
-            if l.is_active() {
-                l.sctid().map(String::from)
-            } else {
-                None
-            }
-        })
-        .collect();
 
     let mut all_ids: Vec<String> = if let Some(ecl) = &args.ecl {
         let parsed = parsed_ecl.as_ref().expect("ECL was parsed above");
@@ -602,20 +601,40 @@ fn cmd_add(args: AddArgs) -> Result<()> {
         all_ids.sort();
     }
 
+    add_concepts(
+        &conn,
+        &args.file,
+        cl,
+        all_ids.into_iter().map(|id| (id, args.comment.clone())),
+    )
+}
+
+fn add_concepts(
+    conn: &Connection,
+    file: &Path,
+    mut cl: CodelistFile,
+    rows: impl IntoIterator<Item = (String, Option<String>)>,
+) -> Result<()> {
+    let mut existing: HashSet<String> = cl
+        .body
+        .iter()
+        .filter(|line| line.is_active())
+        .filter_map(|line| line.sctid().map(String::from))
+        .collect();
+
     let mut added = 0usize;
-    for id in &all_ids {
-        if existing.contains(id) {
+    for (id, comment) in rows {
+        if !existing.insert(id.clone()) {
             continue;
         }
-        let term = lookup_preferred_term(&conn, id)
-            .with_context(|| format!("SCTID {} not found in {}", id, db.display()))?;
+        let term = lookup_preferred_term(conn, &id).with_context(|| {
+            format!(
+                "looking up SCTID {id} in {}",
+                conn.path().unwrap_or("database")
+            )
+        })?;
 
-        cl.body.push(ConceptLine::Active {
-            id: id.clone(),
-            term,
-            comment: args.comment.clone(),
-        });
-        existing.insert(id.clone());
+        cl.body.push(ConceptLine::Active { id, term, comment });
         added += 1;
     }
 
@@ -624,14 +643,71 @@ fn cmd_add(args: AddArgs) -> Result<()> {
         return Ok(());
     }
 
+    // Keep an explicitly selected release when present.
+    if cl.front_matter.snomed_release.is_none() {
+        if let Ok(Some(p)) = crate::provenance::read_sqlite(conn) {
+            if !p.release_date.is_empty() {
+                cl.front_matter.snomed_release = Some(p.release_date);
+            }
+        }
+    }
     cl.front_matter.updated = today();
-    cl.front_matter.version += 1;
-    write_codelist(&cl, &args.file)?;
+    cl.front_matter.version = cl
+        .front_matter
+        .version
+        .checked_add(1)
+        .context("codelist version overflow")?;
+    write_codelist(&cl, file)?;
     println!(
         "Added {added} concept(s) to {}",
-        single_line(&args.file.to_string_lossy())
+        single_line(&file.to_string_lossy())
     );
     Ok(())
+}
+
+fn read_comments_tsv(path: &Path) -> Result<IndexMap<String, String>> {
+    use std::io::Read;
+
+    // Bound the entire input, including an unterminated line on stdin.
+    const MAX_BYTES: u64 = 8 * 1024 * 1024;
+    let input: Box<dyn Read> = if path == Path::new("-") {
+        Box::new(std::io::stdin().lock())
+    } else {
+        Box::new(std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?)
+    };
+    let mut text = String::new();
+    let bytes = input
+        .take(MAX_BYTES + 1)
+        .read_to_string(&mut text)
+        .context("reading --comments-tsv as UTF-8")?;
+    anyhow::ensure!(bytes <= MAX_BYTES as usize, "--comments-tsv exceeds 8 MiB");
+
+    let mut rows = IndexMap::new();
+    for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        let number = index + 1;
+        anyhow::ensure!(
+            number <= super::batch::MAX_BATCH_ITEMS,
+            "--comments-tsv exceeds {} rows",
+            super::batch::MAX_BATCH_ITEMS
+        );
+        let (id, comment) = line
+            .split_once('\t')
+            .with_context(|| format!("--comments-tsv line {number}: expected SCTID<TAB>comment"))?;
+        crate::sctid::validate_syntax(id)
+            .with_context(|| format!("--comments-tsv line {number}"))?;
+        anyhow::ensure!(
+            !comment.is_empty() && comment.trim() == comment && !comment.chars().any(char::is_control),
+            "--comments-tsv line {number}: expected one non-empty comment without surrounding whitespace, tabs or controls"
+        );
+        if let Some(previous) = rows.insert(id.to_owned(), comment.to_owned()) {
+            anyhow::ensure!(
+                previous == comment,
+                "--comments-tsv line {number}: conflicting comments for SCTID {id}"
+            );
+        }
+    }
+    anyhow::ensure!(!rows.is_empty(), "--comments-tsv contains no rows");
+    Ok(rows)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

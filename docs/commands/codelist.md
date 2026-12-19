@@ -174,9 +174,29 @@ sct codelist add codelists/diabetes.codelist \
 sct ecl expand "<<73211009" | sct codelist add codelists/diabetes.codelist -
 ```
 
-Deduplicates silently. Bumps `version` and updates `updated` date.
+`add` leaves existing active entries and their comments alone. If it adds any concepts, it increments `version` once and sets `updated` to today's date. Repeating the same batch leaves the file unchanged.
 
 `--include-descendants` expands every SCTID supplied directly or through stdin. It conflicts with `--ecl`, whose expression already defines the exact result set and can encode any required hierarchy expansion or exclusions. Descendant expansion and transitive ECL operators use the indexed TCT when its completion marker, schema, indexes, and source/closure invalidation triggers are valid and otherwise remain correct through recursive CTEs; when the fallback is needed, the command writes the shared `sct tct --db <db>` guidance to stderr.
+
+#### A different comment for each concept (`--comments-tsv`)
+
+Use a two-column UTF-8 file with no header. Each row contains an SCTID, one tab and a non-empty comment. `sct` looks up the preferred term in the database. For example:
+
+```bash
+printf '73211009\tParent concept\n46635009\tType 1 only\n' > notes.tsv
+sct codelist add codelists/diabetes.codelist --comments-tsv notes.tsv
+```
+
+To pipe the same rows, use `--comments-tsv -`:
+
+```bash
+printf '73211009\tParent concept\n46635009\tType 1 only\n' |
+  sct codelist add codelists/diabetes.codelist --comments-tsv -
+```
+
+Keep each comment on one line without surrounding whitespace, tabs or control characters. Quotes and `#` are literal. Identical rows count once. If two rows give different comments for one SCTID, a row is malformed or a new SCTID cannot be resolved to an active concept, the whole batch fails and the file stays unchanged. The limits are 10,000 rows and 8 MiB.
+
+`--comments-tsv` supplies both the IDs and their comments. Use it with the codelist path and optional `--db`. It conflicts with positional IDs (including `-`), `--comment`, `--ecl` and `--include-descendants`.
 
 #### Reading SCTIDs from stdin (`-`)
 
