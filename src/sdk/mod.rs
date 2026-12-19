@@ -22,7 +22,7 @@ use crate::schema::SCHEMA_VERSION;
 
 pub use crate::codelist::{
     Author, CodelistFile, ConceptLine, EffectiveMember, FrontMatter, IncludeRef, MemberSource,
-    Warning,
+    SignoffValue, Warning,
 };
 pub use crate::provenance::Provenance;
 pub use crate::refset::{

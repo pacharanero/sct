@@ -387,8 +387,27 @@ RF2 export (SNOMED CT Simple Reference Set) is deferred: producing a valid refse
 | `authors` | `name`, `orcid`, `affiliation`, `role` per contributor |
 | `snomed_release` | Which SNOMED release was used (`YYYYMMDD`) - critical for reproducibility |
 | `organisation` | Owning organisation |
+| `signoffs` | Review records for a published list (see below) |
 | `warnings` | Structured warnings (see below) |
 | `tags` | For discovery and grouping |
+
+### Sign-offs
+
+Use descriptive field names at every level. For example:
+
+```yaml
+signoffs:
+  - reviewer: Alex Smith
+    date: 2026-02-03
+    approved: true
+    evidence:
+      review_number: 42
+      concepts: ["22298006", "46635009"]
+```
+
+Numbers, booleans and nulls are valid **values**. As field names, `1`, `true` and `null` are ambiguous even when quoted. Move the number or flag into a named field such as `review_number` or `approved`. Empty keys, duplicate keys and keys made from lists or mappings are also invalid.
+
+The YAML front-matter accepts core tags such as `!!str`. Replace custom tags such as `!review 42` with ordinary fields such as `review_number: 42`. If `sct` refuses a file, the original stays unchanged. Check the intended meaning with the reviewer before editing a sign-off.
 
 ---
 

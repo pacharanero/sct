@@ -122,7 +122,7 @@ fn quoted_terms_survive_rf2_ndjson_sqlite_and_structured_lookup() {
         let value: Value = if format == "json" {
             serde_json::from_slice(&output.stdout).unwrap()
         } else {
-            serde_yaml_ng::from_slice(&output.stdout).unwrap()
+            noyalib::from_slice(&output.stdout).unwrap()
         };
         assert_terms(&value);
     }

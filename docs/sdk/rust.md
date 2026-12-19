@@ -1,10 +1,9 @@
 # Rust SDK
 
-Add `sct-rs` without the CLI's default server and TUI features:
+Use Rust 1.89 or later. To add the latest published `sct-rs` without the CLI's default server and TUI features:
 
-```toml
-[dependencies]
-sct-rs = { version = "0.19", default-features = false }
+```sh
+cargo add sct-rs --no-default-features
 ```
 
 Create a database from terminology content you are entitled to use:
@@ -99,6 +98,21 @@ let rendered = render_codelist(&codelist)?;
 # Ok(())
 # }
 ```
+
+### Migrating sign-offs from 0.31
+
+The first minor release after 0.31 changes `FrontMatter.signoffs` to `Option<Vec<sct_rs::sdk::SignoffValue>>`. If you name `serde_yaml_ng::Value` in your code, import `SignoffValue` from the SDK instead. It re-exports `noyalib::Value`. You can remove the old YAML dependency if you used it only for sign-offs.
+
+```rust
+use sct_rs::sdk::{FrontMatter, SignoffValue};
+
+fn add_signoff(metadata: &mut FrontMatter, reviewer: String) {
+    metadata.signoffs.get_or_insert_with(Vec::new)
+        .push(SignoffValue::String(reviewer));
+}
+```
+
+Mappings now have string keys. Use `.get("reviewer")` for optional fields because indexing a missing key can panic. The SDK checks [sign-off field names and YAML tags](../commands/codelist.md#sign-offs) when reading, rendering and writing a codelist. A failed check leaves the destination untouched.
 
 ## Errors and missing concepts
 

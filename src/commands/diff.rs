@@ -170,7 +170,7 @@ pub fn run(args: Args) -> Result<()> {
             let serialized = if args.format == DiffFormat::Json {
                 serde_json::to_string_pretty(&diffs)?
             } else {
-                serde_yaml_ng::to_string(&diffs)?
+                crate::yaml::to_string(&diffs)?
             };
             match &args.output {
                 Some(p) => std::fs::write(p, serialized)
@@ -414,6 +414,29 @@ mod tests {
             writeln!(f, "{}", serde_json::to_string(r).unwrap()).unwrap();
         }
         f
+    }
+
+    #[test]
+    fn yaml_preserves_string_ids_and_multiline_terms() {
+        let old = write_ndjson(&[]);
+        let term = "Review: #1\n---\nfalse";
+        let new = write_ndjson(&[make_record("22298006", term, "Clinical finding", true)]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("diff.yaml");
+        run(Args {
+            old: old.path().into(),
+            new: new.path().into(),
+            format: DiffFormat::Yaml,
+            output: Some(path.clone()),
+        })
+        .unwrap();
+        let diff: serde_json::Value = noyalib::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            diff,
+            serde_json::json!([{
+                "change": "added", "id": "22298006", "preferred_term": term, "hierarchy": "Clinical finding"
+            }])
+        );
     }
 
     #[test]

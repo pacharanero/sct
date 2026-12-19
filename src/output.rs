@@ -49,7 +49,7 @@ impl OutputFormat {
         Ok(match self {
             Self::Text => None,
             Self::Json => Some(serde_json::to_string_pretty(value)?),
-            Self::Yaml => Some(serde_yaml_ng::to_string(value)?),
+            Self::Yaml => Some(crate::yaml::to_string(value)?),
         })
     }
 
@@ -70,5 +70,21 @@ impl OutputFormat {
             }
             None => Ok(false),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yaml_keeps_text_distinct_from_numbers_booleans_and_nulls() {
+        let value = serde_json::json!({
+            "id": "22298006", "text": ["001", "true", "null", "1e3", "2026-01-01", "", "a:\tb\r\n# c"],
+            "values": [true, null, 123, u64::MAX, 0.25]
+        });
+        let yaml = OutputFormat::Yaml.render(&value).unwrap().unwrap();
+        let decoded: serde_json::Value = crate::yaml::from_str(&yaml).unwrap();
+        assert_eq!(decoded, value);
     }
 }

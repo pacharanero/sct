@@ -50,7 +50,7 @@ Human-led stages. See [design gates and acceptance tests](refset-discovery.md) a
 
 ## Assurance, documentation, and evidence
 
-- [ ] `R122` Replace unmaintained `chrono` ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)) and `unsafe-libyaml` via `serde_yaml_ng` ([RUSTSEC-2024-0449](https://rustsec.org/advisories/RUSTSEC-2024-0449.html)). Check timestamp formats, release date parsing, codelist YAML round trips and the public sign-off value type before migrating. Audit all three lockfiles.
+- [ ] `R122` Replace unmaintained `chrono` ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)). Check timestamp formats and release date parsing. Audit all three lockfiles.
 - [ ] `R106a` Settle [Q3](queries.md#q3) for fresh WAL databases. Test the [read-only sidecar policy](named-guarantees.md#1-read-only-database-queries) across CLI, SDK and FHIR, including concurrent writers, live WAL visibility and read-only directories.
 - [ ] `R98` Define reproducible artefact identity and transformation versions separately from build events. Compare synthetic rebuilds across paths, times and platforms without assuming identical SQLite bytes.
 - [~] `R99` Extend [named guarantees](named-guarantees.md#suggested-sequence-for-the-rest-of-r99) to the remaining SQLite readers and output formats. Test config and embedding discovery under hostile HOME/XDG settings, terminal behaviour, unexpected writes and unintended network access in isolated child processes.

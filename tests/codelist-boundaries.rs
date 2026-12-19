@@ -3,7 +3,7 @@
 
 #![cfg(feature = "cli")]
 
-//! Untrusted data must not become syntax in persisted codelist bodies.
+//! Untrusted data must not change meaning when a codelist is saved.
 
 use rusqlite::Connection;
 use sct_rs::commands::{ndjson, sqlite};
@@ -225,6 +225,35 @@ fn cli_add_rejects_corrupt_database_terms_without_mutating_codelist() {
             (DIABETES.into(), "Type 1 diabetes mellitus".into()),
         ]
     );
+}
+
+#[test]
+fn cli_refuses_to_rewrite_ambiguous_or_tagged_signoffs() {
+    let dir = tempfile::tempdir().unwrap();
+    let destination = dir.path().join("list.codelist");
+    let original = sdk::render_codelist(&sample()).unwrap();
+    for signoff in [
+        "{nested: [{1: Sam}]}",
+        "{!review author: Sam}",
+        "{approved: !review true}",
+        "!review {author: Sam}",
+    ] {
+        let source = original.replace("\n---\n", &format!("\nsignoffs:\n- {signoff}\n---\n"));
+        fs::write(&destination, &source).unwrap();
+        let output = cli(dir.path())
+            .arg("remove")
+            .arg(&destination)
+            .arg(MI)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{signoff}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            error.contains("descriptive field name") || error.contains("!review"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&destination).unwrap(), source.as_bytes());
+    }
 }
 
 #[test]

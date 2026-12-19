@@ -91,6 +91,28 @@ async fn run(cmd: Command) -> assert_cmd::assert::Assert {
         .expect("assert task joins")
 }
 
+fn assert_same_ranked_cases(json: &serde_json::Value, yaml: &serde_json::Value) {
+    // JSON and YAML can use different numbers of decimal places for the
+    // same f32. Compare scores at search precision and every other field exactly.
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct RankedCase {
+        expected_score: Option<f32>,
+        results: Vec<RankedResult>,
+        #[serde(flatten)]
+        fields: serde_json::Value,
+    }
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct RankedResult {
+        score: f32,
+        #[serde(flatten)]
+        fields: serde_json::Value,
+    }
+    let cases = |doc: &serde_json::Value| {
+        serde_json::from_value::<Vec<RankedCase>>(doc["cases"].clone()).unwrap()
+    };
+    assert_eq!(cases(json), cases(yaml));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn embed_then_semantic_surfaces_myocardial_infarction() {
     let server = MockServer::start().await;
@@ -256,19 +278,36 @@ cases:
 "#,
     )
     .unwrap();
-    let mut c = Command::cargo_bin("sct").unwrap();
-    c.args(["bench", "--no-provenance", "semantic", "--embeddings"])
-        .arg(&arrow)
-        .arg("--ollama-url")
-        .arg(server.uri())
-        .arg("--corpus")
-        .arg(&corpus)
-        .args(["--warmup", "0", "--limit", "5", "--format", "json"]);
-    let output = tokio::task::spawn_blocking(move || c.output().unwrap())
-        .await
-        .unwrap();
-    assert!(output.status.success());
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let benchmark = |format: &str, compare: bool| {
+        let mut c = Command::cargo_bin("sct").unwrap();
+        c.args(["bench", "--no-provenance", "semantic", "--embeddings"])
+            .arg(&arrow)
+            .arg("--ollama-url")
+            .arg(server.uri())
+            .arg("--corpus")
+            .arg(&corpus)
+            .args(["--warmup", "0", "--limit", "5", "--format", format]);
+        if compare {
+            c.arg("--db").arg(&db).arg("--index").arg(&fst);
+        }
+        run(c)
+    };
+    let json = benchmark("json", false).await.success();
+    let report: serde_json::Value = serde_json::from_slice(&json.get_output().stdout).unwrap();
+    let yaml = benchmark("yaml", false).await.success();
+    let decoded: serde_json::Value = noyalib::from_slice(&yaml.get_output().stdout).unwrap();
+    for key in [
+        "schema_version",
+        "corpus",
+        "artifact",
+        "ollama",
+        "policy",
+        "metrics",
+        "metrics_by_class",
+    ] {
+        assert_eq!(decoded[key], report[key], "{key}");
+    }
+    assert_same_ranked_cases(&report, &decoded);
     assert_eq!(report["schema_version"], 1);
     assert_eq!(report["corpus"]["case_count"], 3);
     assert_eq!(report["metrics_by_class"]["exact-term"]["cases"], 1);
@@ -284,23 +323,20 @@ cases:
 
     // Opt-in comparison keeps the dense report and adds exact ranked evidence
     // for lexical, fuzzy, and weighted reciprocal-rank fusion.
-    let mut c = Command::cargo_bin("sct").unwrap();
-    c.args(["bench", "--no-provenance", "semantic", "--embeddings"])
-        .arg(&arrow)
-        .arg("--db")
-        .arg(&db)
-        .arg("--index")
-        .arg(&fst)
-        .arg("--ollama-url")
-        .arg(server.uri())
-        .arg("--corpus")
-        .arg(&corpus)
-        .args(["--warmup", "0", "--limit", "5", "--format", "json"]);
-    let output = tokio::task::spawn_blocking(move || c.output().unwrap())
-        .await
-        .unwrap();
-    assert!(output.status.success());
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let json = benchmark("json", true).await.success();
+    let report: serde_json::Value = serde_json::from_slice(&json.get_output().stdout).unwrap();
+    let yaml = benchmark("yaml", true).await.success();
+    let decoded: serde_json::Value = noyalib::from_slice(&yaml.get_output().stdout).unwrap();
+    assert_eq!(decoded["schema_version"], 2);
+    // JSON is a YAML subset. Use the same float decoder for this exact
+    // comparison: serde_json's default reader rounds 1/65 one ULP lower.
+    let reference: serde_json::Value = noyalib::from_slice(&json.get_output().stdout).unwrap();
+    for key in ["artifacts", "policy", "strategies"] {
+        assert_eq!(
+            decoded["comparison"][key], reference["comparison"][key],
+            "{key}"
+        );
+    }
     assert_eq!(report["schema_version"], 2);
     for strategy in ["dense", "lexical", "fuzzy", "hybrid"] {
         let ranking = &report["comparison"]["strategies"][strategy];

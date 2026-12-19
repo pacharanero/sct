@@ -245,8 +245,7 @@ struct CffAuthor {
 #[test]
 fn citation_cff_matches_the_software_citation() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("CITATION.cff");
-    let cff: CitationCff =
-        serde_yaml_ng::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let cff: CitationCff = noyalib::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let software = Citation::from_provenance(&Provenance {
         type_tag: provenance::NDJSON_TYPE_TAG.to_string(),
         edition_label: "International".to_string(),
