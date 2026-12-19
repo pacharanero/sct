@@ -105,7 +105,7 @@ scoop install sct
 
 ### Cargo
 
-If you already have a Rust toolchain (via [rustup](https://rustup.rs), stable 1.88+):
+If you already have a Rust toolchain (via [rustup](https://rustup.rs), stable 1.89+):
 
 ```bash
 # Compile from crates.io

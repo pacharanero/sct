@@ -9,8 +9,11 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// A YAML value in a codelist's `signoffs` sequence.
+pub use noyalib::Value as SignoffValue;
+
 /// YAML front-matter of a `.codelist` file.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FrontMatter {
     pub id: String,
     pub title: String,
@@ -37,8 +40,9 @@ pub struct FrontMatter {
     pub organisation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub methodology: Option<String>,
+    /// Review records. Mapping keys must be unambiguous text at every level.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub signoffs: Option<Vec<serde_yaml_ng::Value>>,
+    pub signoffs: Option<Vec<SignoffValue>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warnings: Option<Vec<Warning>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -139,14 +143,66 @@ pub fn parse_codelist(text: &str) -> Result<CodelistFile> {
         .strip_prefix("---\n")
         .or_else(|| text.strip_prefix("---\r\n"))
         .context("codelist file must start with '---'")?;
-    let (yaml_part, body_part) = after_first
-        .split_once("\n---")
+    let boundary = after_first
+        .find("\n---")
         .context("codelist file missing closing '---' after front-matter")?;
-    let body_part = body_part.trim_start_matches(['\n', '\r']);
+    // Keep the final line break: it can belong to a YAML block scalar.
+    let (yaml_part, body_part) = after_first.split_at(boundary + 1);
+    let body_part = body_part[3..].trim_start_matches(['\n', '\r']);
 
-    let front_matter = serde_yaml_ng::from_str(yaml_part).context("parsing YAML front-matter")?;
+    let front_matter = parse_front_matter(yaml_part)?;
     let body = body_part.lines().map(parse_body_line).collect();
     Ok(CodelistFile { front_matter, body })
+}
+
+fn parse_front_matter(yaml: &str) -> Result<FrontMatter> {
+    // Check tags before conversion to string keys can discard them or
+    // turn a tagged number like `!review 42` into a tagged string.
+    let config = crate::yaml::parser_config().with_policy(noyalib::policy::DenyTags);
+    let metadata =
+        noyalib::from_str_with_config(yaml, &config).context("parsing YAML front-matter")?;
+    validate_signoff_keys(&metadata)?;
+    Ok(metadata)
+}
+
+// noyalib normalises scalar keys to strings. Once parsed we cannot tell `1:`
+// from `"1":`, so reject both before either can be rewritten as the other.
+fn validate_signoff_keys(metadata: &FrontMatter) -> Result<()> {
+    let mut pending: Vec<_> = metadata.signoffs.iter().flatten().collect();
+    while let Some(value) = pending.pop() {
+        match value.untag_ref() {
+            SignoffValue::Mapping(fields) => {
+                for (key, field) in fields {
+                    anyhow::ensure!(
+                        !ambiguous_signoff_key(key),
+                        "ambiguous YAML sign-off key {key:?}; use a descriptive field name such as 'reviewer' or 'date'"
+                    );
+                    pending.push(field);
+                }
+            }
+            SignoffValue::Sequence(items) => pending.extend(items),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn ambiguous_signoff_key(key: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        "", "~", "null", "true", "false", ".nan", ".inf", "+.inf", "-.inf",
+    ];
+    let key = key.trim();
+    if RESERVED.iter().any(|word| key.eq_ignore_ascii_case(word)) || key.parse::<f64>().is_ok() {
+        return true;
+    }
+    let unsigned = key.strip_prefix(['+', '-']).unwrap_or(key);
+    [("0x", 16), ("0o", 8), ("0b", 2)]
+        .iter()
+        .any(|(prefix, radix)| {
+            unsigned.strip_prefix(prefix).is_some_and(|digits| {
+                !digits.is_empty() && digits.chars().all(|c| c.is_digit(*radix))
+            })
+        })
 }
 
 pub(crate) fn parse_body_line(line: &str) -> ConceptLine {
@@ -233,8 +289,12 @@ fn split_id_term(s: &str) -> Option<(String, String)> {
 
 /// Render a codelist to its on-disk text form (front-matter + body).
 pub fn render_codelist(cl: &CodelistFile) -> Result<String> {
-    let yaml =
-        serde_yaml_ng::to_string(&cl.front_matter).context("serialising YAML front-matter")?;
+    let yaml = crate::yaml::to_string(&cl.front_matter).context("serialising YAML front-matter")?;
+    let round_trip = parse_front_matter(&yaml).context("checking YAML front-matter")?;
+    anyhow::ensure!(
+        round_trip == cl.front_matter,
+        "codelist front-matter cannot be represented without changing its meaning"
+    );
     let mut out = format!("---\n{}---\n", yaml);
     if !cl.body.is_empty() {
         out.push('\n');
@@ -629,6 +689,121 @@ mod tests {
             assert!(render_codelist(&cl).is_err(), "{line:?}");
             assert!(write_codelist(&cl, &path).is_err(), "{line:?}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "untouched");
+        }
+    }
+
+    #[test]
+    fn legacy_front_matter_preserves_structured_signoffs_and_scalar_types() {
+        // Indentless sequences and plain dates occur in existing .codelist files.
+        let source = r#"---
+id: '0012'
+title: 'Review: #2'
+description: |-
+  First line
+  ---
+  46635009 Not a member
+terminology: SNOMED CT
+created: 2026-01-01
+updated: 2026-02-03
+version: 7
+status: published
+licence: CC-BY-4.0
+copyright: Test
+appropriate_use: Testing
+misuse: None
+snomed_release: 20260101
+authors:
+- name: Zoë
+  role: reviewer
+signoffs:
+- reviewer: Zoë
+  date: 2026-02-03
+  approved: true
+  evidence: [!!str 22298006, 0012, 'false', null, 2, 18446744073709551615]
+  note: "reviewed\n# literal"
+- 'second review'
+- <<: {role: reviewer}
+---
+22298006 Myocardial infarction  # review
+"#;
+        let list = parse_codelist(source).unwrap();
+        let fm = &list.front_matter;
+        assert_eq!(fm.id, "0012");
+        assert_eq!(fm.description, "First line\n---\n46635009 Not a member");
+        assert_eq!(fm.created, "2026-01-01");
+        assert_eq!(fm.snomed_release.as_deref(), Some("20260101"));
+        assert_eq!(
+            serde_json::to_value(&fm.signoffs).unwrap(),
+            serde_json::json!([
+                {"reviewer": "Zoë", "date": "2026-02-03", "approved": true,
+                 "evidence": ["22298006", "0012", "false", null, 2, u64::MAX], "note": "reviewed\n# literal"},
+                "second review",
+                {"<<": {"role": "reviewer"}}
+            ])
+        );
+        let reopened = parse_codelist(&render_codelist(&list).unwrap()).unwrap();
+        assert_eq!(reopened.body, list.body);
+        assert_eq!(&reopened.front_matter, fm);
+    }
+
+    #[test]
+    fn ambiguous_signoff_keys_cannot_be_read_or_written_as_text() {
+        let mut list = sample("Test");
+        let rendered = render_codelist(&list).unwrap();
+        for key in [
+            "1", "'1'", "false", "TRUE", "null", "~", "2.5", "0x10", "-0o10", "0b10", ".inf",
+        ] {
+            let source = rendered.replace(
+                "\n---\n",
+                &format!("\nsignoffs:\n- nested:\n  - {key}: review\n---\n"),
+            );
+            let err = parse_codelist(&source).unwrap_err();
+            assert!(
+                err.to_string().contains("descriptive field name"),
+                "{key}: {err:#}"
+            );
+        }
+
+        // SDK callers can construct a value without going through the file parser.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.codelist");
+        std::fs::write(&path, &rendered).unwrap();
+        for value in [
+            "{nested: [{true: 1}]}",
+            "!review 42",
+            "!review {author: Sam}",
+        ] {
+            list.front_matter.signoffs = Some(vec![noyalib::from_str(value).unwrap()]);
+            assert!(write_codelist(&list, &path).is_err(), "{value}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), rendered);
+        }
+    }
+
+    #[test]
+    fn final_multiline_signoff_retains_trailing_newlines() {
+        for text in ["one\ntwo", "one\ntwo\n", "one\ntwo\n\n"] {
+            let mut list = sample("Test");
+            list.front_matter.signoffs = Some(vec![SignoffValue::String(text.into())]);
+            let rendered = render_codelist(&list).unwrap();
+            for source in [rendered.clone(), rendered.replace('\n', "\r\n")] {
+                let parsed = parse_codelist(&source).unwrap();
+                assert_eq!(parsed.front_matter.signoffs, list.front_matter.signoffs);
+                assert_eq!(parsed.body, list.body);
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_metadata_or_signoff_keys_are_rejected() {
+        let rendered = render_codelist(&sample("Test")).unwrap();
+        for duplicate in [
+            "version: 2",
+            "signoffs:\n- approved: true\n  approved: false",
+            "signoffs:\n- 1: first\n  '1': second",
+            "signoffs:\n- [a, b]: unsupported",
+        ] {
+            let text = rendered.replace("\n---\n", &format!("\n{duplicate}\n---\n"));
+            assert!(parse_codelist(&text).is_err(), "{duplicate}");
         }
     }
 

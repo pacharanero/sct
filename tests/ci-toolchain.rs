@@ -3,14 +3,14 @@
 
 #![cfg(feature = "cli")]
 
-use serde_yaml_ng::Value;
+use serde_json::Value;
 use std::{collections::BTreeSet, fs, path::Path};
 
 fn workflow(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(".github/workflows")
         .join(name);
-    serde_yaml_ng::from_str(&fs::read_to_string(&path).unwrap())
+    noyalib::from_str(&fs::read_to_string(&path).unwrap())
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
@@ -66,9 +66,9 @@ fn every_native_rust_job_sets_up_and_reports_the_file_selected_toolchain() {
         }
         let name = path.file_name().unwrap().to_str().unwrap();
         let workflow = workflow(name);
-        for (id, job) in workflow["jobs"].as_mapping().unwrap() {
-            let context = format!("{name}/{}", id.as_str().unwrap());
-            let Some(steps) = job["steps"].as_sequence() else {
+        for (id, job) in workflow["jobs"].as_object().unwrap() {
+            let context = format!("{name}/{id}");
+            let Some(steps) = job["steps"].as_array() else {
                 continue; // Reusable workflows are checked in their own files.
             };
             // Source policy for the repo's direct, line-leading run commands, not
@@ -113,7 +113,7 @@ fn every_native_rust_job_sets_up_and_reports_the_file_selected_toolchain() {
                 "{context}: setup must run and fail the job on error"
             );
             let mut expected = vec!["rustup toolchain install --no-self-update"];
-            if name == "ci.yml" && id.as_str() == Some("coverage") {
+            if name == "ci.yml" && id == "coverage" {
                 expected.push("rustup component add llvm-tools-preview");
             }
             expected.extend([
@@ -133,8 +133,8 @@ fn every_native_rust_job_sets_up_and_reports_the_file_selected_toolchain() {
             {
                 assert!(
                     scope["env"]
-                        .as_mapping()
-                        .is_none_or(|env| { !env.contains_key(Value::from("RUSTUP_TOOLCHAIN")) }),
+                        .as_object()
+                        .is_none_or(|env| !env.contains_key("RUSTUP_TOOLCHAIN")),
                     "{context}: env must not override rust-toolchain.toml"
                 );
             }
@@ -186,7 +186,7 @@ fn every_native_rust_job_sets_up_and_reports_the_file_selected_toolchain() {
 #[test]
 fn coverage_and_release_add_components_and_targets_before_use() {
     let ci = workflow("ci.yml");
-    let coverage = ci["jobs"]["coverage"]["steps"].as_sequence().unwrap();
+    let coverage = ci["jobs"]["coverage"]["steps"].as_array().unwrap();
     let component = coverage
         .iter()
         .position(|step| run_lines(step).contains(&"rustup component add llvm-tools-preview"))
@@ -205,7 +205,7 @@ fn coverage_and_release_add_components_and_targets_before_use() {
     );
 
     let release = workflow("release.yml");
-    let build = release["jobs"]["build"]["steps"].as_sequence().unwrap();
+    let build = release["jobs"]["build"]["steps"].as_array().unwrap();
     let setup = build
         .iter()
         .position(|step| step["name"].as_str() == Some("Set up pinned Rust toolchain"))

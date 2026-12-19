@@ -171,9 +171,8 @@ pub fn evaluate(conn: &Connection, expr: &Expr) -> Result<IdSet> {
 
 /// Evaluate an ECL expression against `conn` with explicit [`EvalLimits`].
 /// See [`EvalLimits`] for why only `sct serve` uses this instead of
-/// [`evaluate`]. `serve`-only: it has no caller without that feature, so it
-/// is gated the same way `evaluate_with_tct` is gated on `cli` just below.
-#[cfg(feature = "serve")]
+/// [`evaluate`]. The library tests also exercise these limits without `serve`.
+#[cfg(any(feature = "serve", test))]
 pub(crate) fn evaluate_bounded(
     conn: &Connection,
     expr: &Expr,

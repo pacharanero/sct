@@ -14,9 +14,13 @@ Display text, identifiers and metadata are data, even when read from a locally b
 
 ## Codelist Persistence
 
-All writers, including CLI mutations, imports, composition, MCP tools and SDK callers, go through `render_codelist` before atomic persistence. Each body line must contain no control characters, carry a structurally numeric SCTID where applicable, and parse back into the same `ConceptLine` value. Unrepresentable terms, comments or identifiers are rejected; they are never silently rewritten into a different member set. YAML front-matter remains serialized normally and can retain multiline descriptions.
+All writers, including CLI mutations, imports, composition, MCP tools and SDK callers, go through `render_codelist` before atomic persistence. Each body line must contain no control characters, carry a structurally numeric SCTID where applicable, and parse back into the same `ConceptLine` value. Unrepresentable terms, comments or identifiers are rejected; they are never silently rewritten into a different member set.
 
 This also rejects a term containing the body language's inline-comment separator when it would be parsed as a comment, and rejects a `Comment` value that would actually be read as an active or excluded member. Errors occur before creating or replacing the destination file. Existing unsafe data is not silently repaired.
+
+The writer parses the serialised YAML and compares the complete typed `FrontMatter` before replacing the destination. The final line break before `---` belongs to the YAML so multiline values retain their trailing newlines. The shared YAML settings keep `<<` literal, preserve the full `u64` range and reject duplicate keys.
+
+`noyalib` stores mapping keys as strings. Both `1:` and `"1":` can become the same key, so codelist readers and writers reject ambiguous keys throughout [sign-off records](../docs/commands/codelist.md#sign-offs). They reject non-core tags throughout the front-matter during parsing, before a tagged key can lose its tag or a tagged scalar can change type. Quoting and indentation may change on save.
 
 ## Command Audit
 

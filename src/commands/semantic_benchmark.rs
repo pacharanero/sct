@@ -465,7 +465,7 @@ pub fn run(args: Args) -> Result<()> {
     let rendered = match format {
         OutputFormat::Text => render_text(&report),
         OutputFormat::Json => serde_json::to_string_pretty(&report)? + "\n",
-        OutputFormat::Yaml => serde_yaml_ng::to_string(&report)?,
+        OutputFormat::Yaml => crate::yaml::to_string(&report)?,
     };
     match args.output {
         Some(path) => {
@@ -487,8 +487,7 @@ fn read_corpus(path: Option<&Path>) -> Result<(Corpus, String, String)> {
         ),
         None => (DEFAULT_CORPUS.to_string(), "built-in".to_string()),
     };
-    let corpus =
-        serde_yaml_ng::from_str(&text).context("parsing semantic benchmark corpus YAML")?;
+    let corpus = crate::yaml::from_str(&text).context("parsing semantic benchmark corpus YAML")?;
     Ok((corpus, text, source))
 }
 
@@ -990,13 +989,30 @@ mod tests {
 
     #[test]
     fn built_in_corpus_is_valid() {
-        let corpus: Corpus = serde_yaml_ng::from_str(DEFAULT_CORPUS).unwrap();
+        let corpus: Corpus = crate::yaml::from_str(DEFAULT_CORPUS).unwrap();
         validate_corpus(&corpus).unwrap();
     }
 
     #[test]
+    fn yaml_corpus_preserves_plain_ids_and_rejects_repeated_fields() {
+        let text = "version: 1
+name: test
+cases:
+- id: 0012
+  query: heart attack
+  expected_ids: [22298006]
+  classes: [synonym-dilution]
+";
+        let corpus: Corpus = crate::yaml::from_str(text).unwrap();
+        assert_eq!(corpus.cases[0].id, "0012");
+        assert_eq!(corpus.cases[0].expected_ids, ["22298006"]);
+        let duplicate = format!("{text}  expected_ids: [46635009]\n");
+        assert!(crate::yaml::from_str::<Corpus>(&duplicate).is_err());
+    }
+
+    #[test]
     fn corpus_rejects_duplicate_case_ids() {
-        let mut corpus: Corpus = serde_yaml_ng::from_str(DEFAULT_CORPUS).unwrap();
+        let mut corpus: Corpus = crate::yaml::from_str(DEFAULT_CORPUS).unwrap();
         corpus.cases[1].id = corpus.cases[0].id.clone();
         assert!(validate_corpus(&corpus).is_err());
     }
