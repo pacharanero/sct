@@ -541,15 +541,16 @@ fn codelist_add_deduplicates_repeated_stdin_ids() {
     command
         .args(["codelist", "add"])
         .arg(&file)
-        .args(["-", "--db"])
+        .args(["-", "--comment", "Shared note", "--db"])
         .arg(&db)
-        .write_stdin("22298006\n22298006 |Myocardial infarction|\n22298006\n")
+        .write_stdin("22298006\n22298006 |Myocardial infarction|\n22298006\n46635009\n")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Added 1 concept"));
+        .stdout(predicate::str::contains("Added 2 concept"));
 
     let contents = std::fs::read_to_string(&file).unwrap();
     assert_eq!(contents.matches("22298006").count(), 1);
+    assert_eq!(contents.matches("# Shared note").count(), 2);
     sct()
         .args(["codelist", "validate"])
         .arg(&file)
@@ -557,6 +558,126 @@ fn codelist_add_deduplicates_repeated_stdin_ids() {
         .arg(&db)
         .assert()
         .success();
+}
+
+#[test]
+fn codelist_comments_tsv_keeps_notes_with_their_concepts_in_one_revision() {
+    use sct_rs::sdk::{read_codelist, ConceptLine};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = build_db(tmp.path());
+    let file = tmp.path().join("batch.codelist");
+    let input = tmp.path().join("notes.tsv");
+    sct()
+        .args(["codelist", "new"])
+        .arg(&file)
+        .args(["--title", "Batch", "--no-edit"])
+        .assert()
+        .success();
+    let before = read_codelist(&file).unwrap().front_matter.version;
+    let rows = "\u{feff}46635009\tRévision #2\r\n46635009\tRévision #2\r\n22298006\tSource: \"A\"";
+    std::fs::write(&input, rows).unwrap();
+    let add = || {
+        let mut cmd = sct();
+        cmd.args(["codelist", "add"])
+            .arg(&file)
+            .arg("--db")
+            .arg(&db)
+            .arg("--comments-tsv");
+        cmd
+    };
+    add().arg(&input).assert().success();
+    let list = read_codelist(&file).unwrap();
+    assert_eq!(list.front_matter.version, before + 1);
+    let members: Vec<_> = list
+        .body
+        .iter()
+        .filter_map(|line| match line {
+            ConceptLine::Active { id, term, comment } => {
+                Some((id.as_str(), term.as_str(), comment.as_deref()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        members,
+        [
+            ("46635009", "Type 1 diabetes mellitus", Some("Révision #2")),
+            ("22298006", "Myocardial infarction", Some("Source: \"A\"")),
+        ]
+    );
+
+    let saved = std::fs::read(&file).unwrap();
+    add().arg("-").write_stdin(rows).assert().success();
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    add()
+        .arg("-")
+        .write_stdin("46635009\tLeave existing note alone\n73211009\tNew note\n")
+        .assert()
+        .success();
+    let updated = read_codelist(&file).unwrap();
+    assert_eq!(updated.front_matter.version, before + 2);
+    assert!(updated.body.starts_with(&list.body));
+    assert!(
+        matches!(updated.body.last(), Some(ConceptLine::Active { id, comment: Some(note), .. }) if id == "73211009" && note == "New note")
+    );
+}
+
+#[test]
+fn codelist_comments_tsv_refuses_invalid_batches_before_writing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = build_db(tmp.path());
+    let file = tmp.path().join("batch.codelist");
+    sct()
+        .args(["codelist", "new"])
+        .arg(&file)
+        .args(["--title", "Batch", "--no-edit"])
+        .assert()
+        .success();
+    let saved = std::fs::read(&file).unwrap();
+    for (input, message) in [
+        ("", "no rows"),
+        ("sctid\tcomment\n", "line 1"),
+        ("22298006\tMI\n46635009 extra\tInvalid", "line 2"),
+        ("22298006\tMI\n46635009", "line 2"),
+        ("22298006\tMI\n46635009\t", "line 2"),
+        ("22298006\tMI\n46635009\tPadded ", "line 2"),
+        ("22298006\tMI\n46635009\tOne\tTwo", "line 2"),
+        ("22298006\tMI\n46635009\tBad\r# 73211009 Other", "line 2"),
+        ("22298006\tMI\n22298006\tOther", "conflicting comments"),
+        ("22298006\tMI\n99999999\tMissing", "99999999"),
+        (&"22298006\tMI\n".repeat(10_001), "exceeds 10000 rows"),
+    ] {
+        sct()
+            .args(["codelist", "add"])
+            .arg(&file)
+            .args(["--comments-tsv", "-", "--db"])
+            .arg(&db)
+            .write_stdin(input.to_owned())
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(message));
+        assert_eq!(std::fs::read(&file).unwrap(), saved, "{message}");
+    }
+}
+
+#[test]
+fn codelist_comments_tsv_is_a_standalone_source() {
+    for other in [
+        &["22298006"][..],
+        &["-"],
+        &["--ecl", "<<73211009"],
+        &["--include-descendants"],
+        &["--comment", "shared"],
+    ] {
+        sct()
+            .args(["codelist", "add", "list.codelist", "--comments-tsv", "-"])
+            .args(other)
+            .assert()
+            .failure()
+            .code(2)
+            .stderr(predicate::str::contains("cannot be used with"));
+    }
 }
 
 // --- R4: single-lookup miss exit-code contracts ------------------------------
