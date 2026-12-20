@@ -15,6 +15,7 @@ pub mod citation;
 mod codelist;
 #[cfg(feature = "cli")]
 pub mod commands;
+mod dates;
 pub mod ecl;
 #[cfg(feature = "cli")]
 pub mod format;

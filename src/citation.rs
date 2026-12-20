@@ -6,9 +6,10 @@
 use std::collections::HashSet;
 
 use anyhow::{bail, ensure, Context, Result};
-use chrono::{DateTime, Datelike, NaiveDate};
 use serde::Serialize;
+use time::format_description::well_known::Rfc3339;
 
+use crate::dates::parse_date;
 use crate::provenance::{extract_release_date, CompanionArtifact, Provenance};
 use crate::text::single_line;
 
@@ -464,10 +465,9 @@ pub fn render_csl_json(citation: &Citation) -> Result<String> {
         citation.terminology.release_id.as_deref(),
     );
     if let Some(date) = citation.terminology.release_date.as_deref() {
-        let parsed = NaiveDate::parse_from_str(date, "%Y-%m-%d")
-            .context("validated release date could not be rendered")?;
+        let parsed = parse_date(date).context("validated release date could not be rendered")?;
         terminology["issued"] = serde_json::json!({
-            "date-parts": [[parsed.year(), parsed.month(), parsed.day()]],
+            "date-parts": [[parsed.year(), u8::from(parsed.month()), parsed.day()]],
         });
     }
     if !terminology_note.is_empty() {
@@ -556,11 +556,8 @@ fn validate_provenance(provenance: &Provenance) -> Result<()> {
     }
 
     if let Some(date) = nonempty(&provenance.release_date) {
-        NaiveDate::parse_from_str(&date, "%Y-%m-%d").with_context(|| {
-            format!("invalid provenance release_date {date:?}; expected YYYY-MM-DD")
-        })?;
         ensure!(
-            date.len() == 10,
+            parse_date(&date).is_some(),
             "invalid provenance release_date {date:?}; expected YYYY-MM-DD"
         );
         if let Some(recorded_date) = extract_release_date(&provenance.release_id) {
@@ -576,12 +573,16 @@ fn validate_provenance(provenance: &Provenance) -> Result<()> {
     }
 
     if let Some(created_at) = nonempty(&provenance.created_at) {
-        DateTime::parse_from_rfc3339(&created_at).with_context(|| {
-            format!(
-                "invalid provenance created_at {:?}; expected RFC3339",
-                provenance.created_at
-            )
-        })?;
+        // `time` accepts any one-byte separator, so check it first. Parsing
+        // into Date checks the full RFC 3339 syntax and calendar without
+        // converting :60 into an instant. Earlier readers accepted :60 at
+        // any minute and retained the original timestamp text.
+        ensure!(
+            matches!(created_at.as_bytes().get(10), Some(b'T' | b't' | b' '))
+                && time::Date::parse(&created_at, &Rfc3339).is_ok(),
+            "invalid provenance created_at {:?}; expected RFC3339",
+            provenance.created_at
+        );
     }
 
     let mut companion_kinds = HashSet::new();
@@ -1010,12 +1011,31 @@ mod tests {
     #[test]
     fn validates_release_date_and_release_id_consistency() {
         let mut p = provenance();
-        p.release_date = "2026-02-30".to_string();
-        assert!(Citation::from_provenance(&p).is_err());
-
         p.release_date = "2026-03-02".to_string();
         let error = Citation::from_provenance(&p).unwrap_err().to_string();
         assert!(error.contains("contradicts release_id"), "{error}");
+
+        // Without a date in the identifier, only the calendar check can reject these.
+        p.release_id.clear();
+        for invalid in [
+            "2026-02-30",
+            "1900-02-29",
+            "20260228",
+            "2026-2-28",
+            "2026-03-01Z",
+        ] {
+            p.release_date = invalid.into();
+            let error = Citation::from_provenance(&p).unwrap_err().to_string();
+            assert!(error.contains("expected YYYY-MM-DD"), "{error}");
+        }
+        p.release_date = "2000-02-29".into();
+        let citation = Citation::from_provenance(&p).unwrap();
+        let csl: serde_json::Value =
+            serde_json::from_str(&citation.render_csl_json().unwrap()).unwrap();
+        assert_eq!(
+            csl[0]["issued"]["date-parts"],
+            serde_json::json!([[2000, 2, 29]])
+        );
     }
 
     #[test]
@@ -1065,9 +1085,33 @@ mod tests {
         p.created_at.clear();
         assert!(Citation::from_provenance(&p).is_ok());
 
-        p.created_at = "2026-03-02 03:04:05".to_string();
-        let error = Citation::from_provenance(&p).unwrap_err().to_string();
-        assert!(error.contains("RFC3339"), "{error}");
+        for valid in [
+            "2026-03-02T03:04:05+00:00",
+            "2026-03-02t03:04:05.001z",
+            "2026-03-02 03:04:05.1234567890-03:30",
+            "2016-12-31T23:59:60Z",
+            "2026-03-02T12:34:60.1+01:00",
+        ] {
+            p.created_at = valid.into();
+            let citation = Citation::from_provenance(&p).unwrap();
+            assert_eq!(citation.artefact.created_at.as_deref(), Some(valid));
+        }
+        for invalid in [
+            "2026-03-02 03:04:05",
+            "2026-03-02X03:04:05Z",
+            "2026-03-02T03:04Z",
+            "2025-02-29T03:04:05Z",
+            "2026-03-02T24:00:00Z",
+            "2026-03-02T12:60:00Z",
+            "2026-03-02T12:34:61Z",
+            "2026-03-02T03:04:05+24:00",
+            "2026-03-02T03:04:05+00:60",
+            "2026-03-02T03:04:05Z[UTC]",
+        ] {
+            p.created_at = invalid.into();
+            let error = Citation::from_provenance(&p).unwrap_err().to_string();
+            assert!(error.contains("RFC3339"), "{error}");
+        }
     }
 
     #[test]

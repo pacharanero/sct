@@ -1300,7 +1300,12 @@ impl Set<'_> {
             active,
             designations,
         ))?;
-        result["expansion"] = json!({"identifier":identifier,"timestamp":chrono::Utc::now().to_rfc3339(),"total":total,"parameter":controls});
+        result["expansion"] = json!({
+            "identifier": identifier,
+            "timestamp": crate::dates::timestamp(),
+            "total": total,
+            "parameter": controls,
+        });
         if !unpaged {
             result["expansion"]["offset"] = json!(offset);
         }

@@ -302,7 +302,7 @@ pub fn run(args: Args) -> Result<()> {
     )?;
     let query_profile = crate::commands::embedding_profile::resolve(&args.model)?.id;
     let run_id = crate::commands::bench::run_id();
-    let started_at = chrono::Utc::now().to_rfc3339();
+    let started_at = crate::dates::timestamp();
     let (corpus, corpus_text, corpus_source) = read_corpus(args.corpus.as_deref())?;
     validate_corpus(&corpus)?;
     let metadata = semantic::read_arrow_metadata(&embeddings)?;

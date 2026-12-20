@@ -1649,8 +1649,9 @@ fn http_expand_accepts_an_inline_extensional_valueset() {
         "{base}/ValueSet/$expand?url=http%3A%2F%2Fsnomed.info%2Fsct%3Ffhir_vs"
     ));
 
-    let inline = r#"{"resourceType":"Parameters","parameter":[{"name":"valueSet","resource":{
-        "resourceType":"ValueSet","status":"active","compose":{"include":[{
+    let inline = r#"{"resourceType":"Parameters","parameter":[
+        {"name":"includeDefinition","valueBoolean":true},{"name":"valueSet","resource":{
+        "resourceType":"ValueSet","status":"active","date":"2024-02-29T13:05:00+01:00","compose":{"include":[{
         "system":"http://snomed.info/sct","concept":[{"code":"22298006"},{"code":"73211009"}]}]}}}]}"#;
     let expanded = ureq::post(&format!("{base}/ValueSet/$expand"))
         .header("Content-Type", "application/fhir+json")
@@ -1665,6 +1666,27 @@ fn http_expand_accepts_an_inline_extensional_valueset() {
         contains_codes(&expanded),
         vec!["22298006".to_string(), "73211009".to_string()]
     );
+    assert_eq!(expanded["date"], "2024-02-29T13:05:00+01:00");
+    assert!(expanded["expansion"]["timestamp"]
+        .as_str()
+        .unwrap()
+        .ends_with("+00:00"));
+
+    let invalid = inline.replace("2024-02-29", "2025-02-29");
+    let mut response = ureq::post(&format!("{base}/ValueSet/$expand"))
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .header("Content-Type", "application/fhir+json")
+        .send(invalid.as_str())
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    let outcome: Value = response.body_mut().read_json().unwrap();
+    assert_eq!(outcome["resourceType"], "OperationOutcome");
+    assert!(outcome["issue"][0]["diagnostics"]
+        .as_str()
+        .unwrap()
+        .contains("valueSet.date"));
 
     // A POST that puts its parameters in the query string, as this server
     // documents, still works.
