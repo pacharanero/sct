@@ -327,7 +327,7 @@ pub fn run(args: Args) -> Result<()> {
         schema_version: RESULT_SCHEMA_VERSION,
         run: RunInfo {
             run_id: run_id(),
-            started_at: chrono::Utc::now().to_rfc3339(),
+            started_at: crate::dates::timestamp(),
             tool: "sct bench".to_string(),
             sct_version: env!("CARGO_PKG_VERSION").to_string(),
             git_commit: option_env!("SCT_GIT_COMMIT").map(str::to_string),
@@ -989,11 +989,15 @@ fn dataset_info(
 }
 
 pub(crate) fn run_id() -> String {
-    format!(
-        "{}-{}",
-        chrono::Utc::now().format("%Y%m%dT%H%M%SZ"),
-        std::process::id()
-    )
+    let stamp = run_timestamp(time::UtcDateTime::now());
+    format!("{stamp}-{}", std::process::id())
+}
+
+fn run_timestamp(utc: time::UtcDateTime) -> String {
+    utc.format(time::macros::format_description!(
+        "[year][month][day]T[hour][minute][second]Z"
+    ))
+    .expect("UTC provides every field in the run timestamp")
 }
 
 // ─── Pipeline ─────────────────────────────────────────────────────────────────
@@ -1888,6 +1892,12 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_timestamp_uses_compact_utc_seconds() {
+        let utc = time::macros::utc_datetime!(2024-02-29 03:04:05.678);
+        assert_eq!(run_timestamp(utc), "20240229T030405Z");
+    }
 
     fn samples(values: &[u64]) -> Vec<Sample> {
         values

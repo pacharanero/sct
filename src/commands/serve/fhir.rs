@@ -250,7 +250,7 @@ pub fn capability_statement(
         "title": "sct FHIR R4 terminology server",
         "version": software_version,
         "status": "active",
-        "date": chrono::Utc::now().format("%Y-%m-%d").to_string(),
+        "date": time::UtcDateTime::now().date().to_string(),
         "fhirVersion": "4.0.1",
         "kind": "instance",
         "format": ["application/fhir+json", "json"],
@@ -290,7 +290,7 @@ pub fn terminology_capabilities(
         "version": software_version,
         "status": "active",
         // `date` is required in R4; use the day the statement is served.
-        "date": chrono::Utc::now().format("%Y-%m-%d").to_string(),
+        "date": time::UtcDateTime::now().date().to_string(),
         "kind": "instance",
         "software": { "name": "sct", "version": software_version },
         "implementation": {
@@ -419,7 +419,7 @@ pub fn value_set_expansion(
         "resourceType": "ValueSet",
         "status": "active",
         "expansion": {
-            "timestamp": chrono::Utc::now().to_rfc3339(),
+            "timestamp": crate::dates::timestamp(),
             "total": total,
             "offset": offset,
         },

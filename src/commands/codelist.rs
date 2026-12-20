@@ -17,7 +17,6 @@
 //!   sct codelist export codelists/asthma-diagnosis.codelist --format csv
 
 use anyhow::{bail, Context, Result};
-use chrono::Local;
 use clap::{Parser, Subcommand};
 use indexmap::IndexMap;
 use rusqlite::{params, Connection};
@@ -25,6 +24,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use time::macros::format_description;
+use time::{Date, OffsetDateTime};
 
 #[cfg(test)]
 use crate::codelist::{parse_body_line, split_term_comment};
@@ -299,7 +300,25 @@ pub fn run(args: Args) -> Result<()> {
 }
 
 pub fn today() -> String {
-    Local::now().format("%Y-%m-%d").to_string()
+    local_date().to_string()
+}
+
+fn local_date() -> Date {
+    OffsetDateTime::now_local()
+        .unwrap_or_else(|_| OffsetDateTime::now_utc())
+        .date()
+}
+
+fn release_age_days(release: &str, today: Date) -> Option<i64> {
+    // Codelists accept compact and dashed dates, including an unpadded day
+    // and, in dashed dates, an unpadded month.
+    let format = if release.contains('-') {
+        format_description!("[year]-[month padding:none]-[day padding:none]")
+    } else {
+        format_description!("[year][month][day padding:none]")
+    };
+    let date = Date::parse(release, format).ok()?;
+    Some((today - date).whole_days())
 }
 
 // ---------------------------------------------------------------------------
@@ -1632,11 +1651,7 @@ fn cmd_stats(args: StatsArgs) -> Result<()> {
     }
 
     if let Some(release) = &fm.snomed_release {
-        if let Ok(release_date) = chrono::NaiveDate::parse_from_str(release, "%Y%m%d")
-            .or_else(|_| chrono::NaiveDate::parse_from_str(release, "%Y-%m-%d"))
-        {
-            let today = Local::now().date_naive();
-            let age_days = (today - release_date).num_days();
+        if let Some(age_days) = release_age_days(release, local_date()) {
             println!(
                 "\nSNOMED release: {} ({} days ago)",
                 single_line(release),
@@ -2461,6 +2476,19 @@ fn get_all_descendants_with_tct(conn: &Connection, id: &str, tct: bool) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_age_counts_calendar_days_in_both_formats() {
+        let today = time::macros::date!(2024 - 03 - 01);
+        for release in ["20240229", "2024-02-29", "2024-2-29"] {
+            assert_eq!(release_age_days(release, today), Some(1));
+        }
+        assert_eq!(release_age_days("20230301", today), Some(366));
+        assert_eq!(release_age_days("2024-03-02", today), Some(-1));
+        for invalid in ["20230229", "2023-02-29", "202403", "20240301T120000Z"] {
+            assert_eq!(release_age_days(invalid, today), None);
+        }
+    }
 
     #[test]
     fn stats_header_flattens_imported_metadata_without_changing_yaml() {

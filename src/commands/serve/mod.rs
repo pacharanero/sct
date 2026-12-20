@@ -3019,12 +3019,10 @@ fn valid_fhir_date_time(value: &str) -> bool {
                     .parse::<u8>()
                     .is_ok_and(|month| (1..=12).contains(&month));
         }
-        10 => return chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok(),
+        10 => return crate::dates::parse_date(value).is_some(),
         _ => {}
     }
-    if value.as_bytes().get(10) != Some(&b'T')
-        || chrono::NaiveDate::parse_from_str(&value[..10], "%Y-%m-%d").is_err()
-    {
+    if value.as_bytes().get(10) != Some(&b'T') || crate::dates::parse_date(&value[..10]).is_none() {
         return false;
     }
     let time_and_zone = &value[11..];
@@ -4343,6 +4341,8 @@ mod tests {
             "2026",
             "2026-10",
             "2024-02-29",
+            "0001-01-01",
+            "2000-02-29T00:00:00-14:00",
             "2026-10-14T12:34:56Z",
             "2026-10-14T12:34:60.123+14:00",
         ] {
@@ -4350,8 +4350,14 @@ mod tests {
         }
         for invalid in [
             "0000",
+            "0000-01-01",
             "2026-13",
             "2025-02-29",
+            "1900-02-29T12:34:56Z",
+            "2026-04-31T12:34:56+01:00",
+            "20261014",
+            "2026-1-01",
+            "2026-10-14 12:34:56Z",
             "2026-10-14T24:00:00Z",
             "2026-10-14T12:34:56",
             "2026-10-14T12:34:56+14:01",

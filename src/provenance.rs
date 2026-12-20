@@ -106,7 +106,7 @@ impl Provenance {
             companions: Vec::new(),
             source_paths: paths.iter().map(|p| p.display().to_string()).collect(),
             sct_version: env!("CARGO_PKG_VERSION").to_string(),
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: crate::dates::timestamp(),
         }
     }
 
