@@ -74,7 +74,7 @@ CI also runs a blocking RustSec audit of all three lockfiles, Windows checks, a 
 
 ## Scheduled runs
 
-Follow [the nightly runbook](spec/nightly.md) from the verified remote default branch. It distinguishes assigned work from suggestions for the maintainer.
+Follow [the nightly runbook](spec/nightly.md) at the verified remote default-branch commit. For scheduled runs only, the maintainer authorises the PR triage described there and, under [section 4](spec/nightly.md#4-fallback-work), pushing a fresh task branch and opening one PR for human review. An empty queue allows one eligible maintenance task or small, specified feature. Never approve or merge the bot's own work.
 
 ## Adding a New Command
 
@@ -98,4 +98,4 @@ Read [spec/adding-a-command.md](spec/adding-a-command.md) before creating any ne
 
 ## Approval Required
 
-Ask before publishing releases (`s/version++`), deleting branches, force-pushing, changing secrets, or taking externally visible actions. Do not merge your own PRs unless explicitly instructed. The nightly Claude bot reviews PRs but does not merge them.
+Ask before publishing releases (`s/version++`), deleting branches, force-pushing, changing secrets, or taking externally visible actions outside the scope authorised above. Do not merge your own PRs unless explicitly instructed. The nightly bot's only merge permission is for eligible Dependabot updates under [section 1](spec/nightly.md#1-dependabot).
