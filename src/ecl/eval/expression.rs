@@ -8,7 +8,7 @@
 use super::relationships::{Edge, Rule};
 use super::{eval_op, require_relationships, EvalLimits, IdSet, UnsupportedConstructError};
 use crate::ecl::ast::{BoolOp, Expr, Op};
-use crate::ecl::lex::{lex, Tok};
+use crate::scg::{self, ConceptRef, Value};
 use anyhow::{ensure, Result};
 use rusqlite::Connection;
 
@@ -34,31 +34,23 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
-    fn component(&mut self, token: &Tok) -> Result<Component> {
+    fn component(&mut self, reference: &ConceptRef) -> Result<Component> {
         self.limits.check(0)?;
-        let Tok::Sctid(id, label) = token else {
-            return Err(UnsupportedConstructError(SYNTAX).into());
-        };
-        ensure!(
-            crate::sctid::is_concept_id(id),
-            UnsupportedConstructError("Invalid SNOMED CT expression identifier")
-        );
+        let id = &reference.id;
         let concept = crate::sdk::query_concept_designations(self.conn, id)?
             .filter(|c| c.active)
             .ok_or(UnsupportedConstructError(
                 "Unknown or inactive SNOMED CT expression component",
             ))?;
         ensure!(
-            label
-                .as_deref()
-                .is_none_or(|s| !s.is_empty() && concept.matches(s)),
+            reference.term.as_deref().is_none_or(|s| concept.matches(s)),
             UnsupportedConstructError(
                 "Expression annotation does not match a designation of the referenced concept"
             )
         );
         let term = concept.preferred_term;
         ensure!(
-            !term.trim().is_empty() && !term.contains('|') && !term.chars().any(char::is_control),
+            scg::is_term(&term),
             UnsupportedConstructError("No usable preferred term for expression component")
         );
         let id = id.parse()?;
@@ -94,22 +86,20 @@ impl Coding {
             code.len() <= 4096,
             UnsupportedConstructError("SNOMED CT expression exceeds 4096 bytes")
         );
-        let tokens: Vec<_> = lex(code)
-            .map_err(|_| UnsupportedConstructError(SYNTAX))?
-            .into_iter()
-            .map(|s| s.tok)
-            .collect();
-        let [focus, Tok::Colon, tail @ ..] = tokens.as_slice() else {
+        // Parsing SCG alone establishes no membership. Match the whole shape
+        // so no extra focus, group or refinement can be silently dropped.
+        let expression =
+            scg::parse(code).map_err(|error| UnsupportedConstructError(error.message))?;
+        let body = expression.body();
+        let (None, [focus]) = (expression.definition_status(), body.focus.as_slice()) else {
             return Err(UnsupportedConstructError(SYNTAX).into());
         };
-        let focus = cx.component(focus)?;
-        let (grouped, attributes) = match tail {
-            [Tok::LBrace, inner @ .., Tok::RBrace] => (true, inner),
-            [_, Tok::Eq, _] => (false, tail),
+        let (grouped, attributes) = match (body.ungrouped.as_slice(), body.groups.as_slice()) {
+            (single @ [_], []) => (false, single),
+            ([], [group]) if (1..=2).contains(&group.len()) => (true, group.as_slice()),
             _ => return Err(UnsupportedConstructError(SYNTAX).into()),
         };
-        // Two distinct clinical finding attributes, or a single laterality.
-        ensure!(attributes.len() <= 7, UnsupportedConstructError(SYNTAX));
+        let focus = cx.component(focus)?;
         require_relationships(cx.conn)?;
         let mut existing = cx.conn.prepare_cached(
             "SELECT CAST(destination_id AS INTEGER) FROM concept_relationships
@@ -120,11 +110,11 @@ impl Coding {
         if grouped {
             display.push('{');
         }
-        for pair in attributes.split(|token| *token == Tok::Comma) {
-            let [attribute, Tok::Eq, value] = pair else {
+        for pair in attributes {
+            let Value::Concept(value) = &pair.value else {
                 return Err(UnsupportedConstructError(SYNTAX).into());
             };
-            let attribute = cx.component(attribute)?;
+            let attribute = cx.component(&pair.name)?;
             let value = cx.component(value)?;
             ensure!(
                 !edges.iter().any(|e| e.attribute == attribute.id),

@@ -145,6 +145,85 @@ fn missing_required_argument_is_arg_error() {
 }
 
 #[test]
+fn scg_formats_one_expression_without_a_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let compact = "404684003:{363698007=74281007,116676008=55641003}";
+    let pretty = "404684003 :\n  {\n    363698007 = 74281007,\n    116676008 = 55641003\n  }\n";
+    sct()
+        .current_dir(dir.path())
+        .env("SCT_DATA_HOME", dir.path())
+        .env_remove("SCT_DB")
+        .args(["scg", compact])
+        .assert()
+        .success()
+        .stdout(pretty)
+        .stderr("");
+    sct()
+        .args(["scg", "-", "--compact"])
+        .write_stdin(pretty)
+        .assert()
+        .success()
+        .stdout(format!("{compact}\n"))
+        .stderr("");
+}
+
+#[test]
+fn scg_structured_output_preserves_types_and_unverified_annotations() {
+    let input =
+        r#"<<<22298006 |x: {46635009}, é|:363698007=#+0.00,{116676008="001",363698007=FALSE}"#;
+    let read = |format: &str| {
+        let output = sct()
+            .args(["scg", "-", "-f", format])
+            .write_stdin(input)
+            .assert()
+            .success()
+            .stderr("");
+        String::from_utf8(output.get_output().stdout.clone()).unwrap()
+    };
+    let json: serde_json::Value = serde_json::from_str(&read("json")).unwrap();
+    let yaml: serde_json::Value = noyalib::from_str(&read("yaml")).unwrap();
+    assert_eq!(json, yaml);
+    assert_eq!(json["definition_status"], "subtype_of");
+    assert_eq!(
+        json["focus"],
+        serde_json::json!([{"id":"22298006","term":"x: {46635009}, é"}])
+    );
+    assert_eq!(json["ungrouped"][0]["name"]["id"], "363698007");
+    assert_eq!(json["ungrouped"][0]["kind"], "number");
+    assert_eq!(json["ungrouped"][0]["value"], "+0.00");
+    assert_eq!(json["groups"][0][0]["kind"], "string");
+    assert_eq!(json["groups"][0][0]["value"], "001");
+    assert_eq!(json["groups"][0][1]["kind"], "boolean");
+    assert_eq!(json["groups"][0][1]["value"], false);
+}
+
+#[test]
+fn scg_errors_leave_stdout_empty() {
+    let id = "22298006";
+    let oversized = format!("{id}{}", " ".repeat(sct_rs::scg::MAX_BYTES + 1 - id.len()));
+    for input in [
+        "22298006\n46635009".to_owned(),
+        "22298006|private\u{1b}[2J|".to_owned(),
+        oversized,
+    ] {
+        sct()
+            .args(["scg", "-", "-f", "json"])
+            .write_stdin(input)
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(predicate::str::contains("SCG error at byte"))
+            .stderr(predicate::str::contains("private").not());
+    }
+    sct()
+        .args(["scg", "22298006", "--compact", "-f", "yaml"])
+        .assert()
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains("--compact requires text"));
+}
+
+#[test]
 fn ids_conflicts_with_explicit_structured_formats() {
     let cases: &[&[&str]] = &[
         &["lookup", "22298006", "--ids", "--format", "json"],

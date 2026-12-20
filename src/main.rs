@@ -41,6 +41,9 @@ enum Command {
     /// Evaluate an ECL expression and emit matching concept SCTIDs (pipe-friendly).
     Ecl(commands::ecl::Args),
 
+    /// Format or inspect one SNOMED CT Compositional Grammar expression offline.
+    Scg(commands::scg::Args),
+
     /// Draw a concept's definition, ancestors, or descendants (tree/DOT/Mermaid).
     Diagram(commands::diagram::Args),
 
@@ -153,6 +156,7 @@ fn main() -> Result<()> {
         Command::Fst(args) => commands::fst::run(args),
         Command::Sayt(args) => commands::sayt::run(args),
         Command::Ecl(args) => commands::ecl::run(args),
+        Command::Scg(args) => commands::scg::run(args),
         Command::Diagram(args) => commands::diagram::run(args),
         Command::Mcp(args) => commands::mcp::run(args),
         Command::Embed(args) => commands::embed::run(args),

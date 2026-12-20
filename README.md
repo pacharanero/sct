@@ -244,6 +244,7 @@ The separate [`sct-marimo`](https://github.com/pacharanero/sct-marimo) project e
 * [sct sayt](docs/commands/sayt.md) - **search-as-you-type**: instant offline autocomplete over 800k+ concepts, as an interactive TUI, a `--stdio` line protocol, or an HTTP `/autocomplete` endpoint on `sct serve`
 * [sct semantic](docs/commands/semantic.md) - semantic similarity search over the Arrow IPC embeddings file (requires Ollama) - experimental, see the docs for known limitations
 * [sct ecl](docs/commands/ecl.md) - evaluate an ECL expression and emit matching concept SCTIDs (pipe-friendly)
+* [sct scg](docs/commands/scg.md) - format a SNOMED CT Compositional Grammar expression or inspect its structure without a database
 * `sct lookup <code>` - look up a concept by SCTID, or reverse-resolve a CTV3 code
 * [sct diagram](docs/commands/diagram.md) - draw a concept's definition, ancestors, or descendants as a tree, DOT, or Mermaid diagram
 * [sct proximal-primitives](docs/commands/proximal-primitives.md) - compute a concept's most specific primitive ancestors, for classification and post-coordination QA
