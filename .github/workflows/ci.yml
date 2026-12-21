@@ -104,9 +104,8 @@ jobs:
         env:
           CARGO_TARGET_DIR: target/downstream-sdk
 
-      - name: Install FHIR conformance tooling
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends jq sqlite3 curl
-
+      # Both FHIR scripts check their tools on the Ubuntu runner. Updating
+      # every apt source here made the gates depend on unrelated feeds.
       - name: FHIR conformance gate (sct serve vs committed RF2 fixture)
         run: |
           cargo build --bin sct
@@ -197,9 +196,6 @@ jobs:
         with:
           path: ~/.cache/sct/fhir-validator
           key: fhir-validator-${{ runner.os }}-${{ hashFiles('benchmarks/fixtures/fhir-validator-ci/downloads.tsv') }}
-
-      - name: Install FHIR validation tooling
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends jq curl
 
       - name: Validate representative FHIR R4 responses
         run: |
