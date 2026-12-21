@@ -44,7 +44,9 @@ sct serve --db snomed.db --host 0.0.0.0 --port 8080 --fhir-base /fhir \
   --public-url https://fhir.example.org/fhir
 ```
 
-Responses are `application/fhir+json`. An `Accept` header that requests XML exclusively gets a `406` (XML is not supported).
+FHIR responses use `application/fhir+json`. Add `?_format=json` to any FHIR URL to override the `Accept` header. You can also use `application/json` or `application/fhir+json`. Each batch entry can supply its own `_format` in `request.url`. Keep `_format` out of POST `Parameters` bodies.
+
+An XML-only `Accept` header gets HTTP 406 unless `_format` overrides it. Requesting XML, Turtle or HTML through `_format` also gets 406. An empty, unknown or repeated `_format` gets HTTP 400.
 
 ## Search-as-you-type endpoint
 
@@ -378,7 +380,7 @@ curl 'http://localhost:8080/CodeSystem/$subsumes?codeA=46635009&codeB=73211009'
 curl 'http://localhost:8080/CodeSystem/sct'
 ```
 
-Errors are FHIR `OperationOutcome` resources with the appropriate status (`404` unknown code, `400` invalid parameter, `406` XML requested, `500` server error).
+Errors are FHIR `OperationOutcome` resources with the appropriate status (`404` unknown code, `400` invalid parameter, `406` unsupported response format, `500` server error).
 
 ---
 

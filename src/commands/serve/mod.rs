@@ -20,7 +20,7 @@ pub mod valuesets;
 
 use anyhow::{bail, Context, Result};
 use axum::{
-    extract::{DefaultBodyLimit, Path, RawQuery, Request, State},
+    extract::{DefaultBodyLimit, FromRequestParts, Path, RawQuery, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -658,28 +658,14 @@ fn append_vary_origin(headers: &mut HeaderMap) {
 
 // --- handlers ---------------------------------------------------------------
 
-async fn versions(headers: HeaderMap, RawQuery(q): RawQuery, body: String) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
-    let params = match parse_query(q.as_deref().unwrap_or_default()) {
-        Ok(params) => params,
-        Err(e) => return fhir_err(e),
-    };
+async fn versions(FhirQuery(params): FhirQuery, body: String) -> Response {
     let empty = body.trim().is_empty()
         || serde_json::from_str::<serde_json::Value>(&body)
             .is_ok_and(|v| v == serde_json::json!({"resourceType":"Parameters"}));
     if !empty
         || params.iter().any(|(key, value)| {
             // HL7's discovery client adds a millisecond cache buster.
-            if key == "nocache" && value.parse::<u64>().is_ok() {
-                return false;
-            }
-            key != "_format"
-                || !matches!(
-                    value.as_str(),
-                    "json" | "application/json" | "application/fhir+json"
-                )
+            key != "nocache" || value.parse::<u64>().is_err()
         })
     {
         return fhir_err(FhirError::invalid("$versions accepts no input parameters"));
@@ -690,20 +676,9 @@ async fn versions(headers: HeaderMap, RawQuery(q): RawQuery, body: String) -> Re
     ]))
 }
 
-async fn metadata(
-    State(st): State<AppState>,
-    headers: HeaderMap,
-    RawQuery(q): RawQuery,
-) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
+async fn metadata(State(st): State<AppState>, FhirQuery(params): FhirQuery) -> Response {
     // `?mode=terminology` returns a TerminologyCapabilities instead of the
     // CapabilityStatement (FHIR's terminology-server discovery convention).
-    let params = match parse_query(q.as_deref().unwrap_or("")) {
-        Ok(params) => params,
-        Err(error) => return fhir_err(error),
-    };
     if param(&params, "mode") == Some("terminology") {
         return fhir_ok(fhir::terminology_capabilities(
             env!("CARGO_PKG_VERSION"),
@@ -800,19 +775,10 @@ async fn autocomplete(State(st): State<AppState>, RawQuery(q): RawQuery) -> Resp
 async fn lookup(
     State(st): State<AppState>,
     method: Method,
-    headers: HeaderMap,
-    RawQuery(q): RawQuery,
+    query: FhirQuery,
     body: String,
 ) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
-    let input = match parse_operation_input(
-        OperationKind::Lookup,
-        &method,
-        q.as_deref().unwrap_or(""),
-        &body,
-    ) {
+    let input = match parse_operation_input(OperationKind::Lookup, &method, query, &body) {
         Ok(input) => input,
         Err(e) => return fhir_err(e),
     };
@@ -852,19 +818,10 @@ async fn lookup(
 async fn validate_code(
     State(st): State<AppState>,
     method: Method,
-    headers: HeaderMap,
-    RawQuery(q): RawQuery,
+    query: FhirQuery,
     body: String,
 ) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
-    let input = match parse_operation_input(
-        OperationKind::ValidateCode,
-        &method,
-        q.as_deref().unwrap_or(""),
-        &body,
-    ) {
+    let input = match parse_operation_input(OperationKind::ValidateCode, &method, query, &body) {
         Ok(input) => input,
         Err(e) => return fhir_err(e),
     };
@@ -909,19 +866,10 @@ async fn validate_code(
 async fn subsumes(
     State(st): State<AppState>,
     method: Method,
-    headers: HeaderMap,
-    RawQuery(q): RawQuery,
+    query: FhirQuery,
     body: String,
 ) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
-    let input = match parse_operation_input(
-        OperationKind::Subsumes,
-        &method,
-        q.as_deref().unwrap_or(""),
-        &body,
-    ) {
+    let input = match parse_operation_input(OperationKind::Subsumes, &method, query, &body) {
         Ok(input) => input,
         Err(e) => return fhir_err(e),
     };
@@ -960,18 +908,7 @@ async fn subsumes(
 /// resource this server serves (SNOMED CT), optionally filtered by `?url=` or
 /// `?_id=` the same way `GET /ValueSet` is. A filter that matches nothing
 /// yields an empty Bundle, never a 404 - `CodeSystem` is a search endpoint.
-async fn code_system_search(
-    State(st): State<AppState>,
-    headers: HeaderMap,
-    RawQuery(q): RawQuery,
-) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
-    let params = match parse_query(q.as_deref().unwrap_or("")) {
-        Ok(params) => params,
-        Err(error) => return fhir_err(error),
-    };
+async fn code_system_search(State(st): State<AppState>, FhirQuery(params): FhirQuery) -> Response {
     let url = param(&params, "url");
     let id = param(&params, "_id").or_else(|| param(&params, "id"));
     if url.is_some_and(|u| u != fhir::SNOMED_SYSTEM)
@@ -990,12 +927,9 @@ async fn code_system_search(
 /// embedded concept list - see [`fhir::code_system`]'s doc comment).
 async fn code_system_read(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    _: FhirQuery,
     Path(id): Path<String>,
 ) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
     if id != fhir::CODE_SYSTEM_ID {
         return fhir_err(FhirError::not_found(format!("CodeSystem '{id}' not found")));
     }
@@ -1006,18 +940,10 @@ async fn expand(
     State(st): State<AppState>,
     method: Method,
     headers: HeaderMap,
-    RawQuery(q): RawQuery,
+    query: FhirQuery,
     body: String,
 ) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
-    let input = match parse_operation_input(
-        OperationKind::Expand,
-        &method,
-        q.as_deref().unwrap_or(""),
-        &body,
-    ) {
+    let input = match parse_operation_input(OperationKind::Expand, &method, query, &body) {
         Ok(input) => input,
         Err(e) => return fhir_err(e),
     };
@@ -1228,18 +1154,7 @@ async fn expand(
 /// FHIR `draft` | `active` | `retired` | `unknown` value set, matching each
 /// list's front-matter `status` through
 /// [`crate::commands::codelist::fhir_status`]).
-async fn valueset_search(
-    State(st): State<AppState>,
-    headers: HeaderMap,
-    RawQuery(q): RawQuery,
-) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
-    let params = match parse_query(q.as_deref().unwrap_or("")) {
-        Ok(params) => params,
-        Err(error) => return fhir_err(error),
-    };
+async fn valueset_search(State(st): State<AppState>, FhirQuery(params): FhirQuery) -> Response {
     let url = param(&params, "url");
     let id = param(&params, "_id").or_else(|| param(&params, "id"));
     let status = param(&params, "status");
@@ -1266,12 +1181,9 @@ async fn valueset_search(
 /// `GET /ValueSet/{id}` - the full ValueSet resource (with `compose`).
 async fn valueset_read(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    _: FhirQuery,
     Path(id): Path<String>,
 ) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
     match st.registry.get(&id) {
         Some(vs) => fhir_ok(vs.to_resource()),
         None => fhir_err(FhirError::not_found(format!("ValueSet '{id}' not found"))),
@@ -1282,20 +1194,11 @@ async fn valueset_read(
 async fn valueset_expand_id(
     State(st): State<AppState>,
     method: Method,
-    headers: HeaderMap,
     Path(id): Path<String>,
-    RawQuery(q): RawQuery,
+    query: FhirQuery,
     body: String,
 ) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
-    let input = match parse_operation_input(
-        OperationKind::ExpandInstance,
-        &method,
-        q.as_deref().unwrap_or(""),
-        &body,
-    ) {
+    let input = match parse_operation_input(OperationKind::ExpandInstance, &method, query, &body) {
         Ok(input) => input,
         Err(e) => return fhir_err(e),
     };
@@ -1356,18 +1259,10 @@ async fn translate(
     State(st): State<AppState>,
     method: Method,
     headers: HeaderMap,
-    RawQuery(q): RawQuery,
+    query: FhirQuery,
     body: String,
 ) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
-    let input = match parse_operation_input(
-        OperationKind::Translate,
-        &method,
-        q.as_deref().unwrap_or(""),
-        &body,
-    ) {
+    let input = match parse_operation_input(OperationKind::Translate, &method, query, &body) {
         Ok(input) => input,
         Err(e) => return fhir_err(e),
     };
@@ -1423,21 +1318,14 @@ async fn vs_validate_code(
     State(st): State<AppState>,
     method: Method,
     headers: HeaderMap,
-    RawQuery(q): RawQuery,
+    query: FhirQuery,
     body: String,
 ) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
-    let mut input = match parse_operation_input(
-        OperationKind::ValueSetValidateCode,
-        &method,
-        q.as_deref().unwrap_or(""),
-        &body,
-    ) {
-        Ok(input) => input,
-        Err(e) => return fhir_err(e),
-    };
+    let mut input =
+        match parse_operation_input(OperationKind::ValueSetValidateCode, &method, query, &body) {
+            Ok(input) => input,
+            Err(e) => return fhir_err(e),
+        };
     let params = &input.params;
     if input.resources.is_empty() {
         if let Some(e) = unsupported_vs_validate_code_input(params) {
@@ -1494,10 +1382,7 @@ async fn vs_validate_code(
 /// connection, and results come back as a `batch-response` Bundle in the same
 /// order - one round trip instead of N. Being read-only, `transaction` Bundles
 /// are accepted and treated the same as `batch`.
-async fn batch(State(st): State<AppState>, headers: HeaderMap, body: String) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
+async fn batch(State(st): State<AppState>, _: FhirQuery, body: String) -> Response {
     let bundle: serde_json::Value = match serde_json::from_str(&body) {
         Ok(v) => v,
         Err(e) => {
@@ -1604,8 +1489,8 @@ fn run_operation(
     // delimiter.
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
     let path = path.trim_start_matches('/');
-    let params = match parse_query(query) {
-        Ok(params) => params,
+    let params = match FhirQuery::parse(query, None) {
+        Ok(FhirQuery(params)) => params,
         Err(error) => return (error.status, error.outcome()),
     };
 
@@ -1991,23 +1876,6 @@ fn fhir_response(status: StatusCode, body: &serde_json::Value) -> Response {
         serde_json::to_string(body).unwrap_or_else(|_| "{}".into()),
     )
         .into_response()
-}
-
-/// 406 if the client asks exclusively for XML (not supported).
-fn reject_xml(headers: &HeaderMap) -> Option<Response> {
-    let accept = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok())?;
-    let a = accept.to_lowercase();
-    if a.contains("xml") && !a.contains("json") && !a.contains("*/*") {
-        Some(fhir_err(FhirError {
-            terminology: None,
-            status: 406,
-            code: "not-supported",
-            diagnostics: "XML is not supported; request application/fhir+json".into(),
-            expression: Vec::new(),
-        }))
-    } else {
-        None
-    }
 }
 
 /// Extract an ECL expression from a FHIR implicit SNOMED ValueSet `url`, e.g.
@@ -2492,20 +2360,19 @@ fn merge_coding(
 fn parse_operation_input(
     operation: OperationKind,
     method: &Method,
-    raw_query: &str,
+    query: FhirQuery,
     body: &str,
 ) -> Result<OperationInput, FhirError> {
-    parse_operation_parameters(operation, method, raw_query, body, false)
+    parse_operation_parameters(operation, method, query, body, false)
 }
 
 fn parse_operation_parameters(
     operation: OperationKind,
     method: &Method,
-    raw_query: &str,
+    FhirQuery(mut params): FhirQuery,
     body: &str,
     transient_batch: bool,
 ) -> Result<OperationInput, FhirError> {
-    let mut params = parse_query(raw_query)?;
     if !body.trim().is_empty() && method != Method::POST {
         return Err(FhirError::invalid(
             "a request body is supported only for POST FHIR operations",
@@ -3499,18 +3366,88 @@ where
     Ok(InlineComposeGroup::Members(members))
 }
 
-/// Parse a raw query string into key/value pairs, percent-decoding both sides
-/// (and `+` → space). Handles repeated keys (FHIR uses `property=` repeatedly).
+/// Preserve repeated keys and their order (for example, `property=`).
 fn parse_query(raw: &str) -> Result<Vec<(String, String)>, FhirError> {
     raw.split('&')
         .filter(|s| !s.is_empty())
         .map(|pair| {
-            let mut it = pair.splitn(2, '=');
-            let k = pct_decode(it.next().unwrap_or(""))?;
-            let v = pct_decode(it.next().unwrap_or(""))?;
-            Ok((k, v))
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = pct_decode(key, true)?;
+            // Clients send the MIME suffix in `_format` as either `+json`
+            // or `%2Bjson`. Ordinary form values still use `+` for a space.
+            let value = pct_decode(value, key != "_format")?;
+            Ok((key, value))
         })
         .collect()
+}
+
+/// FHIR R4 HTTP, General Parameters: `_format` overrides `Accept` and
+/// belongs to the URL. Only the remaining pairs reach the operation schema.
+#[derive(Default)]
+struct FhirQuery(Vec<(String, String)>);
+
+impl<S: Send + Sync> FromRequestParts<S> for FhirQuery {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let accept = parts
+            .headers
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok());
+        Self::parse(parts.uri.query().unwrap_or_default(), accept).map_err(fhir_err)
+    }
+}
+
+impl FhirQuery {
+    /// A Bundle entry has its own URL and no HTTP Accept header.
+    fn parse(raw: &str, accept: Option<&str>) -> Result<Self, FhirError> {
+        let mut params = parse_query(raw)?;
+        if let Some(index) = params.iter().position(|(key, _)| key == "_format") {
+            let (_, mut format) = params.remove(index);
+            if param(&params[index..], "_format").is_some() {
+                return Err(FhirError::invalid("`_format` must appear only once").at("_format"));
+            }
+            format.make_ascii_lowercase();
+            check_format(&format).map_err(|e| e.at("_format"))?;
+        } else if let Some(accept) = accept {
+            let accept = accept.to_ascii_lowercase();
+            if accept.contains("xml") && !accept.contains("json") && !accept.contains("*/*") {
+                return Err(unsupported_format());
+            }
+        }
+        Ok(Self(params))
+    }
+}
+
+fn check_format(format: &str) -> Result<(), FhirError> {
+    match format {
+        "json" | "application/json" | "application/fhir+json" => Ok(()),
+        "xml"
+        | "text/xml"
+        | "application/xml"
+        | "application/fhir+xml"
+        | "ttl"
+        | "text/turtle"
+        | "application/fhir+turtle"
+        | "html"
+        | "text/html" => Err(unsupported_format()),
+        _ => Err(FhirError::invalid(
+            "`_format` must be `json`, `application/json` or `application/fhir+json`",
+        )),
+    }
+}
+
+fn unsupported_format() -> FhirError {
+    FhirError {
+        terminology: None,
+        status: 406,
+        code: "not-supported",
+        diagnostics: "Only application/fhir+json is supported; request `_format=json`".into(),
+        expression: Vec::new(),
+    }
 }
 
 fn param<'a>(params: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -3947,13 +3884,13 @@ fn params_all(params: &[(String, String)], key: &str) -> Vec<String> {
         .collect()
 }
 
-fn pct_decode(s: &str) -> Result<String, FhirError> {
+fn pct_decode(s: &str, plus_as_space: bool) -> Result<String, FhirError> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         match b[i] {
-            b'+' => {
+            b'+' if plus_as_space => {
                 out.push(b' ');
                 i += 1;
             }
@@ -4548,19 +4485,19 @@ mod tests {
 
             let batch_permit = state.batch_slots.try_acquire().unwrap();
             let body = r#"{"resourceType":"Bundle","type":"batch","entry":[{"request":{"method":"GET","url":"unknown"}}]}"#;
-            let response = batch(State(state.clone()), HeaderMap::new(), body.to_string()).await;
+            let response = batch(State(state.clone()), FhirQuery::default(), body.to_string()).await;
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
             let response = run_db(&state, |_| Ok(serde_json::json!({"ok": true}))).await;
             assert_eq!(response.status(), StatusCode::OK);
             drop(batch_permit);
-            let response = batch(State(state.clone()), HeaderMap::new(), body.to_string()).await;
+            let response = batch(State(state.clone()), FhirQuery::default(), body.to_string()).await;
             assert_eq!(response.status(), StatusCode::OK);
 
             let expired = Instant::now() - Duration::from_secs(1);
             REQUEST_DEADLINE.scope(expired, async {
                 let response = run_db(&state, |_| panic!("expired request must not run")).await;
                 assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-                let response = batch(State(state.clone()), HeaderMap::new(), body.to_string()).await;
+                let response = batch(State(state.clone()), FhirQuery::default(), body.to_string()).await;
                 assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
             }).await;
             let response = run_db(&state, |_| Ok(serde_json::json!({"ok": true}))).await;

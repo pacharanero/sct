@@ -718,6 +718,156 @@ fn discovery_reports_real_release_and_supported_expansion_controls() {
     assert_eq!(versions["parameter"][0]["valueCode"], "4.0");
 }
 
+/// FHIR R4 HTTP, General Parameters: `_format` overrides `Accept` even
+/// when the client cannot change the header.
+#[test]
+fn response_format_overrides_accept_and_preserves_operation_inputs() {
+    let base = start_server();
+    let lookup = format!("{base}/CodeSystem/$lookup?system=http://snomed.info/sct&code=22298006");
+    for format in [
+        "json",
+        "application/json",
+        "application/fhir%2Bjson",
+        "application/fhir+json",
+        "Application%2FFHIR%2bJSON",
+    ] {
+        let url = format!("{lookup}&_format={format}");
+        let (status, body) = get_any_status_with_header(&url, "Accept", "application/xml");
+        assert_eq!(status, 200, "{format}: {body}");
+        let out: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            result_parameter(&out, "display").unwrap()["valueString"],
+            "Myocardial infarction"
+        );
+    }
+
+    for (format, expected) in [
+        ("xml", 406),
+        ("text/xml", 406),
+        ("application/xml", 406),
+        ("application/fhir+xml", 406),
+        ("application/fhir%2Bxml", 406),
+        ("ttl", 406),
+        ("text/turtle", 406),
+        ("application/fhir%2Bturtle", 406),
+        ("html", 406),
+        ("text/html", 406),
+        ("", 400),
+        ("unknown", 400),
+        ("application/fhir%20json", 400),
+        ("json&_format=json", 400),
+        ("xml&%5Fformat=json", 400),
+    ] {
+        let url = format!("{lookup}&_format={format}");
+        let (status, body) = get_any_status_with_header(&url, "Accept", "application/json");
+        assert_eq!(status, expected, "{format}: {body}");
+        let out: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(out["resourceType"], "OperationOutcome");
+        assert_eq!(
+            out["issue"][0]["code"],
+            if expected == 406 {
+                "not-supported"
+            } else {
+                "invalid"
+            }
+        );
+        assert_eq!(out["issue"][0]["expression"][0], "_format");
+    }
+}
+
+#[test]
+fn response_format_applies_to_discovery_resources_operations_and_bundles() {
+    let base = start_server_with_registry(true);
+    let agent = conformance_agent();
+    for (method, path) in [
+        ("GET", "metadata"),
+        ("GET", "$versions"),
+        ("GET", "CodeSystem"),
+        ("GET", "CodeSystem/sct"),
+        ("GET", "ValueSet"),
+        ("GET", "ValueSet/guarded"),
+        ("GET", "ConceptMap"),
+        ("GET", "ConceptMap/ctv3-to-snomed"),
+        ("GET", "CodeSystem/$lookup"),
+        ("GET", "CodeSystem/$subsumes"),
+        ("GET", "CodeSystem/$validate-code"),
+        ("GET", "ValueSet/$validate-code"),
+        ("GET", "ValueSet/$expand"),
+        ("GET", "ValueSet/guarded/$expand"),
+        ("GET", "ConceptMap/$translate"),
+        ("POST", "ValueSet/$batch-validate-code"),
+        ("POST", "ValueSet/$batch-validate"),
+        ("POST", ""),
+    ] {
+        let url = format!("{base}/{path}?_format=xml");
+        let (status, outcome) = fhir_request(&agent, method, &url, "");
+        assert_eq!(status, 406, "{method} {url}: {outcome}");
+        assert_eq!(outcome["issue"][0]["expression"][0], "_format");
+    }
+
+    let url = format!("{base}/ConceptMap?status=active&_format=json");
+    let (status, bundle) = fhir_request(&agent, "GET", &url, "");
+    assert_eq!(status, 200, "{bundle}");
+    assert_eq!(bundle["link"][0]["url"], url);
+    let url = format!("{base}/ConceptMap/x?_format=json&other=1");
+    let (status, outcome) = fhir_request(&agent, "GET", &url, "");
+    assert_refusal(status, &outcome, "ConceptMap", &url);
+}
+
+#[test]
+fn response_format_is_checked_independently_for_each_batch_entry() {
+    use serde_json::json;
+    let base = start_server();
+    let lookup = "CodeSystem/$lookup?system=http://snomed.info/sct&code=22298006";
+    let entries = ["xml", "json", "json&_format=xml", "json&other=1"].map(
+        |format| json!({"request":{"method":"GET","url":format!("{lookup}&_format={format}")}}),
+    );
+    let results = batch_request(&conformance_agent(), &base, "batch", entries.into());
+    assert_eq!(results[0]["response"]["status"], "406");
+    assert_eq!(
+        results[0]["resource"]["issue"][0]["expression"][0],
+        "_format"
+    );
+    assert_eq!(results[1]["response"]["status"], "200");
+    assert_eq!(
+        result_parameter(&results[1]["resource"], "display").unwrap()["valueString"],
+        "Myocardial infarction"
+    );
+    assert_eq!(results[2]["response"]["status"], "400");
+    assert_eq!(results[3]["response"]["status"], "400");
+}
+
+/// The supported subset of Shrimp's inline ValueSet POST (#140). A dropped
+/// body would expand the whole release and still include the expected codes.
+#[test]
+fn response_format_keeps_inline_expansion_exact_and_query_only() {
+    use serde_json::json;
+    let base = start_server();
+    let agent = conformance_agent();
+    let url = format!("{base}/ValueSet/$expand?_format=json");
+    let inline = operation_parameters(vec![
+        json!({"name":"valueSet","resource":{"resourceType":"ValueSet","status":"active",
+            "compose":{"include":[{"system":"http://snomed.info/sct",
+                "filter":[{"property":"constraint","op":"=","value":">> 73211009"}]}]}}}),
+        json!({"name":"property","valueString":"inactive"}),
+        json!({"name":"property","valueString":"parent"}),
+        json!({"name":"count","valueInteger":1000}),
+    ]);
+    let (status, expanded) = fhir_request(&agent, "POST", &url, &inline);
+    assert_eq!(status, 200, "{expanded}");
+    let mut members = codes(&expanded);
+    members.sort();
+    assert_eq!(members, ["138875005", "404684003", "73211009"]);
+    assert_eq!(expanded["expansion"]["total"], 3);
+
+    let (status, outcome) = fhir_request(&agent, "POST", &format!("{url}&elements=code"), &inline);
+    assert_refusal(status, &outcome, "elements", &url);
+
+    let body = operation_parameters(vec![json!({"name":"_format","valueString":"json"})]);
+    let (status, outcome) = fhir_request(&agent, "POST", &url, &body);
+    assert_refusal(status, &outcome, "_format", &url);
+}
+
 #[test]
 fn transient_value_sets_agree_on_membership_paging_and_versions() {
     use serde_json::json;
@@ -5093,8 +5243,8 @@ fn urlencode(s: &str) -> String {
 
 /// The intended `FhirError` -> HTTP mapping, transcribed from the
 /// constructors in `src/commands/serve/fhir.rs` (`FhirError::not_found`,
-/// `::invalid`, `::exception`, `::timeout`, `::too_costly`) plus the one
-/// ad-hoc construction in `reject_xml` (`src/commands/serve/mod.rs`). `R17b`
+/// `::invalid`, `::exception`, `::timeout`, `::too_costly`) plus
+/// `unsupported_format` (`src/commands/serve/mod.rs`). `R17b`
 /// and `R17c` caught defects where a response was well-formed but *wrong* -
 /// this is the complementary failure mode: a **malformed** or
 /// mismatched-status `OperationOutcome` for a genuine error path. Every issue
@@ -5228,9 +5378,7 @@ fn lookup_missing_code_returns_invalid_outcome() {
     assert_matches_mapping(mapping("invalid"), status, &body);
 }
 
-/// `reject_xml` (`src/commands/serve/mod.rs`) answers a request that accepts
-/// only XML with 406, before any operation-specific logic runs. Checked
-/// against `/metadata` since every route shares the same `reject_xml` guard.
+/// Without a `_format` override, an XML-only Accept header gets a 406.
 #[test]
 fn xml_only_accept_returns_not_supported_outcome() {
     let base = start_server();

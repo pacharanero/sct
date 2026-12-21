@@ -6,11 +6,11 @@
 #
 # Builds the committed synthetic RF2 fixture (tests/fixtures/rf2/) into a SQLite
 # database, starts `sct serve` over it, and runs the conformance suite with a
-# minimal fixture set matched to that 22-concept fixture
+# minimal fixture set matched to the synthetic release
 # (benchmarks/fixtures/conformance-ci/). Exits non-zero on ANY conformance
 # failure, so it can gate a build.
 #
-# Needs: a built `sct` with the serve feature (default), plus curl, jq, sqlite3.
+# Needs: a built `sct` with the serve feature (default), plus curl, jq, awk.
 # Override the binary with SCT_BIN, the port with CONF_PORT.
 
 set -euo pipefail
