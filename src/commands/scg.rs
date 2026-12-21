@@ -30,12 +30,17 @@ pub fn run(args: Args) -> Result<()> {
         "--compact requires text output"
     );
     let input = if args.expression == "-" {
-        let mut input = String::new();
+        let mut input = Vec::new();
         std::io::stdin()
             .take((scg::MAX_BYTES + 1) as u64)
-            .read_to_string(&mut input)
+            .read_to_end(&mut input)
             .context("reading SCG expression from stdin")?;
-        input
+        // The extra byte can be part of a multibyte character.
+        scg::check_input_size(input.len())?;
+        String::from_utf8(input).map_err(|error| scg::ParseError {
+            offset: error.utf8_error().valid_up_to(),
+            message: "expected UTF-8",
+        })?
     } else {
         args.expression
     };

@@ -30,6 +30,16 @@ pub const MAX_BYTES: usize = 64 * 1024;
 /// Maximum number of nested parenthesised attribute values.
 pub const MAX_DEPTH: usize = 16;
 
+pub(crate) fn check_input_size(bytes: usize) -> Result<(), ParseError> {
+    if bytes > MAX_BYTES {
+        return Err(ParseError {
+            offset: MAX_BYTES,
+            message: "expression exceeds 65536 bytes",
+        });
+    }
+    Ok(())
+}
+
 fn unsafe_char(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
 }

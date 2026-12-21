@@ -4,9 +4,7 @@
 //! Recursive descent over the SCG productions. Only parenthesised values
 //! recurse. Delimiters in terms and quoted strings never reach the outer parser.
 
-use super::{
-    Attribute, ConceptRef, DefinitionStatus, Expression, SubExpression, Value, MAX_BYTES, MAX_DEPTH,
-};
+use super::{Attribute, ConceptRef, DefinitionStatus, Expression, SubExpression, Value, MAX_DEPTH};
 use std::fmt;
 
 /// A zero-based UTF-8 byte offset and a diagnostic safe to print without
@@ -27,15 +25,11 @@ impl std::error::Error for ParseError {}
 
 type Result<T> = std::result::Result<T, ParseError>;
 
-/// Parse one complete expression, up to [`MAX_BYTES`] bytes and [`MAX_DEPTH`]
-/// nested values. Terms and concrete strings must be printable on one line.
+/// Parse one complete expression, up to [`MAX_BYTES`](super::MAX_BYTES) bytes
+/// and [`MAX_DEPTH`] nested values. Terms and concrete strings must be printable
+/// on one line.
 pub fn parse(input: &str) -> Result<Expression> {
-    if input.len() > MAX_BYTES {
-        return Err(ParseError {
-            offset: MAX_BYTES,
-            message: "expression exceeds 65536 bytes",
-        });
-    }
+    super::check_input_size(input.len())?;
     let mut parser = Parser {
         len: input.len(),
         rest: input,

@@ -198,6 +198,40 @@ fn scg_structured_output_preserves_types_and_unverified_annotations() {
 }
 
 #[test]
+fn scg_stdin_checks_size_before_decoding_utf8() {
+    let max = sct_rs::scg::MAX_BYTES;
+    let prefix = format!("22298006|{}", "x".repeat(max - 10));
+    let at_limit = format!("{prefix}|");
+    assert_eq!(at_limit.len(), max);
+    sct()
+        .args(["scg", "-", "--compact"])
+        .write_stdin(at_limit.clone())
+        .assert()
+        .success()
+        .stdout(format!("{at_limit}\n"));
+
+    // The one-byte lookahead cuts through the three-byte character.
+    sct()
+        .args(["scg", "-"])
+        .write_stdin(format!("{prefix}☃|"))
+        .assert()
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains(format!(
+            "SCG error at byte {max}: expression exceeds"
+        )));
+    sct()
+        .args(["scg", "-"])
+        .write_stdin(b"22298006|\xff|".to_vec())
+        .assert()
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains(
+            "SCG error at byte 9: expected UTF-8",
+        ));
+}
+
+#[test]
 fn scg_errors_leave_stdout_empty() {
     let id = "22298006";
     let oversized = format!("{id}{}", " ".repeat(sct_rs::scg::MAX_BYTES + 1 - id.len()));
