@@ -114,6 +114,12 @@ fn add_signoff(metadata: &mut FrontMatter, reviewer: String) {
 
 Mappings now have string keys. Use `.get("reviewer")` for optional fields because indexing a missing key can panic. The SDK checks [sign-off field names and YAML tags](../commands/codelist.md#sign-offs) when reading, rendering and writing a codelist. A failed check leaves the destination untouched.
 
+### Migrating SQLite callers from 0.31
+
+The first minor release after 0.31 uses `rusqlite` 0.44. If your application depends on `rusqlite` 0.43, upgrade it alongside `sct-rs`. Cargo can link only one `libsqlite3-sys` version. This matters if you pass a `Connection` to `sct_rs::ecl::expand` or handle the `rusqlite::Error` in `SctError::Open`. Check the [0.44 release notes](https://github.com/rusqlite/rusqlite/releases/tag/v0.44.0) if you implement `ToSql` yourself.
+
+If you use `Snomed` alone, you can keep using your existing database without adding a direct `rusqlite` dependency.
+
 ## Errors and missing concepts
 
 SDK functions return `SctError`. A missing concept is `Ok(None)`; database access, unsupported terminology/schema versions, malformed stored JSON, mismatched FST provenance, and codelist failures are typed errors. SDK methods never print messages or hints, leaving presentation and logging policy to the application.
