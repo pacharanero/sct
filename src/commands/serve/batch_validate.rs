@@ -11,12 +11,9 @@ use std::collections::HashSet;
 pub(super) async fn handle(
     State(st): State<AppState>,
     headers: HeaderMap,
-    RawQuery(q): RawQuery,
+    query: FhirQuery,
     body: String,
 ) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
     let Ok(permit) = st.batch_slots.clone().try_acquire_owned() else {
         return overloaded();
     };
@@ -66,7 +63,7 @@ pub(super) async fn handle(
         let mut shared = parse_operation_input(
             OperationKind::ValueSetValidateCode,
             &Method::POST,
-            q.as_deref().unwrap_or_default(),
+            query,
             &json!({"resourceType":"Parameters","parameter":selector}).to_string(),
         )?;
         validate_operation_values(OperationKind::ValueSetValidateCode, &shared.params)?;
@@ -211,7 +208,7 @@ fn parse_item(entry: &Value, transient: bool) -> Result<(OperationInput, Option<
     let input = parse_operation_parameters(
         op,
         &Method::POST,
-        "",
+        FhirQuery::default(),
         &json!({"resourceType":"Parameters","parameter":entries}).to_string(),
         transient,
     )?;

@@ -451,10 +451,10 @@ Router::new()
 
 **Content negotiation:**
 
-- Requests with `Accept: application/fhir+json` or `Accept: application/json` receive JSON
-- Requests with `Accept: application/fhir+xml` receive a `406 Not Acceptable` with an
-  `OperationOutcome` (XML is out of scope)
-- Default (no Accept header) returns JSON
+- All FHIR routes and individual batch entry URLs accept one [FHIR R4 `_format` query parameter](https://hl7.org/fhir/R4/http.html#parameters). It overrides `Accept` and is removed before operation validation. It has no effect on POST body parsing. `/autocomplete` uses plain JSON and sits outside this contract.
+- `json`, `application/json` and `application/fhir+json` select `application/fhir+json`. A literal `+` and `%2B` both denote the MIME suffix separator in `_format`. Other query values retain form decoding.
+- The R4 XML, Turtle and HTML spellings get 406. Empty, unknown and repeated values get 400. Both errors identify `_format` in `OperationOutcome.issue.expression`.
+- Without `_format`, an XML-only `Accept` gets 406. JSON remains the default.
 
 **Error handling:**
 
@@ -466,7 +466,7 @@ All error responses return FHIR `OperationOutcome` resources with appropriate HT
 | Invalid parameter | 400 | `invalid` |
 | Unsupported operation | 501 | `not-supported` |
 | DB error | 500 | `exception` |
-| XML requested | 406 | `not-supported` |
+| Unsupported response format | 406 | `not-supported` |
 
 ---
 
