@@ -106,16 +106,9 @@ impl Map {
 
 pub(super) async fn search(
     State(st): State<AppState>,
-    headers: HeaderMap,
+    FhirQuery(params): FhirQuery,
     RawQuery(q): RawQuery,
 ) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
-    let params = match parse_query(q.as_deref().unwrap_or_default()) {
-        Ok(params) => params,
-        Err(e) => return fhir_err(e),
-    };
     for (i, (key, value)) in params.iter().enumerate() {
         if !SEARCH.iter().any(|(name, _)| name == key)
             || value.trim().is_empty()
@@ -158,15 +151,11 @@ fn missing() -> FhirError {
 pub(super) async fn read(
     State(st): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
-    RawQuery(q): RawQuery,
+    FhirQuery(params): FhirQuery,
 ) -> Response {
-    if let Some(r) = reject_xml(&headers) {
-        return r;
-    }
-    if q.is_some_and(|q| !q.is_empty()) {
+    if !params.is_empty() {
         return fhir_err(FhirError::invalid(
-            "ConceptMap read accepts no query parameters",
+            "ConceptMap read accepts no query parameters other than `_format`",
         ));
     }
     let Some(map) = MAPS.iter().find(|m| m.id == id) else {
