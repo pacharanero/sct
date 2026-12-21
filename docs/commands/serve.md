@@ -44,7 +44,7 @@ sct serve --db snomed.db --host 0.0.0.0 --port 8080 --fhir-base /fhir \
   --public-url https://fhir.example.org/fhir
 ```
 
-Responses are `application/fhir+json`. An `Accept` header that requests XML exclusively gets a `406` (XML is not supported).
+Responses are `application/fhir+json`. An `Accept` header that requests XML exclusively gets a `406` (XML is not supported). FHIR operations, batch entries, `$versions` and the `ConceptMap` routes also accept the general `_format` query parameter as `json`, `application/json` or `application/fhir+json`. An XML `_format` gets a `406`; any other value gets a `400`.
 
 ## Search-as-you-type endpoint
 
@@ -101,7 +101,7 @@ The Caddy layer remains the right answer for a real deployment; reach for this f
 | `ConceptMap/$translate` | Map a code across terminologies when the loaded database has `crossmaps` data (SNOMED CT ↔ ICD-10 / OPCS-4 / CTV3 / Read v2) |
 | `POST /` (batch) | A FHIR `batch` Bundle of `$lookup`, `$validate-code`, `$subsumes`, `$expand`, or `$translate` operation calls, executed in one request |
 
-FHIR operation endpoints shown without an explicit method accept both GET query parameters and a POST FHIR `Parameters` body. The resource routes explicitly marked `GET` are GET-only. Each operation has an exact parameter schema: unknown names, wrong `value[x]` datatypes, duplicate non-repeatable parameters, malformed primitive values, and conflicting query/body values return HTTP 400 with an `OperationOutcome.issue.expression` pointing at the offending input. A parameter supplied in both the query and body is accepted only when its complete ordered value list is identical. Inline `CodeSystem`/`ConceptMap` and `$translate.dependency` remain unsupported.
+FHIR operation endpoints shown without an explicit method accept both GET query parameters and a POST FHIR `Parameters` body. The resource routes explicitly marked `GET` are GET-only. Each operation has an exact parameter schema, apart from FHIR's general `_format` parameter: unknown names, wrong `value[x]` datatypes, duplicate non-repeatable parameters, malformed primitive values, and conflicting query/body values return HTTP 400 with an `OperationOutcome.issue.expression` pointing at the offending input. A parameter supplied in both the query and body is accepted only when its complete ordered value list is identical. Inline `CodeSystem`/`ConceptMap` and `$translate.dependency` remain unsupported.
 
 For POST, supply `coding` as `valueCoding` instead of a primitive code for `$lookup`, either `$validate-code` or `$translate`. `$subsumes` accepts `codingA` and `codingB`. Every coding needs a system and a code. Supply a version only if it matches the loaded release. Example:
 

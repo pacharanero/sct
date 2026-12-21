@@ -662,7 +662,10 @@ async fn versions(headers: HeaderMap, RawQuery(q): RawQuery, body: String) -> Re
     if let Some(r) = reject_xml(&headers) {
         return r;
     }
-    let params = match parse_query(q.as_deref().unwrap_or_default()) {
+    let params = match parse_query(q.as_deref().unwrap_or_default()).and_then(|mut params| {
+        take_format(&mut params)?;
+        Ok(params)
+    }) {
         Ok(params) => params,
         Err(e) => return fhir_err(e),
     };
@@ -672,14 +675,7 @@ async fn versions(headers: HeaderMap, RawQuery(q): RawQuery, body: String) -> Re
     if !empty
         || params.iter().any(|(key, value)| {
             // HL7's discovery client adds a millisecond cache buster.
-            if key == "nocache" && value.parse::<u64>().is_ok() {
-                return false;
-            }
-            key != "_format"
-                || !matches!(
-                    value.as_str(),
-                    "json" | "application/json" | "application/fhir+json"
-                )
+            key != "nocache" || value.parse::<u64>().is_err()
         })
     {
         return fhir_err(FhirError::invalid("$versions accepts no input parameters"));
@@ -1604,7 +1600,10 @@ fn run_operation(
     // delimiter.
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
     let path = path.trim_start_matches('/');
-    let params = match parse_query(query) {
+    let params = match parse_query(query).and_then(|mut params| {
+        take_format(&mut params)?;
+        Ok(params)
+    }) {
         Ok(params) => params,
         Err(error) => return (error.status, error.outcome()),
     };
@@ -2506,6 +2505,7 @@ fn parse_operation_parameters(
     transient_batch: bool,
 ) -> Result<OperationInput, FhirError> {
     let mut params = parse_query(raw_query)?;
+    take_format(&mut params)?;
     if !body.trim().is_empty() && method != Method::POST {
         return Err(FhirError::invalid(
             "a request body is supported only for POST FHIR operations",
@@ -3511,6 +3511,41 @@ fn parse_query(raw: &str) -> Result<Vec<(String, String)>, FhirError> {
             Ok((k, v))
         })
         .collect()
+}
+
+/// Remove FHIR's general `_format` parameter after checking it asks for JSON.
+///
+/// `_format` applies to every FHIR interaction, so routes with an exact
+/// parameter schema must not refuse it as an unknown operation parameter.
+/// The JSON values are accepted, matching `$versions`. XML values return 406,
+/// as an XML `Accept` header does; any other value is refused rather than
+/// silently answered in JSON.
+fn take_format(params: &mut Vec<(String, String)>) -> Result<(), FhirError> {
+    for (key, value) in params.iter() {
+        if key != "_format" {
+            continue;
+        }
+        match value.as_str() {
+            "json" | "application/json" | "application/fhir+json" => {}
+            "xml" | "text/xml" | "application/xml" | "application/fhir+xml" => {
+                return Err(FhirError {
+                    terminology: None,
+                    status: 406,
+                    code: "not-supported",
+                    diagnostics: "XML is not supported; request `_format=json`".into(),
+                    expression: vec!["_format".into()],
+                })
+            }
+            _ => {
+                return Err(FhirError::invalid(
+                    "`_format` must be `json`, `application/json` or `application/fhir+json`",
+                )
+                .at("_format"))
+            }
+        }
+    }
+    params.retain(|(key, _)| key != "_format");
+    Ok(())
 }
 
 fn param<'a>(params: &'a [(String, String)], key: &str) -> Option<&'a str> {

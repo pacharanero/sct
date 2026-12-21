@@ -112,7 +112,10 @@ pub(super) async fn search(
     if let Some(r) = reject_xml(&headers) {
         return r;
     }
-    let params = match parse_query(q.as_deref().unwrap_or_default()) {
+    let params = match parse_query(q.as_deref().unwrap_or_default()).and_then(|mut params| {
+        take_format(&mut params)?;
+        Ok(params)
+    }) {
         Ok(params) => params,
         Err(e) => return fhir_err(e),
     };
@@ -164,10 +167,17 @@ pub(super) async fn read(
     if let Some(r) = reject_xml(&headers) {
         return r;
     }
-    if q.is_some_and(|q| !q.is_empty()) {
-        return fhir_err(FhirError::invalid(
-            "ConceptMap read accepts no query parameters",
-        ));
+    match parse_query(q.as_deref().unwrap_or_default()).and_then(|mut params| {
+        take_format(&mut params)?;
+        Ok(params)
+    }) {
+        Ok(params) if params.is_empty() => {}
+        Ok(_) => {
+            return fhir_err(FhirError::invalid(
+                "ConceptMap read accepts no query parameters other than `_format`",
+            ))
+        }
+        Err(e) => return fhir_err(e),
     }
     let Some(map) = MAPS.iter().find(|m| m.id == id) else {
         return fhir_err(missing());

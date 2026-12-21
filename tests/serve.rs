@@ -1702,6 +1702,94 @@ fn http_expand_accepts_an_inline_extensional_valueset() {
     assert_eq!(ok["expansion"]["total"], 3);
 }
 
+/// `_format` is a general FHIR parameter for every interaction, so the exact
+/// operation schemas must not refuse it. Shrimp sends `_format=json` on its
+/// inline-ValueSet `$expand` (issue #140). XML stays unsupported.
+#[test]
+fn http_operations_accept_json_format_and_refuse_xml() {
+    let (_d, db) = build_db();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        serve_listener(db, "/", None, None, 4, Vec::new(), listener).unwrap();
+    });
+    let base = format!("http://127.0.0.1:{port}");
+    let lookup = "CodeSystem/$lookup?system=http://snomed.info/sct&code=22298006";
+    let _ = get_with_retry(&format!("{base}/{lookup}"));
+
+    let request = |method: &str, url: &str, body: Option<&str>| {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let mut response = match body {
+            Some(body) => agent
+                .post(url)
+                .header("Content-Type", "application/fhir+json")
+                .send(body)
+                .unwrap(),
+            None if method == "GET" => agent.get(url).call().unwrap(),
+            None => unreachable!(),
+        };
+        let status = response.status().as_u16();
+        let body: Value = response.body_mut().read_json().unwrap();
+        (status, body)
+    };
+
+    for format in ["json", "application/json", "application/fhir%2Bjson"] {
+        let (status, body) = request("GET", &format!("{base}/{lookup}&_format={format}"), None);
+        assert_eq!(status, 200, "{format}: {body}");
+        assert_eq!(param_str(&body, "display"), Some("Myocardial infarction"));
+    }
+
+    // The inline ValueSet POST from issue #140, without the parameters this
+    // server does not support (`elements`, `sufficientlyDefined`).
+    let inline = r#"{"resourceType":"Parameters","parameter":[
+        {"name":"valueSet","resource":{"resourceType":"ValueSet","status":"active",
+          "compose":{"include":[{"system":"http://snomed.info/sct",
+            "filter":[{"property":"constraint","op":"=","value":">> 73211009"}]}]}}},
+        {"name":"property","valueString":"inactive"},
+        {"name":"property","valueString":"parent"},
+        {"name":"count","valueInteger":1000}]}"#;
+    let (status, expanded) = request(
+        "POST",
+        &format!("{base}/ValueSet/$expand?_format=json"),
+        Some(inline),
+    );
+    assert_eq!(status, 200, "{expanded}");
+    let codes = contains_codes(&expanded);
+    assert!(codes.contains(&"73211009".to_string()), "{codes:?}");
+    assert!(codes.contains(&"404684003".to_string()), "{codes:?}");
+
+    let batch = format!(
+        r#"{{"resourceType":"Bundle","type":"batch","entry":[
+        {{"request":{{"method":"GET","url":"{lookup}&_format=json"}}}},
+        {{"request":{{"method":"GET","url":"{lookup}&_format=xml"}}}}]}}"#
+    );
+    let (status, response) = request("POST", &format!("{base}/"), Some(&batch));
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(response["entry"][0]["response"]["status"], "200");
+    assert_eq!(response["entry"][1]["response"]["status"], "406");
+
+    let (status, _) = request("GET", &format!("{base}/ConceptMap?_format=json"), None);
+    assert_eq!(status, 200);
+    let (status, outcome) = request(
+        "GET",
+        &format!("{base}/ConceptMap/x?_format=json&other=1"),
+        None,
+    );
+    assert_eq!(status, 400, "{outcome}");
+
+    for (format, expected) in [("xml", 406), ("application/fhir%2Bxml", 406), ("html", 400)] {
+        let (status, outcome) = request("GET", &format!("{base}/{lookup}&_format={format}"), None);
+        assert_eq!(status, expected, "{format}: {outcome}");
+        assert_eq!(outcome["resourceType"], "OperationOutcome");
+        assert_eq!(outcome["issue"][0]["expression"][0], "_format");
+    }
+    let (status, _) = request("GET", &format!("{base}/$versions?_format=xml"), None);
+    assert_eq!(status, 406);
+}
+
 /// The SNOMED CT R4 page defines five implicit value set URL forms. Only
 /// `ecl/` was implemented; `isa/` and `refset/` fell through to "no ECL",
 /// which `$expand` reads as *the whole code system*. A client asking for the
