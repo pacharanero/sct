@@ -3468,17 +3468,23 @@ fn assert_resource_mutation_refusal(use_wal: bool) {
         let url = format!("{base}/{route}");
         let payload = mutation_resource(route).to_string();
         for method in ["PUT", "PATCH", "DELETE", "POST"] {
+            // The server can return 405 from the headers alone. Ask before
+            // uploading so a late body write cannot race that response and
+            // abort the socket on Windows. Never retry a mutation.
             let resp = match method {
                 "PUT" => agent
                     .put(&url)
+                    .header("Expect", "100-continue")
                     .header("Content-Type", "application/fhir+json")
                     .send(payload.as_str()),
                 "PATCH" => agent
                     .patch(&url)
+                    .header("Expect", "100-continue")
                     .header("Content-Type", "application/json-patch+json")
                     .send(r#"[{"op":"replace","path":"/status","value":"retired"}]"#),
                 "POST" => agent
                     .post(&url)
+                    .header("Expect", "100-continue")
                     .header("Content-Type", "application/fhir+json")
                     .send(payload.as_str()),
                 "DELETE" => agent.delete(&url).call(),
