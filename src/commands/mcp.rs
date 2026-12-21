@@ -188,6 +188,17 @@ impl Drop for InFlightRequestGuardInner {
     }
 }
 
+struct InFlightResponse {
+    registry: Arc<InFlightRegistry>,
+    id: RequestId,
+}
+
+impl Drop for InFlightResponse {
+    fn drop(&mut self) {
+        self.registry.response_finished(&self.id);
+    }
+}
+
 struct InFlightRequest {
     _permit: OwnedSemaphorePermit,
     handler_finished: bool,
@@ -274,14 +285,16 @@ impl InFlightRegistry {
         }
     }
 
-    fn response_started(&self, id: &RequestId) {
+    fn response_started(self: &Arc<Self>, id: &RequestId) -> Option<InFlightResponse> {
         let mut requests = self
             .requests
             .lock()
             .unwrap_or_else(|lock| lock.into_inner());
-        if let Some(request) = requests.get_mut(id) {
-            request.response_started = true;
-        }
+        requests.get_mut(id)?.response_started = true;
+        Some(InFlightResponse {
+            registry: self.clone(),
+            id: id.clone(),
+        })
     }
 
     fn response_finished(&self, id: &RequestId) {
@@ -309,6 +322,7 @@ impl BoundedStdioTransport<tokio::io::Stdin, tokio::io::Stdout> {
 impl<R, W> BoundedStdioTransport<R, W>
 where
     R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
 {
     fn new(reader: R, writer: W) -> Self {
         Self {
@@ -318,6 +332,13 @@ where
             in_flight: InFlightRegistry::new(),
             notification_slots: Arc::new(Semaphore::new(MAX_IN_FLIGHT_REQUESTS)),
         }
+    }
+
+    // Rejected inputs own no request slot. In particular, a duplicate ID
+    // must not finish the original request when we send the error.
+    async fn write_rejection(&mut self, error: ErrorData, id: Option<RequestId>) -> io::Result<()> {
+        let message = TxJsonRpcMessage::<RoleServer>::error(error, id);
+        write_json_line(self.writer.clone(), message, None).await
     }
 }
 
@@ -332,23 +353,13 @@ where
         &mut self,
         item: TxJsonRpcMessage<RoleServer>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
-        let writer = self.writer.clone();
-        let in_flight = self.in_flight.clone();
         let response_id = match &item {
-            JsonRpcMessage::Response(response) => Some(response.id.clone()),
-            JsonRpcMessage::Error(error) => error.id.clone(),
+            JsonRpcMessage::Response(response) => Some(&response.id),
+            JsonRpcMessage::Error(error) => error.id.as_ref(),
             JsonRpcMessage::Request(_) | JsonRpcMessage::Notification(_) => None,
         };
-        if let Some(id) = response_id.as_ref() {
-            in_flight.response_started(id);
-        }
-        async move {
-            let result = write_json_line(&writer, item).await;
-            if let Some(id) = response_id.as_ref() {
-                in_flight.response_finished(id);
-            }
-            result
-        }
+        let response = response_id.and_then(|id| self.in_flight.response_started(id));
+        write_json_line(self.writer.clone(), item, response)
     }
 
     async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleServer>> {
@@ -375,14 +386,8 @@ where
             let value = match value {
                 Ok(value) => value,
                 Err(error) => {
-                    let writer = self.writer.clone();
-                    let message = TxJsonRpcMessage::<RoleServer>::error(
-                        ErrorData::parse_error(format!("Parse error: {error}"), None),
-                        None,
-                    );
-                    if write_json_line(&writer, message).await.is_err() {
-                        return None;
-                    }
+                    let error = ErrorData::parse_error(format!("Parse error: {error}"), None);
+                    self.write_rejection(error, None).await.ok()?;
                     continue;
                 }
             };
@@ -390,14 +395,9 @@ where
             let cancelled_request_id = jsonrpc_cancelled_request_id(&value);
 
             if let Err(message) = validate_jsonrpc_envelope(&value) {
-                let writer = self.writer.clone();
-                let message = TxJsonRpcMessage::<RoleServer>::error(
-                    ErrorData::invalid_request(message, None),
-                    request_id,
-                );
-                if write_json_line(&writer, message).await.is_err() {
-                    return None;
-                }
+                self.write_rejection(ErrorData::invalid_request(message, None), request_id)
+                    .await
+                    .ok()?;
                 continue;
             }
 
@@ -409,32 +409,24 @@ where
                                 request.request.extensions_mut().insert(guard);
                             }
                             Err(StartRequestError::Duplicate) => {
-                                let writer = self.writer.clone();
-                                let message = TxJsonRpcMessage::<RoleServer>::error(
-                                    ErrorData::invalid_request(
-                                        "Duplicate in-flight request id",
-                                        None,
-                                    ),
-                                    Some(request.id.clone()),
+                                let error = ErrorData::invalid_request(
+                                    "Duplicate in-flight request id",
+                                    None,
                                 );
-                                if write_json_line(&writer, message).await.is_err() {
-                                    return None;
-                                }
+                                self.write_rejection(error, Some(request.id.clone()))
+                                    .await
+                                    .ok()?;
                                 continue;
                             }
                             Err(StartRequestError::Full) => {
-                                let writer = self.writer.clone();
-                                let message = TxJsonRpcMessage::<RoleServer>::error(
-                                    ErrorData::new(
-                                        ErrorCode(-32000),
-                                        "Too many in-flight requests",
-                                        None,
-                                    ),
-                                    Some(request.id.clone()),
+                                let error = ErrorData::new(
+                                    ErrorCode(-32000),
+                                    "Too many in-flight requests",
+                                    None,
                                 );
-                                if write_json_line(&writer, message).await.is_err() {
-                                    return None;
-                                }
+                                self.write_rejection(error, Some(request.id.clone()))
+                                    .await
+                                    .ok()?;
                                 continue;
                             }
                             Err(StartRequestError::Closed) => return None,
@@ -455,14 +447,12 @@ where
                     return Some(message);
                 }
                 Err(_) => {
-                    let writer = self.writer.clone();
-                    let message = TxJsonRpcMessage::<RoleServer>::error(
+                    self.write_rejection(
                         ErrorData::invalid_request("Invalid request", None),
                         request_id,
-                    );
-                    if write_json_line(&writer, message).await.is_err() {
-                        return None;
-                    }
+                    )
+                    .await
+                    .ok()?;
                 }
             }
         }
@@ -555,20 +545,32 @@ where
 }
 
 async fn write_json_line<W>(
-    writer: &Arc<tokio::sync::Mutex<Option<W>>>,
+    writer: Arc<tokio::sync::Mutex<Option<W>>>,
     message: TxJsonRpcMessage<RoleServer>,
+    response: Option<InFlightResponse>,
 ) -> io::Result<()>
 where
-    W: AsyncWrite + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
 {
-    let mut writer = writer.lock().await;
-    let writer = writer
-        .as_mut()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "transport is closed"))?;
-    let bytes = serde_json::to_vec(&message).map_err(io::Error::other)?;
-    writer.write_all(&bytes).await?;
-    writer.write_all(b"\n").await?;
-    writer.flush().await
+    // rmcp may drop a send while the session continues. Wait for exclusive
+    // access before spawning so at most one write can outlive its caller.
+    let mut slot = writer.lock_owned().await;
+    let mut bytes = serde_json::to_vec(&message).map_err(io::Error::other)?;
+    drop(message);
+    bytes.push(b'\n');
+    tokio::spawn(async move {
+        let _response = response;
+        let mut writer = slot
+            .take()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "transport is closed"))?;
+        writer.write_all(&bytes).await?;
+        writer.flush().await?;
+        // A failed write may have left a partial frame. Never append to it.
+        *slot = Some(writer);
+        Ok(())
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
 #[derive(Debug)]
@@ -3664,6 +3666,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dropped_send_finishes_the_frame_before_the_next_message() {
+        use tokio::io::AsyncReadExt;
+
+        // A one-byte pipe guarantees the first frame is only partly written.
+        let (writer, mut output) = tokio::io::duplex(1);
+        let mut transport = BoundedStdioTransport::new(tokio::io::empty(), writer);
+        let response = |id| {
+            TxJsonRpcMessage::<RoleServer>::response(
+                rmcp::model::ServerResult::empty(()),
+                RequestId::Number(id),
+            )
+        };
+        drop(transport.in_flight.start(RequestId::Number(1)).unwrap());
+        let mut send = Box::pin(transport.send(response(1)));
+        let mut bytes = vec![0];
+        tokio::select! {
+            result = &mut send => panic!("write completed before the reader drained: {result:?}"),
+            result = output.read_exact(&mut bytes) => result.unwrap(),
+        };
+        drop(send);
+        assert_eq!(
+            transport.in_flight.slots.available_permits(),
+            MAX_IN_FLIGHT_REQUESTS - 1
+        );
+
+        let send_next = async {
+            transport.send(response(2)).await.unwrap();
+            transport.close().await.unwrap();
+        };
+        let (_, read) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(send_next, output.read_to_end(&mut bytes))
+        })
+        .await
+        .unwrap();
+        read.unwrap();
+        let expected = format!(
+            "{}\n{}\n",
+            serde_json::to_string(&response(1)).unwrap(),
+            serde_json::to_string(&response(2)).unwrap()
+        );
+        assert_eq!(String::from_utf8(bytes).unwrap(), expected);
+        assert_eq!(
+            transport.in_flight.slots.available_permits(),
+            MAX_IN_FLIGHT_REQUESTS
+        );
+    }
+
+    #[tokio::test]
+    async fn dropped_send_before_writing_releases_the_request_slot() {
+        let mut transport = BoundedStdioTransport::new(tokio::io::empty(), tokio::io::sink());
+        let id = RequestId::Number(1);
+        drop(transport.in_flight.start(id.clone()).unwrap());
+        drop(transport.send(TxJsonRpcMessage::<RoleServer>::response(
+            rmcp::model::ServerResult::empty(()),
+            id.clone(),
+        )));
+        assert!(transport.in_flight.start(id).is_ok());
+    }
+
+    #[tokio::test]
+    async fn failed_frame_closes_the_writer_and_releases_the_request_slot() {
+        let (writer, output) = tokio::io::duplex(1);
+        let mut transport = BoundedStdioTransport::new(tokio::io::empty(), writer);
+        drop(output);
+        let id = RequestId::Number(1);
+        drop(transport.in_flight.start(id.clone()).unwrap());
+        let message =
+            TxJsonRpcMessage::<RoleServer>::response(rmcp::model::ServerResult::empty(()), id);
+        assert_eq!(
+            transport.send(message).await.unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert_eq!(
+            transport.in_flight.slots.available_permits(),
+            MAX_IN_FLIGHT_REQUESTS
+        );
+        let error = transport
+            .write_rejection(ErrorData::parse_error("bad input", None), None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+    }
+
+    #[tokio::test]
     async fn bounded_transport_rejects_requests_beyond_the_in_flight_limit() {
         let (mut input, reader) = tokio::io::duplex(4096);
         let (writer, output) = tokio::io::duplex(4096);
@@ -3759,8 +3845,7 @@ mod tests {
             registry.slots.available_permits(),
             MAX_IN_FLIGHT_REQUESTS - 1
         );
-        registry.response_started(&normal_id);
-        registry.response_finished(&normal_id);
+        drop(registry.response_started(&normal_id).unwrap());
         assert_eq!(registry.slots.available_permits(), MAX_IN_FLIGHT_REQUESTS);
 
         let cancelled_id = RequestId::Number(2);
@@ -3776,13 +3861,13 @@ mod tests {
         let writing_id = RequestId::Number(3);
         let writing = registry.start(writing_id.clone()).unwrap();
         drop(writing);
-        registry.response_started(&writing_id);
+        let response = registry.response_started(&writing_id).unwrap();
         registry.cancel(&writing_id);
         assert_eq!(
             registry.slots.available_permits(),
             MAX_IN_FLIGHT_REQUESTS - 1
         );
-        registry.response_finished(&writing_id);
+        drop(response);
         assert_eq!(registry.slots.available_permits(), MAX_IN_FLIGHT_REQUESTS);
     }
 
