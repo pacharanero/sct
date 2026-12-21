@@ -133,6 +133,8 @@ A refinement specialises its focus. It has no stored identifier, direct hierarch
 
 Use this result for membership within the [supported profile](https://github.com/pacharanero/sct/blob/main/spec/ecl.md#post-coordinated-codings). It cannot establish clinical appropriateness, logical equivalence or full Machine Readable Concept Model (MRCM) validity.
 
+[`sct scg`](scg.md) can format a wider range of expressions offline. A definition status prefix, multiple focuses, nested refinements or concrete values fall outside the server's membership checks.
+
 These refusals apply equally to type-level expansion (including a stored canonical URL), stored-ID expansion, and supported batch expansion entries. A refused parameter is rejected even when its value is empty, before pagination or value-set resolution; the response is an `OperationOutcome`, never an expansion.
 
 ```bash

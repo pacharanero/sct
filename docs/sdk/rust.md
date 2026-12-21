@@ -67,7 +67,24 @@ The repository also contains a runnable example:
 cargo run --example sdk-basics --no-default-features -- /path/to/snomed.db [/path/to/snomed.fst]
 ```
 
-`tests/downstream-sdk/` is an isolated consumer crate used to prove that the documented lookup, search, ECL, hierarchy, subsumption, and mapping API compiles without default features.
+`tests/downstream-sdk/` is an isolated consumer crate used to prove that the documented lookup, search, ECL, SCG, hierarchy, subsumption and mapping API compiles without default features.
+
+## Compositional Grammar
+
+`sct_rs::scg` parses one expression without opening a database. It checks the structure and concept identifiers. Annotations remain unverified. The [CLI](../commands/scg.md) uses the same parser and formatters.
+
+```rust
+use sct_rs::scg;
+
+fn main() -> Result<(), scg::ParseError> {
+    let code = scg::parse("404684003:363698007=74281007")?;
+    assert_eq!(code.body().focus[0].id, "404684003");
+    assert_eq!(code.body().ungrouped[0].name.id, "363698007");
+    assert_eq!(scg::parse(&code.pretty())?, code);
+    assert_eq!(code.compact(), "404684003:363698007=74281007");
+    Ok(())
+}
+```
 
 ## FST autocomplete
 

@@ -2790,6 +2790,15 @@ fn postcoordinated_validation_checks_components_groups_and_coding_identity() {
         c.execute_batch("INSERT INTO concepts (id,fsn,preferred_term,synonyms,active,module,effective_time) VALUES
             ('442083009','Site range','Site range','[]',1,'',''), ('49755003','Morphology range','Morphology range','[]',1,'','');
             INSERT INTO concept_isa VALUES ('74281007','442083009'),('442083009','123037004'),('55641003','49755003'),('49755003','123037004');").unwrap();
+        // A matching synthetic synonym makes size the only reason to refuse
+        // the second code. The extra space is legal between SCG tokens.
+        let site_code = "404684003:363698007=74281007";
+        let synonym = "x".repeat(4096 - site_code.len() - 2);
+        c.execute(
+            "UPDATE concepts SET synonyms = ?1 WHERE id = '74281007'",
+            [json!([synonym]).to_string()],
+        )
+        .unwrap();
         if indexed {
             sct_rs::commands::tct::build(&mut c, false).unwrap();
         }
@@ -2830,6 +2839,20 @@ fn postcoordinated_validation_checks_components_groups_and_coding_identity() {
             }
         };
         let site = "404684003 : 363698007 = 74281007 |Myocardium structure|";
+        let at_limit = format!("{site_code}|{synonym}|");
+        let over_limit = format!("{site_code} |{synonym}|");
+        assert_eq!(at_limit.len(), 4096);
+        assert_eq!(over_limit.len(), 4097);
+        sct_rs::scg::parse(&over_limit).unwrap();
+        let (status, out) = post("*", &at_limit, false, None);
+        assert_eq!(status, 200, "{out}");
+        assert_eq!(
+            result_parameter(&out, "result").unwrap()["valueBoolean"],
+            true
+        );
+        let (status, out) = post("*", &over_limit, false, None);
+        assert_eq!(status, 400, "{out}");
+        assert_eq!(out["resourceType"], "OperationOutcome");
         let grouped = "404684003 : {363698007=74281007,116676008=55641003}";
         let group_query =
             "<404684003 : [1..1] { [1..1] 363698007 = <<123037004, 116676008 = 55641003 }";
@@ -2890,6 +2913,35 @@ fn postcoordinated_validation_checks_components_groups_and_coding_identity() {
             let (status, out) = post("*", malformed, false, None);
             assert_eq!(status, 400, "{malformed}: {out}");
             assert_eq!(out["resourceType"], "OperationOutcome");
+        }
+        // These parse offline. Even a wildcard must refuse the whole coding
+        // if the server would have to discard any part to validate it.
+        for unsupported in [
+            "===404684003:363698007=74281007",
+            "<<<404684003:363698007=74281007",
+            "404684003+22298006:363698007=74281007",
+            "404684003:363698007=74281007,116676008=55641003",
+            "404684003:363698007=74281007{116676008=55641003}",
+            "404684003:{363698007=74281007}{116676008=55641003}",
+            "404684003:{363698007=74281007,116676008=55641003,272741003=24028007}",
+            "404684003:363698007=(74281007)",
+            "404684003:363698007=#74281007",
+            "404684003:363698007=\"74281007\"",
+            "404684003:363698007=TRUE",
+        ] {
+            sct_rs::scg::parse(unsupported).unwrap();
+            for batch in [false, true] {
+                let (status, out) = post("*", unsupported, batch, None);
+                assert_eq!(
+                    status,
+                    if batch { 200 } else { 400 },
+                    "{unsupported}: {out}"
+                );
+                assert_eq!(
+                    out["resourceType"], "OperationOutcome",
+                    "{unsupported}: {out}"
+                );
+            }
         }
     }
 }

@@ -92,6 +92,7 @@ nav:
           - sct lexical: commands/lexical.md
           - sct semantic: commands/semantic.md
           - sct ecl: commands/ecl.md
+          - sct scg: commands/scg.md
           - sct diagram: commands/diagram.md
           - sct proximal-primitives: commands/proximal-primitives.md
           - sct refset: commands/refset.md

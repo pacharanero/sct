@@ -33,6 +33,7 @@ pub mod provenance;
 mod refset;
 #[cfg(feature = "cli")]
 pub mod rf2;
+pub mod scg;
 pub mod schema;
 pub mod sctid;
 pub mod sdk;

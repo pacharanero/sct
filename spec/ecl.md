@@ -171,7 +171,7 @@ Notes on the implementation:
 
 ### Post-coordinated codings
 
-The installed FHIR ECL validation path accepts one focus with one concept-valued attribute or one group of up to two distinct attributes. The code is limited to 4,096 bytes. Every referenced concept must be active, rooted in the installed hierarchy and carry a usable preferred term. Any submitted term must match a designation. Domain and range checks use the same read snapshot as membership.
+The installed FHIR ECL validation path limits the submitted code to 4,096 bytes before calling the [SCG parser](scg.md). It accepts one focus with one concept-valued attribute or one group of up to two distinct concept-valued attributes. Explicit definition status, nested expressions and concrete values are outside this profile, even for a wildcard constraint. Every referenced concept must be active, rooted in the installed hierarchy and carry a usable preferred term. Any submitted term must match a designation. Domain and range checks use the same read snapshot as membership.
 
 | Attribute | Focus (self or descendant) | Value (proper descendant) |
 | --- | --- | --- |

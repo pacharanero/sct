@@ -31,6 +31,7 @@ The writer parses the serialised YAML and compares the complete typed `FrontMatt
 | `fst`, `sayt` | Numeric FST identifiers; single-line selection/label text; SAYT stdio uses JSON serialization |
 | `map` / `transcode` / `crosswalk` | CSV quoting and single-line TSV/text values; equivalents cells reject their internal delimiter in a code; JSON arrays preserve literal codes |
 | `ecl` | Numeric expression output; compression consumes whole annotations as annotations, never as additional IDs |
+| `scg` | Render only parsed expressions; check concept partitions and check digits, isolate terms between pipes, escape quotes and backslashes in concrete strings, keep numbers as text |
 | `serve` | JSON serialization; `isa/` and `refset/` implicit URL slots validate a single identifier, while explicit `ecl/` remains an expression |
 | `diagram` | Validate root and referenced graph identifiers before rendering; DOT/Mermaid-specific label encoding and single-line tree labels |
 | `markdown` | Validate identifiers before deriving filenames; Markdown plain-text encoding for display fields; refuse nonempty destinations before reading input to prevent mixed-release exports |

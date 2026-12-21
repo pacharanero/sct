@@ -20,6 +20,8 @@ fn completions_generate_and_install() {
     assert!(bash.contains("complete"));
     assert!(bash.contains("completions"));
     assert!(bash.contains("cite"));
+    assert!(bash.contains("scg"));
+    assert!(bash.contains("--compact"));
 
     let output = Command::new(bin)
         .args([

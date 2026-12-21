@@ -5,9 +5,8 @@
 //!
 //! Every SCTID's final digit is a check digit computed over the preceding
 //! digits using the Verhoeff algorithm (SNOMED CT Technical Implementation
-//! Guide, §"SNOMED CT Identifiers"). This module validates that digit; it
-//! does not otherwise interpret or parse SCTID structure (namespace,
-//! partition-id, item identifier).
+//! Guide, §"SNOMED CT Identifiers"). Expression parsers also check the
+//! concept partition. Neither check establishes membership in a release.
 
 // Verhoeff multiplication table `d[i][j]`.
 const D: [[u8; 10]; 10] = [
@@ -52,7 +51,6 @@ pub fn validate_syntax(id: &str) -> anyhow::Result<()> {
 }
 
 /// A canonical concept SCTID, excluding description and relationship partitions.
-#[cfg(feature = "serve")]
 pub(crate) fn is_concept_id(s: &str) -> bool {
     is_valid_sctid(s) && !s.starts_with('0') && matches!(&s[s.len() - 3..s.len() - 1], "00" | "10")
 }
