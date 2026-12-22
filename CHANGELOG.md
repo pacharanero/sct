@@ -5,6 +5,184 @@ All notable changes to `sct` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Releases are grouped from commit messages by [git-cliff](https://git-cliff.org).
 
+## [0.32.0] - 2026-12-22
+
+### Bug fixes
+
+- **yaml**: Replace unsafe-libyaml and use sdk::SignoffValue for codelist reviews **[breaking]** ([a480765](https://github.com/pacharanero/sct/commit/a480765791a2f68dbc503be95448102e35fc32d0))
+
+- **serve**: Accept FHIR's general _format parameter on operations ([6cb54fd](https://github.com/pacharanero/sct/commit/6cb54fd01a92030d75e361fb1883b270648cf5af))
+
+- **serve**: Honour _format before Accept on every FHIR route ([12d69f0](https://github.com/pacharanero/sct/commit/12d69f0972f2bddc5a900feb0cb6bb7f0d72e378))
+
+- **mcp**: Finish accepted JSON lines when rmcp drops a send ([cc8c41e](https://github.com/pacharanero/sct/commit/cc8c41e4807212ad77bd2e48b58778decb0296d3))
+
+- **scg**: Check the stdin size limit before decoding UTF-8 ([7727b58](https://github.com/pacharanero/sct/commit/7727b58ff3a0c75e868fcbc46382b225bde40f3a))
+
+### CI
+
+- Use the Ubuntu runner tools for both FHIR gates ([0ed1d56](https://github.com/pacharanero/sct/commit/0ed1d5697248a7a18c60e9f87945452ba1c86fdd))
+
+### CI / dependencies
+
+- **deps**: Replace direct chrono use with time (R122) ([722d93a](https://github.com/pacharanero/sct/commit/722d93a4f5d4d922a2b7e71f44aa240f8bc0dc90))
+
+- **deps**: Bump the routine-minor-and-patch group across 2 directories with 3 updates ([9978c77](https://github.com/pacharanero/sct/commit/9978c775e31a4c732aee2d165d84325b0299481c))
+
+- **deps**: Bump taiki-e/install-action ([912bb77](https://github.com/pacharanero/sct/commit/912bb77a793dfa107bbb7781e03e60cc1154373c))
+
+- **deps**: Bump rusqlite from 0.43.0 to 0.44.0 ([781e7e5](https://github.com/pacharanero/sct/commit/781e7e54ee3bc5052806513865ae4e518b0e80fe))
+
+- **deps**: Align Python and downstream Rust builds with rusqlite 0.44 **[breaking]** ([96f2832](https://github.com/pacharanero/sct/commit/96f2832f5a99023da1d39a853945bfc050b83dc7))
+
+### Chores
+
+- Keep tool attribution out of agent commits and PRs ([0d3c7c0](https://github.com/pacharanero/sct/commit/0d3c7c05c612930d355692b08a7c1ca2f3413037))
+
+- Point the package homepage at the docs site ([3c7c2fa](https://github.com/pacharanero/sct/commit/3c7c2fadf43463302d3f4402f899e6697668bc8f))
+
+### Documentation
+
+- **roadmap**: Narrow remaining work after v0.31.0 ([28e4096](https://github.com/pacharanero/sct/commit/28e40969f9550c5828c7d155d601690b732dfd58))
+
+- **fhir**: Show v0.31.0 interoperability results and link HL7 fragment question ([9e04fdf](https://github.com/pacharanero/sct/commit/9e04fdf20ac6f4c365efdb53fbfb056e561f20d4))
+
+- Separate copyable commands from terminal output ([59be097](https://github.com/pacharanero/sct/commit/59be0971cb974d59e46a0ea112fd91f3dd17ca29))
+
+- **search**: Compare four hybrid profiles and record the synonym pilot (R15) ([b40611f](https://github.com/pacharanero/sct/commit/b40611fb39cb2a15680cc5468814bf3b2c841a05))
+
+- **roadmap**: Defer eight research articles and record feedback routes (R123) ([57247c4](https://github.com/pacharanero/sct/commit/57247c42b0589a6a1404728ab06c01138c9437cb))
+
+- **sdk**: Plan local browser search and licensed file import (R3) ([a7a19c6](https://github.com/pacharanero/sct/commit/a7a19c610b880a4622cccb7204bee8c8ea677988))
+
+- **sdk**: Define browser playground acceptance checks (R3) ([5000d6b](https://github.com/pacharanero/sct/commit/5000d6b193f7eb53bd8350c85e85c5cbac5258f8))
+
+- **bench**: Distinguish Qwen input variation from exact-term promotion ([10fb81e](https://github.com/pacharanero/sct/commit/10fb81ed4de3d1eb49ab48f771f6eb2b5a7339f5))
+
+- **nightly**: Let the bot implement one eligible task when the queue is empty ([1a8fcc5](https://github.com/pacharanero/sct/commit/1a8fcc53e2fc99a09e493cb751b887c9d9ab83b1))
+
+- **nightly**: Allow the assigned Claude branch and limit footer edits ([6938689](https://github.com/pacharanero/sct/commit/693868904e8d7af76ec376e9afa4eca546423451))
+
+- Guide readers from installation to a local SNOMED CT search ([19e3780](https://github.com/pacharanero/sct/commit/19e3780431386603c05acc589ca4c879f8dbec48))
+
+- Move the autocomplete demo after the RF2 to NDJSON build ([fa75575](https://github.com/pacharanero/sct/commit/fa75575ece8956f97ec0e9cc1709f1b9e6cb7357))
+
+### Features
+
+- **serve**: Read, search and select local R4 ConceptMaps (R17f) ([ffeed57](https://github.com/pacharanero/sct/commit/ffeed57d0deb59f8fc883f65a328bff03acce6fe))
+
+- **serve**: Declare verified R4 terminology interactions and CodeSystem inputs ([31c7643](https://github.com/pacharanero/sct/commit/31c764313488f022af790cf37f20d49873b9943b))
+
+- **bench**: Measure exact-term controls alongside clinical search cases (R14/R15) ([de848f6](https://github.com/pacharanero/sct/commit/de848f60147ea219e33897b58a849652383a8646))
+
+- **search**: Prefer unique active exact terms on request (R14) ([dad17ff](https://github.com/pacharanero/sct/commit/dad17ffab7ed3ceba2269d580c118fa967c6bc8a))
+
+- **codelist**: Add a batch of SCTIDs with individual TSV comments ([be1fdfa](https://github.com/pacharanero/sct/commit/be1fdfae5b62626a374a66131e579f6c5eeeb65e))
+
+- **scg**: Parse and format SNOMED CT expressions offline (R28) ([a1eb160](https://github.com/pacharanero/sct/commit/a1eb1606f1974ea1290f52968f466645544f2742))
+
+### Other
+
+- Merge pull request #214 from pacharanero/feat/fhir-r4-conceptmap-read-search
+
+feat(serve): add FHIR R4 ConceptMap read and search (R17f) ([7445d81](https://github.com/pacharanero/sct/commit/7445d81ba3fa6d77c81e706b00bb93c5c35c4c19))
+
+- Merge pull request #215 from pacharanero/chore/no-tool-attribution
+
+chore: keep tool attribution out of agent commits and PRs ([38b646f](https://github.com/pacharanero/sct/commit/38b646fb3082a6403422e20a501b18e66499038e))
+
+- Merge main into search comparison branch before final verification
+
+Signed-off-by: Marcus Baw <marcus@marcusbaw.com> ([376de0d](https://github.com/pacharanero/sct/commit/376de0d2e7959d74ee8de191c29928dab99d53f7))
+
+- Merge pull request #216 from pacharanero/bench/search-exact-prefix-r14-r15
+
+feat(search): add opt-in exact preferred-term ranking and compare retrieval strategies ([e35a5a7](https://github.com/pacharanero/sct/commit/e35a5a77fbc3cde05ff53e58249dc29ba99a0159))
+
+- Merge branch 'main' into chore/homepage-docs-site ([e6059b6](https://github.com/pacharanero/sct/commit/e6059b6d638b3b16028cdc53670bc19bf7158805))
+
+- Merge pull request #217 from pacharanero/chore/homepage-docs-site
+
+chore: point the package homepage at the docs site ([67ca7ce](https://github.com/pacharanero/sct/commit/67ca7cea4d9d598a1895ec23b42205abf70e3e19))
+
+- Merge main into copyable terminal examples before documentation review
+
+Signed-off-by: Marcus Baw <marcus@marcusbaw.com> ([1eacd28](https://github.com/pacharanero/sct/commit/1eacd28b01db250fbc2714e379b0914597a9c9bb))
+
+- Merge pull request #218 from pacharanero/docs/copyable-terminal-examples
+
+docs: separate copyable commands from terminal output ([683b245](https://github.com/pacharanero/sct/commit/683b2459b91be7d56d9ff7f82b6947c5660f3c1c))
+
+- Merge pull request #219 from pacharanero/feat/codelist-comments-tsv
+
+feat(codelist): add SCTIDs with individual TSV comments in one revision ([105153c](https://github.com/pacharanero/sct/commit/105153c945cbe756f25a39849f17452f3f633577))
+
+- Merge pull request #220 from pacharanero/fix/yaml-r122
+
+Replace unsafe-libyaml and guard codelist sign-offs (R122) ([cd292a3](https://github.com/pacharanero/sct/commit/cd292a3ec72fc94a8685b49cb1a680c3ba4b6975))
+
+- Merge pull request #221 from pacharanero/docs/nightly-fallback-work
+
+docs(nightly): let the bot implement one eligible task when the queue is empty ([978eb43](https://github.com/pacharanero/sct/commit/978eb43e7219035639299fe813409576b13e174a))
+
+- Merge pull request #222 from pacharanero/fix/chrono-r122
+
+chore(deps): replace direct chrono use with time (R122) ([ab4c50d](https://github.com/pacharanero/sct/commit/ab4c50d91db84402cfded2d64f2ab95727201f24))
+
+- Merge pull request #223 from pacharanero/claude/vibrant-meitner-t7n9n4
+
+fix(serve): honour _format across FHIR routes and batch entries ([25e1808](https://github.com/pacharanero/sct/commit/25e18082928988bc6d308297cc9143cf0fdfb716))
+
+- Merge pull request #224 from pacharanero/docs/nightly-handoff
+
+docs(nightly): allow the assigned Claude branch and limit footer edits ([f0ae13a](https://github.com/pacharanero/sct/commit/f0ae13ac591cc351fa7029cdbd6cccb41dd44683))
+
+- Merge pull request #228 from pacharanero/dependabot/github_actions/github-actions-minor-and-patch-312980a31b
+
+chore(deps): bump taiki-e/install-action from 2.90.16 to 2.91.1 in the github-actions-minor-and-patch group ([34a1d7f](https://github.com/pacharanero/sct/commit/34a1d7f57e37a280df1b3e83e1a673820282f07a))
+
+- Merge main into the Cargo dependency update after #228
+
+Signed-off-by: Marcus Baw <marcus@marcusbaw.com> ([2ac44f5](https://github.com/pacharanero/sct/commit/2ac44f5eadf4decc28abfcbbaeaf0fc352afafd1))
+
+- Merge pull request #225 from pacharanero/dependabot/cargo/routine-minor-and-patch-24f79def07
+
+chore(deps): update indexmap, tokio and rmcp with cancellation-safe MCP writes ([178a5d6](https://github.com/pacharanero/sct/commit/178a5d604101bf5fec1e402e0817ab2a4b78b606))
+
+- Merge pull request #226 from pacharanero/dependabot/cargo/rusqlite-0.44.0
+
+chore(deps)!: upgrade rusqlite to 0.44 across the CLI, Python and Rust SDK ([288f75a](https://github.com/pacharanero/sct/commit/288f75a43f87896509bf7ad2cfede7c3669ddde6))
+
+- Merge main into feat/scg-format after the FHIR and SQLite updates
+
+Signed-off-by: Marcus Baw <marcus@marcusbaw.com> ([efc676a](https://github.com/pacharanero/sct/commit/efc676a3984c4230f7c42698561c19ecbbf1c025))
+
+- Merge pull request #229 from pacharanero/feat/scg-format
+
+feat(scg): parse and format SNOMED CT expressions offline (R28) ([8c7dd3c](https://github.com/pacharanero/sct/commit/8c7dd3cbc7065eeacccae91021eecbc7c4a2cfdb))
+
+- Merge pull request #230 from pacharanero/claude/vibrant-meitner-bte4ja
+
+test(cli): check one-shot SQLite readers for persistent changes (R99) ([fad9921](https://github.com/pacharanero/sct/commit/fad99212dbe8b127d6ca836dd4c0d3b424521658))
+
+- Merge pull request #231 from pacharanero/docs/impeccable-review
+
+docs: guide readers from installation to a local SNOMED CT search ([3e14857](https://github.com/pacharanero/sct/commit/3e1485703081ff34462df08d889064c6a0107fc7))
+
+### Tests
+
+- **search**: Measure the final-word prefix bound on local indexes (R14) ([f2b3cf5](https://github.com/pacharanero/sct/commit/f2b3cf56c7809a358c978fff2409b360f2d0c7a9))
+
+- **bench**: Compare search on 200 held-out Synthea labels (R15) ([f9fc770](https://github.com/pacharanero/sct/commit/f9fc770bdf0b0e09e766736c23bef43f70e95a07))
+
+- **sdk**: Compile the ECL limit tests without the serve feature ([e03598c](https://github.com/pacharanero/sct/commit/e03598ce11abd0e3c3167d0033e09d0a21e8ec70))
+
+- **serve**: Avoid racing early method refusals on Windows ([d3b5729](https://github.com/pacharanero/sct/commit/d3b572975fee17cd2fc7a7e63054830d0ab95ab4))
+
+- **cli**: Prove every one-shot reader leaves the database unchanged (R99) ([c2ced70](https://github.com/pacharanero/sct/commit/c2ced70c90acdaf0819f86635584126d41d5656e))
+
+- **cli**: Exercise database-backed exports and hybrid retrieval (R99) ([aed7e66](https://github.com/pacharanero/sct/commit/aed7e668c03247a6621e351354e634c6070c189b))
+
 ## [0.31.0] - 2026-12-15
 
 ### Bug fixes
@@ -176,6 +354,10 @@ feat(serve): extend FHIR terminology resolution and SNOMED ECL validation ([deb7
 - Merge pull request #212 from pacharanero/perf/serve-subsumption-benchmarks
 
 perf(serve): dispatch to SQLite workers and recheck live hierarchy validity ([03c22a1](https://github.com/pacharanero/sct/commit/03c22a19f6b23c84f964cbf30948f13cb75d8ecc))
+
+- Merge pull request #213 from pacharanero/release/v0.31.0
+
+chore(release): v0.31.0 ([83b2d5c](https://github.com/pacharanero/sct/commit/83b2d5cf5f11e71ff9d3d10acc0f0750526e431c))
 
 ### Performance
 
