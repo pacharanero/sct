@@ -125,7 +125,7 @@ When an inline ValueSet pins the installed release, read `expansion.parameter` n
 
 Pinned SNOMED expansions share an `expansion.identifier` across pages. Check it before combining pages. For whole-system and ECL expansions, `valueset-unclosed` warns that the server enumerates pre-coordinated identifiers only. Even a complete page of those identifiers cannot enumerate every possible post-coordinated expression. An explicit list of codes does not carry this warning.
 
-#### Post-coordinated expression membership
+### Post-coordinated expression membership
 
 For ECL ValueSets, `$validate-code` and `$batch-validate-code` can check one SNOMED CT focus with a finding site, associated morphology, or both in one role group. A body structure can have one ungrouped laterality. The limit is 4,096 bytes. The server checks the active components, their hierarchy, the attribute domain and value range, and any supplied `|term|` annotations. It preserves the submitted code and builds the display from the installed preferred terms.
 

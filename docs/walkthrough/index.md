@@ -1,21 +1,6 @@
 # `sct` Walkthrough
 
-A hands-on tour of the `sct` SNOMED-CT local-first toolchain.
-
-`sct` is a single Rust binary that transforms a SNOMED CT RF2 release into a set of
-queryable, offline-first artefacts. No server required. No bloody Java.
-
-It was initially created as an experiment in file-based data handling, offline-first tooling, and learning about the structure of SNOMED, but it turns out it's pretty fast and useful too, so I'm gradually adding features with the aim of creating something genuinely useful for practitioners, informaticians, and researchers working with SNOMED CT.
-
-!!! tip "⚡ The 30-second demo: search-as-you-type over 800k concepts"
-    Build the lexical index once, then watch every SNOMED concept autocomplete **instantly and offline** as you type - sub-millisecond per keystroke, no server:
-
-    ```bash
-    sct fst build --ndjson snomed.ndjson --output snomed.fst
-    sct sayt --index snomed.fst
-    ```
-
-    The same engine embeds into your own app two more ways - a `--stdio` line protocol for native apps and an HTTP `/autocomplete` endpoint on `sct serve` for the web. See [`sct sayt`](../commands/sayt.md).
+[Start here](getting-started.md) to install `sct`, download a SNOMED CT release and build your local files. Already have an NDJSON file? [Try the search-as-you-type demo](getting-started.md#search-as-you-type).
 
 | Guide | What's inside |
 |---|---|
@@ -32,6 +17,10 @@ It was initially created as an experiment in file-based data handling, offline-f
 
 ## Data map
 
+`sct ndjson` joins the RF2 files once per release. The SQLite database built from that NDJSON file supports local queries, the FHIR server and the MCP server. The same NDJSON file can also produce Parquet for analytics, Markdown for reading or Arrow embeddings for semantic search.
+
+<div class="data-map" role="region" aria-label="Files and commands in the SNOMED CT pipeline" markdown>
+
 ```mermaid
 flowchart TD
     RF2["SNOMED RF2 release"] -->|"sct ndjson · build once per release (~42 s / 838k concepts)"| N[("canonical NDJSON artefact")]
@@ -47,9 +36,11 @@ flowchart TD
     AR --> SEM["sct semantic · vector search"]
 ```
 
+</div>
+
 ### Key `sct` design principles
 
-- **Offline** - everything happens on your local machine, no network calls or external servers required
+- **Local search** - SQLite and FST queries run offline. Downloads and Ollama-backed searches use a network connection.
 - **Deterministic** - same RF2 + locale always produces identical output files, which can be version-controlled, diffed, and audited.
 - **File based** - each artefact is a single portable file (or directory of files) that can be copied, versioned, and used with standard tools. No custom server or API needed at query time.
 - **No special tools required** - query the SQLite database with `sqlite3`, do analytics with DuckDB or pandas, search with `jq` or `ripgrep`, read concept details in VSCode or a Markdown viewer, or use the MCP server to integrate with LLMs like Claude.

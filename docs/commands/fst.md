@@ -32,10 +32,16 @@ sct fst search <QUERY> [--index <FST>] [--prefix | --fuzzy <N> | --words] [--lim
 | `--output <FILE>` | *(input name + `.fst`)* | Output index file. `uk-monolith-42.ndjson` → `uk-monolith-42.fst`; stdin input gives `snomed.fst`. |
 | `--no-terms` | off | Omit the display side-tables (preferred-term labels). Produces a much smaller, search-only index for use alongside SQLite, where labels are resolved from the database. `sct fst search` on such an index returns SCTIDs without labels. |
 
+For [search-as-you-type](sayt.md), build the index with display labels from [the NDJSON file you created](../walkthrough/getting-started.md#build-the-ndjson-artefact):
+
 ```bash
 sct fst build --ndjson snomed.ndjson --output snomed.fst
-# Smaller, search-only (no labels):
-sct fst build --ndjson snomed.ndjson --output snomed.fst --no-terms
+```
+
+For a smaller index without display labels, use a separate file:
+
+```bash
+sct fst build --ndjson snomed.ndjson --output snomed-ids.fst --no-terms
 ```
 
 Build prints a short summary to stderr:
@@ -108,7 +114,7 @@ Normalisation is deliberately **lossless** with respect to accents and punctuati
 
 ## Comparison with `sct lexical`
 
-| | `sct fst` | [`sct lexical`](lexical.md) |
+| Feature | `sct fst` | [`sct lexical`](lexical.md) |
 |---|---|---|
 | Backend | FST (mmap'd `snomed.fst`) | SQLite FTS5 (`snomed.db`) |
 | Exact / prefix / word search | Yes | Yes |

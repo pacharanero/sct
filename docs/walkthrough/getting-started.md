@@ -1,6 +1,6 @@
 # Getting Started
 
-Install `sct`, download a SNOMED CT release, and build the core artefacts.
+Install `sct`, download a [licensed SNOMED CT release](../sdk/data-licensing.md) and build a searchable database. If you already have an RF2 ZIP, [start with the NDJSON build](#build-the-ndjson-artefact).
 
 ---
 
@@ -47,49 +47,27 @@ email or password, the key is regenerated and the old one stops working immediat
 
 #### 2. Store the key safely
 
-The conventional location is `~/.config/sct/trud-api-key` - a plain text file with the key
-on the first line and no other content:
+Save the key in a private file named `my-trud-key.txt` with a text editor. Pass it on stdin to keep it out of your shell history. `sct trud auth` saves the key in your configuration and warns you if it cannot reach TRUD to verify it.
 
 ```bash
-mkdir -p ~/.config/sct
-echo "your-key-here" > ~/.config/sct/trud-api-key
-chmod 600 ~/.config/sct/trud-api-key
+sct trud auth < my-trud-key.txt
 ```
 
-> **Do not commit this file to version control.** If you accidentally expose the key,
-> regenerate it immediately from your TRUD account page.
-
-Alternatively, export it as an environment variable - useful for CI/CD and automation:
-
-```bash
-export TRUD_API_KEY=your-key-here
-```
+Keep both files out of version control. See [other ways to supply the key](../commands/trud.md#supplying-the-api-key) for automation and password managers.
 
 #### 3. Download and build
 
 ```bash
-# Download the latest UK Monolith and immediately build the SQLite database
-sct trud download --api-key-file ~/.config/sct/trud-api-key \
-                  --edition uk_monolith \
-                  --pipeline
-
-# Zip saved to:  ~/.local/share/sct/releases/
-# SQLite at:     ~/.local/share/sct/data/uk_sct2mo_…SNAPSHOT.db
+sct trud download --edition uk_monolith --pipeline
 ```
 
-The `--api-key <KEY>` form remains available for one-off use, but it exposes the key in process listings and shell history, so `sct` deliberately prints a warning to stderr whenever the flag is used. Prefer the key file above, `sct trud auth`, or `TRUD_API_KEY`.
+The pipeline builds both NDJSON and SQLite. You can now search without repeating the manual build. Use the database path printed by the pipeline with `--db` if you have more than one release.
 
-These are all supported:
+```bash
+sct lexical "heart attack"
+```
 
-| Priority | Method |
-| -- | -- |
-| 1 | `--api-key <KEY>` (discouraged; emits a security warning) |
-| 2 | `--api-key-file <PATH>` |
-| 3 | `$TRUD_API_KEY` env var |
-| 4 | `config.toml` |
-
-See [`sct trud`](../commands/trud.md) for the full options reference, config file format,
-automation examples (launchd, systemd, cron, GitHub Actions), and troubleshooting.
+You can skip ahead to [Search as you type](#search-as-you-type). In the examples below, replace `snomed.ndjson` and `snomed.db` with the paths printed by the pipeline.
 
 ---
 
@@ -115,30 +93,58 @@ If you prefer to download the zip yourself:
 The first step is always `sct ndjson`. This joins the RF2 tables and produces the
 canonical intermediate artefact that everything else is built from.
 
-**Docs**: [`sct ndjson`](../commands/ndjson.md)
+Run [`sct ndjson`](../commands/ndjson.md) in a new working directory. Replace `release.zip` with the path to your downloaded file.
 
 ```bash
-sct ndjson --rf2 ~/Downloads/uk_sct2mo_41.6.0_20260311000001Z.zip \
-           --output snomed.ndjson
-
-# ~42 s for 838k concepts → snomed.ndjson (1.3 GB)
+sct ndjson --rf2 release.zip --output snomed.ndjson
 ```
 
-If you pass it a `.zip` it will automatically extract and parse the RF2 files within. If you pass it a directory containing extracted RF2 files, it will parse them directly.
+`sct` reads the ZIP or an extracted RF2 directory and writes one JSON object per concept. Keep the resulting files private under the terms of your SNOMED CT licence.
 
-The output is a single `.ndjson` file - one JSON object per line, each representing a SNOMED concept with all its details (ID, preferred term, synonyms, hierarchy, relationships, attributes, etc.)
+## Search as you type
 
-Testing on my laptop, this takes about 42 seconds for the UK Monolith release with 837,930 active concepts. The resulting NDJSON file is about 1.3 GB. Incredibly, because NDJSON is easier to handle in memory than JSON, **you can load the whole 1.3 GB file into VSCode** (takes less than 5 seconds) and play around with it there, great for getting to understand what data is available and how it's structured.
+!!! tip "⚡ Try offline autocomplete in your terminal"
+    Run these commands in the directory where you [built `snomed.ndjson`](#build-the-ndjson-artefact). If you used `sct trud download --pipeline`, replace `snomed.ndjson` with the path printed after `NDJSON:`.
 
-You can now query the NDJSON file with `jq` or any tool that can handle line-delimited JSON. For example, to get the full details of Myocardial infarction (disorder)":
+    ```bash
+    sct fst build --ndjson snomed.ndjson --output snomed.fst
+    sct sayt --index snomed.fst
+    ```
+
+    Type `myocard` to see matches as you type. Press `Esc` to quit. You only need to build the index once per release.
+
+    To use autocomplete in an app, see [`sct sayt`](../commands/sayt.md) for the `--stdio` protocol and the HTTP `/autocomplete` endpoint.
+
+## SQLite + Full-Text Search
+
+Load the NDJSON file into SQLite with [`sct sqlite`](../commands/sqlite.md), then [search by keyword](../commands/lexical.md):
+
+```bash
+sct sqlite --ndjson snomed.ndjson --output snomed.db
+sct lexical --db snomed.db "heart attack"
+```
+
+For example, [look up](../commands/lookup.md) the full record for myocardial infarction:
+
+```bash
+sct lookup --db snomed.db 22298006
+```
+
+On my machine, building the database takes about 32 seconds for the UK Monolith release with 837,930 active concepts. The resulting `snomed.db` file is about 1.9 GB.
+
+## Inspect the NDJSON file
+
+On my laptop, `sct ndjson` takes about 42 seconds for the UK Monolith release with 837,930 active concepts. The resulting NDJSON file is about 1.3 GB. You can open it in VS Code to inspect individual records.
+
+Use `jq` to find the same record in the NDJSON file:
 
 ```bash
 jq 'select(.id == "22298006")' snomed.ndjson
 ```
 
-Which should return something similar to the below:
+Example output (fields vary with the release and build options):
 
-```json
+``` { .json .no-copy }
 {
   "id": "22298006",
   "fsn": "Myocardial infarction (disorder)",
@@ -218,8 +224,6 @@ Which should return something similar to the below:
 }
 ```
 
-The NDJSON artefact is the stable interface. Version-controlled. Copyable. Diffable. (Remember though, it is still copyright SNOMED International and subject to the SNOMED CT licence terms, so **don't share it publicly**.)
-
 Here are some examples of mini-queries you can run directly on the NDJSON file with `jq` or `grep`:
 
 Get all Procedures:
@@ -255,23 +259,13 @@ with open('snomed.ndjson') as f:
             print(f"{rec['id']}\t{rec['preferred_term']}\t{rec['ctv3_codes']}")
 ```
 
-NDJSON is great for quick exploration and ad-hoc queries, but for more complex querying and analytics, the next step is to load it into SQLite or export to Parquet.
+For more complex queries, use the SQLite database you built earlier or [export to Parquet](parquet-duckdb.md).
 
 ---
 
-## SQLite + Full-Text Search
+## Query the database with SQL
 
-Load the NDJSON artefact into a SQLite database with FTS5 full-text search.
-
-```bash
-sct sqlite --ndjson snomed.ndjson --output snomed.db
-```
-
-**Docs**: [`sct sqlite`](../commands/sqlite.md)
-
-On my machine this takes about 32 seconds for the UK Monolith release with 837,930 active concepts. The resulting `snomed.db` file is about 1.9 GB.
-
-**Now you can query SNOMED CT with standard `sqlite3`:** The following examples should all work out of the box on the resulting database, running in the terminal.
+Run these examples from the directory containing `snomed.db`.
 
 !!! note "Installing `sqlite3`"
     These examples use the `sqlite3` command-line tool. `sct` itself embeds SQLite and never needs it, but the `sqlite3` CLI isn't preinstalled on every platform: macOS ships with it; on Debian/Ubuntu run `sudo apt install sqlite3`, on Fedora `sudo dnf install sqlite`, and on Windows download the "command-line tools" bundle from [sqlite.org/download.html](https://www.sqlite.org/download.html).

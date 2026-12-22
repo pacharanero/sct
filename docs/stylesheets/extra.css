@@ -8,6 +8,18 @@
   --sct-logo-filter: none;
 }
 
+/* The stock light teal falls below 4.5:1 on white, code and callout backgrounds. */
+body[data-md-color-scheme="default"] {
+  --md-typeset-a-color: #006b60;
+  --md-accent-fg-color: #00594f;
+  --md-default-fg-color--light: #515b5a;
+}
+
+body[data-md-color-scheme="slate"] {
+  --md-default-fg-color--light: #abb2bf;
+  --md-accent-bg-color: var(--md-default-bg-color);
+}
+
 @media (prefers-color-scheme: light) {
   [data-md-color-scheme="slate"] {
     --sct-logo-filter: invert(1);
@@ -33,4 +45,298 @@ img[src$="sct-logo.svg"] {
 /* The wordmark is already part of the logo image. Keep the current page title. */
 .md-header__topic:not([data-md-component="header-topic"]) {
   display: none;
+}
+
+@media screen and (max-width: 76.234375em) {
+  /* Zensical normally replaces the logo with the drawer button. Keep both. */
+  .md-header__button.md-logo {
+    display: block;
+    padding: .1rem;
+    margin: 0;
+  }
+
+  .md-header__button.md-logo img[src$="sct-logo.svg"] {
+    height: 2rem;
+  }
+
+  .md-header__title {
+    min-width: 0;
+  }
+
+  .md-main__inner {
+    margin-top: .6rem;
+  }
+
+  .md-sidebar--primary {
+    max-width: calc(100% - .8rem);
+  }
+
+  /* A nested open group can override its parent's visibility and accept
+     keyboard focus even when the whole section is collapsed. */
+  .md-nav__toggle[aria-labelledby]:not(:checked) ~ .md-nav {
+    display: none;
+  }
+}
+
+.md-typeset {
+  font-size: .8rem;
+  line-height: 1.7;
+}
+
+.md-typeset h1 {
+  margin-bottom: .65em;
+}
+
+.md-typeset :is(h1, h2, h3) {
+  text-wrap: balance;
+}
+
+.md-typeset .md-button:is(:focus, :hover) {
+  color: var(--md-accent-fg-color);
+  opacity: 1;
+}
+
+.md-typeset .md-content__button svg {
+  opacity: .8;
+}
+
+.md-typeset a {
+  text-underline-offset: .16em;
+}
+
+.md-typeset table:not([class]) {
+  font-size: .72rem;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+
+.md-typeset table:not([class]) :is(th, td) {
+  padding: .75em .9em;
+}
+
+.md-typeset table:not([class]) code {
+  font-size: .92em;
+}
+
+/* Retain readable diagram labels on narrow screens. */
+.data-map {
+  overflow-x: auto;
+}
+
+.data-map .mermaid {
+  min-width: 34rem;
+}
+
+/* Keep Copy beside the code, even when the first line fills the column. */
+@media screen {
+  .md-typeset pre:has(> .md-code__nav) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    background: var(--md-code-bg-color);
+    border-radius: .4rem;
+  }
+
+  .md-code__nav {
+    position: static;
+    grid-area: 1 / 2;
+    align-self: start;
+    padding: 0;
+  }
+
+  .md-code__nav + code {
+    grid-area: 1 / 1;
+  }
+
+  .md-code__nav .md-code__button {
+    width: 2.2rem;
+    height: 2.2rem;
+    color: var(--md-default-fg-color--light);
+  }
+
+  .md-code__nav .md-code__button:is(:hover, :focus-visible) {
+    color: var(--md-accent-fg-color);
+  }
+
+  /* Wrap commands without inserting line breaks into the clipboard. */
+  .md-typeset :is(.language-bash, .language-sh, .language-zsh, .language-fish, .language-powershell) pre > code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* Show native navigation switches through their labels. */
+.md-nav__toggle[aria-labelledby],
+.md-sidebar--secondary .md-toggle {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.md-nav__toggle[aria-labelledby] {
+  display: block;
+}
+
+/* Desktop tabs replace the top-level switches. */
+@media screen and (min-width: 76.25em) {
+  .md-nav__item--section > .md-nav__toggle[aria-labelledby] {
+    display: none;
+  }
+}
+
+.md-typeset :is(a, button, [tabindex="0"]):focus-visible,
+:is(.md-option, .md-nav__toggle):focus-visible + label,
+.md-sidebar--secondary input:focus-visible ~ * .md-sidebar-button {
+  outline: 2px solid var(--md-accent-fg-color);
+  outline-offset: 2px;
+}
+
+.md-typeset :is(.md-typeset__scrollwrap, pre > code, .data-map):focus-visible {
+  outline-offset: -2px;
+}
+
+.md-typeset .tabbed-set:has(> input:focus-visible) .tabbed-labels::before {
+  height: .2rem;
+  background: var(--md-accent-fg-color);
+}
+
+@media screen and (max-width: 36em) {
+  .md-typeset h1 {
+    font-size: 1.6em;
+    text-wrap: pretty;
+  }
+
+  /* Keep all four platforms visible without changing the longer tuning tabs. */
+  #install ~ .tabbed-set .tabbed-labels > label {
+    flex: 1 0 auto;
+    text-align: center;
+  }
+
+  #install ~ .tabbed-set .tabbed-labels :is(label, a) {
+    padding-inline: .25em;
+  }
+
+  #install ~ .tabbed-set .tabbed-labels .twemoji {
+    display: none;
+  }
+
+  .md-typeset table:not([class]) :is(th, td) {
+    padding: .65em .55em;
+  }
+
+  /* Stack each option with its default and description. Keep the column
+     headings available to assistive technology. */
+  table[data-options] thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+
+  table[data-options] tr {
+    display: grid;
+  }
+
+  .md-typeset table[data-options]:not([class]) td + td {
+    padding-top: 0;
+    border-top: none;
+  }
+
+  table[data-options] td:nth-child(2)::before {
+    content: "Default: " / "";
+    color: var(--md-default-fg-color--light);
+  }
+}
+
+/* At Zensical's compact breakpoint, dock the page contents control beside
+   search so it cannot cover table cells or the end of a command. */
+@media screen and (max-width: 59.984375em) {
+  /* Reserve five icon targets even when readers double the default font size. */
+  :root {
+    --sct-header-icon: min(2.2rem, 15vw);
+  }
+
+  .md-header__button:not([hidden]),
+  .md-sidebar--secondary .md-sidebar-button {
+    display: inline-grid;
+    place-items: center;
+    width: var(--sct-header-icon);
+    height: var(--sct-header-icon);
+    margin: 0;
+    padding: 0;
+  }
+
+  .md-header__button.md-logo img[src$="sct-logo.svg"] {
+    height: min(2rem, 14vw);
+  }
+
+  .md-header__title {
+    margin-right: calc(var(--sct-header-icon) + .4rem);
+  }
+
+  .md-sidebar--secondary {
+    top: calc((2.4rem - var(--sct-header-icon)) / 2);
+    right: calc(.4rem + 2 * var(--sct-header-icon));
+    bottom: auto;
+    z-index: 4;
+  }
+
+  .md-sidebar--secondary .md-sidebar-button {
+    background: none;
+    box-shadow: none;
+    color: var(--md-default-fg-color);
+  }
+
+  .md-sidebar--secondary .md-sidebar__inner {
+    top: 2.5rem;
+    bottom: auto;
+    right: calc(-2 * var(--sct-header-icon));
+    max-width: calc(100vw - 1.8rem);
+  }
+
+  .md-sidebar--secondary input:not(:checked) ~ .md-sidebar__inner {
+    visibility: hidden;
+  }
+
+  .md-sidebar--secondary .md-toggle {
+    display: block;
+  }
+}
+
+@media screen and (max-width: 18em) {
+  /* Give the title a full line below Edit and View source at large text sizes. */
+  .md-typeset h1 {
+    clear: both;
+    padding-top: .3em;
+  }
+
+  .md-sidebar .md-nav__link {
+    gap: .2rem;
+    padding-inline: .25rem;
+    overflow-wrap: anywhere;
+  }
+
+  /* The theme's sliding underline only works for a single row of tabs. */
+  #install ~ .tabbed-set .tabbed-labels {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 0;
+  }
+
+  #install ~ .tabbed-set .tabbed-labels :is(label, a) {
+    padding-inline: 0;
+  }
+
+  #install ~ .tabbed-set .tabbed-labels::before,
+  #install ~ .tabbed-set .tabbed-labels::after {
+    display: none;
+  }
+
+  #install ~ .tabbed-set input:nth-child(1):checked ~ .tabbed-labels label:nth-child(1),
+  #install ~ .tabbed-set input:nth-child(2):checked ~ .tabbed-labels label:nth-child(2),
+  #install ~ .tabbed-set input:nth-child(3):checked ~ .tabbed-labels label:nth-child(3),
+  #install ~ .tabbed-set input:nth-child(4):checked ~ .tabbed-labels label:nth-child(4) {
+    border-color: currentColor;
+  }
 }

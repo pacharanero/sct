@@ -6,11 +6,11 @@ Use Rust 1.89 or later. To add the latest published `sct-rs` without the CLI's d
 cargo add sct-rs --no-default-features
 ```
 
-Create a database from terminology content you are entitled to use:
+Use the [installed CLI](../index.md#install) to create a database from terminology content you are entitled to use. Replace `release.zip` with the path to your RF2 ZIP:
 
 ```sh
-sct ndjson --rf2 /path/to/RF2-Snapshot.zip
-sct sqlite --ndjson release.ndjson --output snomed.db
+sct ndjson --rf2 release.zip --output snomed.ndjson
+sct sqlite --ndjson snomed.ndjson --output snomed.db
 ```
 
 Open and query it synchronously:

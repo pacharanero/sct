@@ -6,7 +6,7 @@ For an exposed deployment, configure the gateway's concurrent-connection, header
 
 Pick a route:
 
-| | [Docker Image](docker-image.md) | [Build From Source](terminology-server.md) |
+| Deployment | [Docker Image](docker-image.md) | [Build From Source](terminology-server.md) |
 |---|---|---|
 | Needs `git` | No | Yes |
 | Needs a local build | No - pulls `pacharanero/sct` from Docker Hub | Yes - `docker compose up --build` |

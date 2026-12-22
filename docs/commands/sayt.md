@@ -16,7 +16,9 @@ For a multi-word query, the final word can be a prefix in any position: `infarct
 
 ## Prerequisites
 
-Build an FST index once from your NDJSON artefact (see [`sct fst`](fst.md)):
+If you're starting from scratch, [follow Getting Started](../walkthrough/getting-started.md) to install `sct`, download an RF2 release and build `snomed.ndjson`.
+
+In the directory containing `snomed.ndjson`, build an [FST index](fst.md) once per release:
 
 ```bash
 sct fst build --ndjson snomed.ndjson --output snomed.fst
