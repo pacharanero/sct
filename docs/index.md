@@ -1,22 +1,12 @@
-# sct
+# Search SNOMED&nbsp;CT locally {#sct}
 
-A fast, local-first SNOMED CT toolkit written in Rust. Convert a SNOMED CT RF2
-release into queryable formats in seconds. Almost ridiculously fast on modern
-hardware. Free and open source. No Java. No Elasticsearch. Docker optional.
+`sct` turns a SNOMED CT release into a searchable database on your computer. For example, “heart attack” is a synonym for `22298006 |Myocardial infarction|`.
 
-[:octicons-arrow-right-24: New to SNOMED CT? Start here](primer.md) ·
-[:octicons-arrow-right-24: Full walkthrough](walkthrough/index.md) ·
-[:octicons-arrow-right-24: Get your own terminology server](deploy/index.md) ·
-[:octicons-arrow-right-24: Why build this?](why/why-build-this.md) ·
-[:octicons-arrow-right-24: Benchmarks](benchmarks.md)
-
-**FHIR R4 interoperability:** [sct serve](commands/serve.md) v0.31.0 passed 593 of 597 executed HL7 general terminology tests (99.3%) and all 103 SNOMED CT ECL tests on the licensed test subontology. The HL7 Validator found no structural errors in eight sample responses. [Test versions, four failures and limits of the evidence](fhir-conformance-benchmarks.md).
-
----
+[SNOMED CT primer](primer.md) · [First search](#run-your-first-search)
 
 ## Install
 
-Prebuilt binaries are published for **Linux** (x86_64, aarch64), **macOS** (Apple Silicon, Intel), and **Windows** (x86_64) on every release, each with a SHA-256 checksum you can verify against the `SHA256SUMS` file on the [Releases page](https://github.com/pacharanero/sct/releases). Pick your platform:
+Install one open-source Rust binary. Local search needs no Java, Elasticsearch or Docker.
 
 === ":material-apple: macOS"
 
@@ -43,18 +33,20 @@ Prebuilt binaries are published for **Linux** (x86_64, aarch64), **macOS** (Appl
 
 === ":material-linux: Linux"
 
+    The package commands below are for x86_64. On ARM64, replace `x86_64` with `aarch64` in both the download and install commands.
+
     **Debian / Ubuntu** (`.deb`)
 
     ```bash
     curl -fLO https://github.com/pacharanero/sct/releases/latest/download/sct-linux-x86_64.deb
-    sudo apt install ./sct-linux-x86_64.deb        # aarch64: sct-linux-aarch64.deb
+    sudo apt install ./sct-linux-x86_64.deb
     ```
 
     **Fedora / RHEL / openSUSE** (`.rpm`)
 
     ```bash
     curl -fLO https://github.com/pacharanero/sct/releases/latest/download/sct-linux-x86_64.rpm
-    sudo dnf install ./sct-linux-x86_64.rpm        # aarch64: sct-linux-aarch64.rpm
+    sudo dnf install ./sct-linux-x86_64.rpm
     ```
 
     **Homebrew**
@@ -78,7 +70,7 @@ Prebuilt binaries are published for **Linux** (x86_64, aarch64), **macOS** (Appl
 
 === ":material-microsoft-windows: Windows"
 
-    **One-line installer** (recommended - the least fuss). Open **PowerShell** (Start menu → type "PowerShell" → Enter), paste this line, and press Enter:
+    **PowerShell installer** (recommended for Windows x86_64). Open PowerShell from the Start menu and run:
 
     ```powershell
     iwr -useb https://raw.githubusercontent.com/pacharanero/sct/main/install.ps1 | iex
@@ -98,12 +90,12 @@ Prebuilt binaries are published for **Linux** (x86_64, aarch64), **macOS** (Appl
     !!! warning "Unsigned for now"
         `sct` is not yet Authenticode-signed, so Windows SmartScreen may warn on first run - choose **More info → Run anyway**. (Code-signing and a `winget` package are planned.)
 
-=== ":material-language-rust: Cargo (any OS)"
+=== ":material-language-rust: Cargo"
 
-    With a [Rust toolchain](https://rustup.rs) (stable 1.89+):
+    On any platform with a [Rust toolchain](https://rustup.rs) (stable 1.89+):
 
     ```bash
-    cargo install sct-rs          # compile from crates.io
+    cargo install sct-rs
     ```
 
     Or grab a prebuilt binary without compiling, via [`cargo-binstall`](https://github.com/cargo-bins/cargo-binstall):
@@ -119,91 +111,43 @@ Prebuilt binaries are published for **Linux** (x86_64, aarch64), **macOS** (Appl
     cargo install --path . --features full
     ```
 
-Verify the install:
+For manual downloads, compare the file's SHA-256 checksum with `SHA256SUMS` on the [Releases page](https://github.com/pacharanero/sct/releases). Check that your terminal can find `sct`:
 
 ```bash
 sct --version
 ```
 
-Then turn a SNOMED CT RF2 release into queryable data in three commands:
+## Run your first search
+
+[Get a SNOMED CT release](walkthrough/getting-started.md#get-snomed-rf2-data) in Release Format 2 (RF2). The terminology is [licensed separately](sdk/data-licensing.md). If you already have a ZIP, use a new working directory and replace `release.zip` with the path to your file.
 
 ```bash
-sct ndjson  --rf2 ~/path-to-your-SNOMED-RF2.zip
-sct sqlite  --ndjson snomed.ndjson
-sct lexical "heart attack"
+sct ndjson --rf2 release.zip --output snomed.ndjson
+sct sqlite --ndjson snomed.ndjson --output snomed.db
+sct lexical --db snomed.db "heart attack"
 ```
 
-[:octicons-arrow-right-24: Full walkthrough](walkthrough/index.md)
+The first two commands build the files once per release. Repeat the [text search](commands/lexical.md) with another phrase, or [look up a concept](commands/lookup.md) by its identifier. In the UK edition, this example shows the record for myocardial infarction:
 
----
+```bash
+sct lookup --db snomed.db 22298006
+```
 
-<div class="grid cards" markdown>
+## Explore your release
 
--   :material-pipe:{ .lg .middle } __Build the pipeline__
+- Follow the [walkthrough](walkthrough/index.md) to query SQLite, export Parquet or generate Markdown.
+- Try [typo-tolerant search](commands/fst.md) or [semantic search with Ollama](commands/semantic.md).
+- Build [code lists](commands/codelist.md) with [Expression Constraint Language (ECL)](commands/ecl.md).
+- Browse relationships in the [terminal](commands/tui.md) or [experimental web interface](commands/gui.md).
+- Connect an application through the [SDK](sdk/index.md) or an AI assistant through the [MCP server](commands/mcp.md).
 
-    ---
+[Browse all commands](commands/index.md), read [why I built sct](why/why-build-this.md) or compare [performance benchmarks](benchmarks.md).
 
-    Convert an RF2 snapshot into **SQLite**, **Parquet**, **Markdown**, or
-    **Arrow embeddings** in a single command. 837,930 concepts in under a
-    minute on a laptop.
+## Run a terminology server
 
-    [:octicons-arrow-right-24: Walkthrough](walkthrough/index.md)
+[Deploy a FHIR R4 server with Docker Compose](deploy/index.md) or run [`sct serve`](commands/serve.md) against your local database. The server supports operations including `$lookup`, `$expand`, `$subsumes` and `$translate`.
 
--   :material-database-search:{ .lg .middle } __Search__
-
-    ---
-
-    **Full-text search** via FTS5 for keywords and phrases. **Typo-tolerant**
-    fuzzy and prefix search via a mmap'd **FST index**. **Semantic vector
-    search** via local Ollama embeddings. All offline.
-
-    [:octicons-arrow-right-24: sct lexical](commands/lexical.md)
-    · [:octicons-arrow-right-24: sct fst](commands/fst.md)
-    · [:octicons-arrow-right-24: sct semantic](commands/semantic.md)
-
--   :material-format-list-checks:{ .lg .middle } __Code lists & ECL__
-
-    ---
-
-    Build version-controllable clinical **code lists**, and populate them with
-    **SNOMED CT Expression Constraint Language** - `sct codelist add --ecl
-    "<<73211009"` expands a query into concrete concepts.
-
-    [:octicons-arrow-right-24: sct codelist](commands/codelist.md)
-
--   :material-robot:{ .lg .middle } __Connect to AI__
-
-    ---
-
-    A local **MCP server** exposes SNOMED CT as tools for Claude, Cursor, and
-    any other MCP-compatible client. Ask questions about concepts, hierarchies,
-    and relationships directly in your AI assistant.
-
-    [:octicons-arrow-right-24: sct mcp](commands/mcp.md)
-
--   :material-server:{ .lg .middle } __Run a terminology server__
-
-    ---
-
-    Start a FHIR R4 SNOMED CT terminology server on a clean VPS with Docker
-    Compose. First boot downloads from TRUD, builds `snomed.db`, and serves
-    `$lookup`, `$expand`, `$subsumes`, and `$translate`.
-
-    [:octicons-arrow-right-24: Get your own server](deploy/index.md)
-    · [:octicons-arrow-right-24: sct serve](commands/serve.md)
-
--   :material-compass:{ .lg .middle } __Explore__
-
-    ---
-
-    A keyboard-driven **terminal UI** and a local **web GUI** for browsing
-    concepts, navigating hierarchies, and inspecting relationships - no browser
-    extension or remote service needed.
-
-    [:octicons-arrow-right-24: sct tui](commands/tui.md)
-    · [:octicons-arrow-right-24: sct gui](commands/gui.md)
-
-</div>
+`sct serve` v0.31.0 passed 593 of 597 executed HL7 general terminology tests (99.3%) and all 103 SNOMED CT ECL tests on the licensed test subontology. The HL7 Validator found no structural errors in eight sample responses. [Test versions, four failures and limits of the evidence](fhir-conformance-benchmarks.md).
 
 ## Command-line contracts
 

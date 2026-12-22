@@ -25,7 +25,6 @@ theme:
     - navigation.footer # Show Previous and Next links
     - navigation.instant # Enable instant navigation
     - navigation.instant.progress # Show instant navigation progress
-    - navigation.expand # Expand navigation by default
     - navigation.tabs # Top-level sections as a tab bar below the header
     - navigation.tabs.sticky # Keep the tab bar visible when scrolling
 
@@ -74,6 +73,7 @@ nav:
       - Python: sdk/python.md
       - Data and licensing: sdk/data-licensing.md
   - Commands:
+      - Overview: commands/index.md
       - Get & build:
           - sct trud: commands/trud.md
           - sct read2: commands/read2.md
@@ -136,6 +136,8 @@ markdown_extensions:
   - md_in_html
   - pymdownx.details
   - pymdownx.keys
+  - pymdownx.highlight:
+      pygments_lang_class: true
   - pymdownx.superfences:
       custom_fences:
         - name: mermaid
@@ -152,3 +154,6 @@ markdown_extensions:
 
 extra_css:
   - stylesheets/extra.css
+
+extra_javascript:
+  - javascripts/accessibility.js

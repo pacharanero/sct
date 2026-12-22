@@ -8,7 +8,15 @@ Look up a SNOMED CT concept by SCTID, reverse-resolve a CTV3 (Read v3) code, or 
 
 ## Usage
 
+For example, look up myocardial infarction in the [database you built](../index.md#run-your-first-search):
+
+```bash
+sct lookup 22298006 --db snomed.db
 ```
+
+Command syntax:
+
+``` { .text .no-copy }
 sct lookup <CODE|-> [--db <FILE>] [-f text|json|yaml]
 ```
 
@@ -28,9 +36,11 @@ sct lookup <CODE|-> [--db <FILE>] [-f text|json|yaml]
 
 ## Inactive concepts
 
-A concept retired by SNOMED International is still resolvable - old records reference it - so `sct lookup` reports it rather than failing, and says both why it was retired and what to use instead:
+Old records can refer to retired concepts. If your database includes inactive concepts, `sct lookup` reports their status and any available reasons and historical associations.
 
-```
+Illustrative output with invented associations:
+
+``` { .text .no-copy }
   [9468002] Inactive example disorder
   ⚠ INACTIVE - Duplicate
     Replaced by: [22298006] Myocardial infarction
@@ -47,29 +57,43 @@ The reason comes from the concept-inactivation indicator reference set (`9000000
 
 ## Examples
 
+Look up a concept by SCTID using the [discovered database](../path-resolution.md):
+
 ```bash
-# By SCTID
 sct lookup 22298006
+```
 
-# Raw JSON (for scripting / piping to jq)
+Extract the preferred term with `jq`:
+
+```bash
 sct lookup 22298006 -f json | jq '.preferred_term'
+```
 
-# Reverse lookup from a CTV3 code (requires a UK Monolith-derived database)
-sct lookup XE0Uh
+Choose a database explicitly:
 
-# Explicit database
+```bash
 sct lookup 73211009 --db /data/snomed.db
 ```
 
-```bash
-# Resolve a CTV3 code to its SNOMED SCTID for piping
-sct lookup XE0Uh --ids
+The following examples need a UK database containing the CTV3 simple map reference set. An International-only database cannot resolve these codes.
 
-# Resolve an ordered batch while retaining each input/result association
-printf '%s\n' 22298006 XE0Uh | sct lookup - --format json
+Look up a CTV3 code:
+
+```bash
+sct lookup XE0Uh
 ```
 
-CTV3 reverse lookup requires a database built from a UK edition that includes the CTV3 simple map refset; on an International-only database those codes won't resolve.
+Print only the mapped SNOMED CT identifiers:
+
+```bash
+sct lookup XE0Uh --ids
+```
+
+Resolve an ordered batch, keeping each result with its input:
+
+```bash
+printf '%s\n' 22298006 XE0Uh | sct lookup - --format json
+```
 
 ## Batch input
 

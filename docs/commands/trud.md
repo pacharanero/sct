@@ -48,17 +48,16 @@ password - if either changes, a new key is generated and the old one is disabled
 `sct trud auth` does the whole setup in one step: it creates `~/.config/sct/` if needed, writes
 `config.toml` with owner-only permissions (`0600`), and sets `api_key` in the `[trud]` section.
 
-```bash
-sct trud auth < my-trud-key.txt     # from a file
-pass show nhs/trud | sct trud auth  # from a password manager
-sct trud auth your-key-here         # as an argument (lands in shell history)
-```
-
-The key is checked against TRUD before it is stored, so a typo is caught immediately rather
-than on your first download:
+Supply the key from a private file to keep it out of your shell history. `sct` checks the key against TRUD before saving it.
 
 ```bash
 sct trud auth < my-trud-key.txt
+```
+
+Or read it from a password manager:
+
+```bash
+pass show nhs/trud | sct trud auth
 ```
 
 Example output:
@@ -84,15 +83,10 @@ sections, and formatting are left exactly as they were.
 
 ### Using an environment variable (recommended for CI)
 
-```bash
-export TRUD_API_KEY=your-key-here
-sct trud list
-```
-
-Or for a single command without polluting the environment:
+Set `TRUD_API_KEY` through the CI runner's secret store. To try a single command locally, read the value from a private file:
 
 ```bash
-TRUD_API_KEY=your-key-here sct trud download --edition uk_monolith
+TRUD_API_KEY="$(cat my-trud-key.txt)" sct trud list
 ```
 
 ### Using a key file
@@ -106,8 +100,7 @@ this file to version control**.
 
 ```bash
 mkdir -p ~/.config/sct
-echo "your-key-here" > ~/.config/sct/trud-api-key
-chmod 600 ~/.config/sct/trud-api-key
+install -m 600 my-trud-key.txt ~/.config/sct/trud-api-key
 sct trud list --api-key-file ~/.config/sct/trud-api-key
 ```
 
@@ -472,7 +465,7 @@ flags or `download_dir` / `data_dir` in `~/.config/sct/config.toml`.
 
 ## Config file
 
-`~/.config/sct/config.toml` - `sct trud` reads but never writes this file.
+`sct trud auth` stores your key in `~/.config/sct/config.toml`. You can edit the same file to change download locations and edition settings.
 
 ```toml
 [trud]
@@ -501,7 +494,7 @@ rather than a guarantee about the rest of the day.
 
 ### macOS - launchd (runs weekly, Wednesday 09:00)
 
-Save as `~/Library/LaunchAgents/uk.nhs.sct.trud-sync.plist`, then load it:
+Run `sct trud auth` once as the user who will run the job. Save the following as `~/Library/LaunchAgents/uk.nhs.sct.trud-sync.plist`, then load it:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -518,10 +511,6 @@ Save as `~/Library/LaunchAgents/uk.nhs.sct.trud-sync.plist`, then load it:
         <string>--skip-if-current</string>
         <string>--pipeline</string>
     </array>
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>TRUD_API_KEY</key><string>your-key-here</string>
-    </dict>
     <key>StartCalendarInterval</key>
     <dict>
         <key>Weekday</key><integer>3</integer>
@@ -577,9 +566,11 @@ systemctl --user enable --now sct-trud.timer
 
 ### Crontab
 
+Run `sct trud auth` once as the user who owns the crontab. The job reads the key from that user's configuration.
+
 ```cron
 # Weekly Wednesday 09:00 - check and rebuild if a new SNOMED release is available
-0 9 * * 3  TRUD_API_KEY=your-key sct trud download --edition uk_monolith --skip-if-current --pipeline >> ~/.local/share/sct/trud-sync.log 2>&1
+0 9 * * 3  sct trud download --edition uk_monolith --skip-if-current --pipeline >> ~/.local/share/sct/trud-sync.log 2>&1
 ```
 
 ### GitHub Actions

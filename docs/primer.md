@@ -221,11 +221,11 @@ Every SNOMED CT release ships the same content three ways:
 | **Full** | Every version of every row ever published | Audit/history, or reconstructing a past point in time |
 | **Delta** | Only the records changed since the last release | Auditing changes, or updating a system that supports Delta processing |
 
-`sct` builds its canonical NDJSON from Snapshot releases; use `sct diff` to compare two snapshots.
-SNOMED International publishes twice yearly, while UK releases are roughly monthly.
+`sct` builds its canonical NDJSON from Snapshot files. To compare two releases of the same edition with [`sct diff`](commands/diff.md), replace `old.zip` and `new.zip` with the paths to your two RF2 ZIPs:
 
 ```bash
-sct ndjson --rf2 ~/Downloads/uk_sct2mo_*.zip
+sct ndjson --rf2 old.zip --output old-snapshot.ndjson
+sct ndjson --rf2 new.zip --output new-snapshot.ndjson
 sct diff --old old-snapshot.ndjson --new new-snapshot.ndjson
 ```
 
@@ -246,4 +246,4 @@ sct diff --old old-snapshot.ndjson --new new-snapshot.ndjson
 - New to `sct` itself? Start with the [Getting Started walkthrough](walkthrough/getting-started.md).
 - Building a maintainable code list? [Why code lists?](why/why-codelists.md)
 - Need the UK-specific file layout in detail? [UK Edition Structure](uk-edition-structure.md)
-- Full command reference: the **Commands** section in the navigation.
+- [Browse all commands by task](commands/index.md).

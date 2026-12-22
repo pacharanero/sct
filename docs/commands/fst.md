@@ -108,7 +108,7 @@ Normalisation is deliberately **lossless** with respect to accents and punctuati
 
 ## Comparison with `sct lexical`
 
-| | `sct fst` | [`sct lexical`](lexical.md) |
+| Feature | `sct fst` | [`sct lexical`](lexical.md) |
 |---|---|---|
 | Backend | FST (mmap'd `snomed.fst`) | SQLite FTS5 (`snomed.db`) |
 | Exact / prefix / word search | Yes | Yes |

@@ -21,7 +21,7 @@ sct search hybrid   <QUERY|-> [--db <FILE>] [--index <FILE>] [--embeddings <FILE
 
 ## The three modes
 
-| | `sct search lexical` | `sct search fuzzy` | `sct search semantic` |
+| Feature | `sct search lexical` | `sct search fuzzy` | `sct search semantic` |
 |---|---|---|---|
 | Basis | Keyword matching (FTS5) | Prefix + multi-word + typo-tolerant (FST) | Meaning / vector similarity |
 | Input | SQLite `.db` | FST `.fst` | Arrow `.arrow` + Ollama |

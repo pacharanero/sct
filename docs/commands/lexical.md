@@ -107,7 +107,7 @@ Plain text queries (no operators) are automatically quoted to avoid parse errors
 
 ## Comparison with `sct semantic`
 
-| | `sct lexical` | `sct semantic` |
+| Feature | `sct lexical` | `sct semantic` |
 |---|---|---|
 | Basis | Keyword matching (FTS5) | Meaning / vector similarity |
 | Input | SQLite `.db` | Arrow `.arrow` + Ollama |

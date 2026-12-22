@@ -123,7 +123,7 @@ The query is embedded using the same text template as `sct embed`, so the query 
 
 ## Comparison with `sct lexical`
 
-| | `sct lexical` | `sct semantic` |
+| Feature | `sct lexical` | `sct semantic` |
 |---|---|---|
 | Basis | Keyword matching (FTS5) | Meaning / vector similarity |
 | Input | SQLite `.db` | Arrow `.arrow` + Ollama |
