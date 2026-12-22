@@ -1,16 +1,6 @@
 # `sct` Walkthrough
 
-[Start with a SNOMED CT release](getting-started.md) to build `snomed.ndjson` and `snomed.db` and run your first local query. If you already have those files, pick a task below.
-
-!!! tip "⚡ The 30-second demo: search-as-you-type over 800k concepts"
-    Once you have `snomed.ndjson`, build a lexical index and try offline autocomplete in your terminal:
-
-    ```bash
-    sct fst build --ndjson snomed.ndjson --output snomed.fst
-    sct sayt --index snomed.fst
-    ```
-
-    The same engine embeds into your own app two more ways - a `--stdio` line protocol for native apps and an HTTP `/autocomplete` endpoint on `sct serve` for the web. See [`sct sayt`](../commands/sayt.md).
+[Start here](getting-started.md) to install `sct`, download a SNOMED CT release and build your local files. Already have an NDJSON file? [Try the search-as-you-type demo](getting-started.md#search-as-you-type).
 
 | Guide | What's inside |
 |---|---|

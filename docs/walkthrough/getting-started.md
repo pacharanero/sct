@@ -67,7 +67,7 @@ The pipeline builds both NDJSON and SQLite. You can now search without repeating
 sct lexical "heart attack"
 ```
 
-The manual examples below use `snomed.ndjson` and `snomed.db`. Substitute the filenames from your pipeline when following them.
+You can skip ahead to [Search as you type](#search-as-you-type). In the examples below, replace `snomed.ndjson` and `snomed.db` with the paths printed by the pipeline.
 
 ---
 
@@ -100,6 +100,20 @@ sct ndjson --rf2 release.zip --output snomed.ndjson
 ```
 
 `sct` reads the ZIP or an extracted RF2 directory and writes one JSON object per concept. Keep the resulting files private under the terms of your SNOMED CT licence.
+
+## Search as you type
+
+!!! tip "⚡ Try offline autocomplete in your terminal"
+    Run these commands in the directory where you [built `snomed.ndjson`](#build-the-ndjson-artefact). If you used `sct trud download --pipeline`, replace `snomed.ndjson` with the path printed after `NDJSON:`.
+
+    ```bash
+    sct fst build --ndjson snomed.ndjson --output snomed.fst
+    sct sayt --index snomed.fst
+    ```
+
+    Type `myocard` to see matches as you type. Press `Esc` to quit. You only need to build the index once per release.
+
+    To use autocomplete in an app, see [`sct sayt`](../commands/sayt.md) for the `--stdio` protocol and the HTTP `/autocomplete` endpoint.
 
 ## SQLite + Full-Text Search
 
