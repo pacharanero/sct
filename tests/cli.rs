@@ -9,7 +9,10 @@
 //! naming, and command exit codes - that the in-process unit and end-to-end
 //! tests do not exercise across the actual binary boundary.
 
+mod database;
+
 use assert_cmd::Command;
+use database::Snapshot;
 use predicates::prelude::*;
 use std::path::PathBuf;
 
@@ -2346,77 +2349,32 @@ fn cli_stdout_stderr_exit_code_discipline() {
 
 // --- read-only command immutability (R113 / R99) ------------------------------
 
-/// Every file directly inside `dir`, by name, with its exact bytes.
-fn dir_snapshot(dir: &std::path::Path) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
-    std::fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| {
-            let entry = entry.unwrap();
-            (entry.file_name(), std::fs::read(entry.path()).unwrap())
-        })
-        .collect()
+fn isolated_sct(work: &std::path::Path) -> Command {
+    let mut command = sct();
+    command
+        .current_dir(work)
+        .env("SCT_DATA_HOME", work.join("data"))
+        .env("SCT_CONFIG_HOME", work.join("config"))
+        .env_remove("SCT_CONFIG")
+        .env_remove("SCT_DB")
+        .write_stdin("");
+    command
 }
 
-/// Switch a freshly built test database to DELETE journal mode, close the setup
-/// connection and return the baseline snapshot of its directory.
-fn delete_mode_baseline(
-    db: &std::path::Path,
-) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
-    {
-        let connection = rusqlite::Connection::open(db).unwrap();
-        connection
-            .pragma_update(None, "journal_mode", "DELETE")
-            .unwrap();
-        let mode: String = connection
-            .pragma_query_value(None, "journal_mode", |row| row.get(0))
-            .unwrap();
-        assert_eq!(mode, "delete");
-    }
-    let baseline = dir_snapshot(db.parent().unwrap());
-    assert!(
-        baseline
-            .keys()
-            .all(|name| !name.to_string_lossy().ends_with("-wal")
-                && !name.to_string_lossy().ends_with("-shm")),
-        "setup must leave no WAL sidecars: {:?}",
-        baseline.keys().collect::<Vec<_>>()
-    );
-    baseline
-}
-
-/// R113: three real read commands leave a DELETE-journal SQLite fixture
-/// byte-identical and create no sibling files.
-///
-/// Builds the committed synthetic RF2 fixture with `sct sqlite`, switches the
-/// test copy to DELETE journal mode (the production builder's default is not
-/// changed; see `R106a` for the WAL-mode sidecar policy) and closes the setup
-/// connection before taking the baseline. Each command runs as its own process
-/// with an explicit `--db` and an isolated `SCT_DATA_HOME`, must return the
-/// fixture-specific result, and must leave the directory exactly as it was.
-/// This checks the final state after each process exits; it does not prove
-/// that no transient write happened while the process ran.
+/// R113: check the fixture result and every file after each process exits.
+/// This cannot detect transient writes. The default WAL sidecar policy is
+/// tracked separately under R106a.
 #[test]
 fn read_commands_leave_a_delete_mode_database_unchanged() {
     let dir = tempfile::tempdir().unwrap();
-    let data_home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
     let db = build_db(dir.path());
-    let baseline = delete_mode_baseline(&db);
-
-    let assert_unchanged = |command: &str| {
-        let after = dir_snapshot(dir.path());
-        assert_eq!(
-            after.keys().collect::<Vec<_>>(),
-            baseline.keys().collect::<Vec<_>>(),
-            "`{command}` changed the set of files beside the database"
-        );
-        assert!(after == baseline, "`{command}` changed database bytes");
-    };
+    let baseline = Snapshot::delete_mode(&db);
 
     // lookup: myocardial infarction, with its fixture-defined attributes.
-    let output = sct()
+    let output = isolated_sct(work.path())
         .args(["lookup", "22298006", "--format", "json", "--db"])
         .arg(&db)
-        .env("SCT_DATA_HOME", data_home.path())
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -2427,56 +2385,42 @@ fn read_commands_leave_a_delete_mode_database_unchanged() {
         concept["attributes"]["finding_site"][0]["id"], "74281007",
         "{concept}"
     );
-    assert_unchanged("sct lookup");
+    baseline.assert_unchanged("sct lookup");
 
     // search lexical: the FTS index finds exactly myocardial infarction.
-    sct()
+    isolated_sct(work.path())
         .args(["search", "lexical", "myocardial", "--db"])
         .arg(&db)
-        .env("SCT_DATA_HOME", data_home.path())
         .assert()
         .success()
         .stdout("22298006 | Myocardial infarction (Clinical finding)\n");
-    assert_unchanged("sct search lexical");
+    baseline.assert_unchanged("sct search lexical");
 
     // ecl expand: the fixture's diabetes hierarchy (73211009 and its
     // descendants Type 1 and Type 2 diabetes mellitus).
-    sct()
+    isolated_sct(work.path())
         .args(["ecl", "expand", "<< 73211009", "--db"])
         .arg(&db)
-        .env("SCT_DATA_HOME", data_home.path())
         .assert()
         .success()
         .stdout("44054006\n46635009\n73211009\n");
-    assert_unchanged("sct ecl expand");
+    baseline.assert_unchanged("sct ecl expand");
 }
 
-/// R99: the remaining one-shot CLI readers leave a DELETE-journal database
-/// byte-identical and create no sibling files.
-///
-/// Uses a full-refset build so `history`, `map` and `refset` have real rows to
-/// read. Every command must succeed and print a fixture-specific result, so a
-/// command that failed before opening the database cannot pass. `sct size`
-/// runs in text mode without a transitive closure, the one reader that can
-/// offer to build one: with non-terminal stdin it must not write. `sct tct`
-/// is the control showing that the comparison detects a real writer.
-///
-/// Like the R113 test this checks the final state after each process exits. It
-/// does not cover the long-running `mcp`, `serve`, `tui` and `gui`, or the
-/// interactive `codelist search`.
+/// R99: include inactive concepts and all refsets for `history`, `map` and
+/// `refset`. Hybrid search and retrieval comparison use the mock Ollama
+/// endpoint in `embed_semantic.rs`.
 #[test]
 fn one_shot_readers_leave_a_delete_mode_database_unchanged() {
     let dir = tempfile::tempdir().unwrap();
-    let data_home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let db = build_history_db(dir.path());
-    let baseline = delete_mode_baseline(&db);
+    let baseline = Snapshot::delete_mode(&db);
 
-    let codelist = work.path().join("diabetes.codelist");
-    let codelist = codelist.to_str().unwrap();
-    sct()
-        .args(["codelist", "new", codelist, "--title", "Diabetes"])
-        .env("SCT_DATA_HOME", data_home.path())
+    let codelist = "diabetes.codelist";
+    isolated_sct(work.path())
+        .args(["codelist", "new", codelist])
+        .args(["--title", "Diabetes", "--no-edit"])
         .assert()
         .success();
 
@@ -2504,82 +2448,83 @@ fn one_shot_readers_leave_a_delete_mode_database_unchanged() {
             "<<73211009",
         ),
         (&["diagram", "22298006"], "Finding site"),
-        (&["proximal-primitives", "22298006"], "22298006"),
+        (
+            &["proximal-primitives", "22298006"],
+            "22298006\tMyocardial infarction",
+        ),
         (&["cite"], "Release date: 2026-01-01"),
+        // Text mode can offer to build a closure, but stdin is not a terminal.
         (&["size"], "SNOMED CT Concept"),
         (
-            &["codelist", "add", codelist, "46635009"],
-            "Added 1 concept(s)",
+            &["codelist", "add", codelist, "--ecl", "<<73211009"],
+            "Added 3 concept(s)",
         ),
-        (&["codelist", "validate", codelist], "1 active concepts"),
+        (&["codelist", "validate", codelist], "3 active concepts"),
         (&["codelist", "stats", codelist], "Clinical finding"),
-        (
-            &["codelist", "export", codelist, "--format", "csv"],
-            "46635009,Type 1 diabetes mellitus",
-        ),
+        // Plain CSV only reads the codelist. Request a database-backed map.
         (
             &[
-                "bench",
-                "--profiles",
-                "sdk,cli",
-                "--samples",
-                "1",
-                "--warmup",
-                "0",
+                "codelist",
+                "export",
+                codelist,
                 "--format",
-                "json",
+                "csv",
+                "--include-maps",
+                "icd10",
             ],
-            "\"concept_count\": 25",
+            "46635009,Type 1 diabetes mellitus,E109",
+        ),
+        (
+            &["codelist", "export", codelist, "--format", "ecl"],
+            "<<73211009",
         ),
     ];
 
-    let run = |args: &[&str], db_flag: bool, expected: &str| {
-        let mut command = sct();
-        command.args(args);
-        if db_flag {
-            command.arg("--db");
-        }
-        command
+    for &(args, expected) in cases {
+        isolated_sct(work.path())
+            .args(args)
+            .arg("--db")
             .arg(&db)
-            .current_dir(work.path())
-            .env("SCT_DATA_HOME", data_home.path())
-            .write_stdin("")
             .assert()
             .success()
             .stdout(predicate::str::contains(expected));
-    };
-    let assert_unchanged = |args: &[&str]| {
-        let after = dir_snapshot(dir.path());
-        assert_eq!(
-            after.keys().collect::<Vec<_>>(),
-            baseline.keys().collect::<Vec<_>>(),
-            "`sct {}` changed the set of files beside the database",
-            args.join(" ")
-        );
-        assert!(
-            after == baseline,
-            "`sct {}` changed database bytes",
-            args.join(" ")
-        );
-    };
-
-    for (args, expected) in cases {
-        run(args, true, expected);
-        assert_unchanged(args);
+        baseline.assert_unchanged(&format!("sct {}", args.join(" ")));
     }
-    // `info` takes the database as its positional argument.
-    run(&["info"], false, "25");
-    assert_unchanged(&["info"]);
 
-    // Control: an approved writer must be visible to the same comparison.
-    sct()
+    let json = |args: &[&str]| -> serde_json::Value {
+        let result = isolated_sct(work.path())
+            .args(args)
+            .arg(&db)
+            .assert()
+            .success();
+        baseline.assert_unchanged(&format!("sct {}", args.join(" ")));
+        serde_json::from_slice(&result.get_output().stdout).unwrap()
+    };
+    let info = json(&["info", "--format", "json"]);
+    assert_eq!(info["concept_count"], 25);
+    assert_eq!(info["tct_usable"], false);
+    let report = json(&[
+        "bench",
+        "--profiles",
+        "sdk,cli",
+        "--samples",
+        "1",
+        "--warmup",
+        "0",
+        "--format",
+        "json",
+        "--db",
+    ]);
+    assert_eq!(report["dataset"]["concept_count"], 25);
+
+    // The control must change the database file itself.
+    isolated_sct(work.path())
         .args(["tct", "--db"])
         .arg(&db)
-        .env("SCT_DATA_HOME", data_home.path())
         .assert()
         .success();
     assert!(
-        dir_snapshot(dir.path()) != baseline,
+        std::fs::read(&db).unwrap() != baseline.files[db.file_name().unwrap()],
         "`sct tct` must change the database, or this test cannot detect writes"
     );
 }

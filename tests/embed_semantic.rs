@@ -17,7 +17,10 @@
 //! therefore surfaces Myocardial infarction (22298006), whose document text
 //! carries the synonym "Heart attack".
 
+mod database;
+
 use assert_cmd::Command;
+use database::Snapshot;
 use predicates::prelude::*;
 use sct_rs::provenance::{self, COMPANION_HISTORY, COMPANION_PAYLOAD_REFSETS};
 use std::path::PathBuf;
@@ -321,11 +324,17 @@ cases:
     assert_eq!(report["cases"][0]["rank"], 1);
     assert_eq!(report["cases"][0]["results"][0]["id"], "22298006");
 
+    // R99: the comparison and hybrid search both open SQLite. All fixture
+    // files, including the corpus, are now in place for the directory check.
+    let baseline = Snapshot::delete_mode(&db);
+
     // Opt-in comparison keeps the dense report and adds exact ranked evidence
     // for lexical, fuzzy, and weighted reciprocal-rank fusion.
     let json = benchmark("json", true).await.success();
+    baseline.assert_unchanged("sct bench semantic --db --format json");
     let report: serde_json::Value = serde_json::from_slice(&json.get_output().stdout).unwrap();
     let yaml = benchmark("yaml", true).await.success();
+    baseline.assert_unchanged("sct bench semantic --db --format yaml");
     let decoded: serde_json::Value = noyalib::from_slice(&yaml.get_output().stdout).unwrap();
     assert_eq!(decoded["schema_version"], 2);
     // JSON is a YAML subset. Use the same float decoder for this exact
@@ -402,6 +411,7 @@ cases:
     assert_eq!(value["fusion"]["rrf_k"], 60);
     assert_eq!(value["fusion"]["dense_weight"], 1.0);
     assert!(value["results"][0].get("exact_preferred").is_none());
+    baseline.assert_unchanged("sct search hybrid");
 
     // Exact preferred terms and synonym-only hits must remain distinguishable
     // across both public consumers of the same fusion policy.
@@ -434,10 +444,12 @@ cases:
         );
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let hit = if comparison {
+            baseline.assert_unchanged("sct bench semantic --prefer-exact");
             let cases = &report["comparison"]["strategies"]["hybrid"]["cases"];
             assert!(cases[0]["results"][0].get("exact_preferred").is_none());
             &cases[2]["results"][0]
         } else {
+            baseline.assert_unchanged("sct search hybrid --prefer-exact");
             assert_eq!(report["fusion"]["prefer_exact"], true);
             &report["results"][0]
         };
@@ -461,6 +473,7 @@ cases:
         .await
         .success()
         .stdout(predicate::str::contains("22298006"));
+    baseline.assert_unchanged("sct search hybrid --ids");
 
     let mut c = Command::cargo_bin("sct").unwrap();
     c.args(["search", "hybrid", "--db"])
@@ -481,6 +494,7 @@ cases:
     assert_eq!(value["items"].as_array().unwrap().len(), 2);
     assert_eq!(value["items"][0]["input"], "heart attack");
     assert_eq!(value["items"][0]["result"][0]["id"], "22298006");
+    baseline.assert_unchanged("sct search hybrid -");
 
     // With Ollama unreachable it fails loudly instead of degrading ...
     let mut c = Command::cargo_bin("sct").unwrap();
@@ -496,6 +510,7 @@ cases:
         .failure()
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains("does not fall back"));
+    baseline.assert_unchanged("sct search hybrid (Ollama unreachable)");
 
     // ... unless the dense part is explicitly left out.
     let mut c = Command::cargo_bin("sct").unwrap();
@@ -517,6 +532,7 @@ cases:
         .await
         .success()
         .stdout(predicate::str::contains("22298006"));
+    baseline.assert_unchanged("sct search hybrid --dense-weight 0");
 
     // 7. The CLI rejects oversized batches before contacting Ollama.
     let request_count = server.received_requests().await.unwrap().len();

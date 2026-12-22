@@ -8,6 +8,9 @@
 //! Gated on `--features serve`.
 #![cfg(feature = "serve")]
 
+mod database;
+
+use database::Snapshot;
 use rusqlite::Connection;
 use sct_rs::commands::ndjson::{self, RefsetMode};
 use sct_rs::commands::serve::{
@@ -3334,17 +3337,6 @@ fn http_expand_property_round_trip() {
     assert!(matches!(err, ureq::Error::StatusCode(400)));
 }
 
-/// Every file directly inside `dir`, by name, with its full contents.
-fn dir_snapshot(dir: &std::path::Path) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
-    std::fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| {
-            let entry = entry.unwrap();
-            (entry.file_name(), std::fs::read(entry.path()).unwrap())
-        })
-        .collect()
-}
-
 /// Kills the spawned `sct serve` process even if an assertion fails first.
 struct ServeProcess(std::process::Child);
 
@@ -3397,23 +3389,14 @@ fn mutation_resource(route: &str) -> Value {
 
 fn assert_resource_mutation_refusal(use_wal: bool) {
     let (dir, db) = build_db();
-    if !use_wal {
-        // Prepare a second supported SQLite storage state, without changing
-        // the production builder's default. The connection closes before the
-        // snapshot and server startup.
-        let connection = Connection::open(&db).unwrap();
-        connection
-            .pragma_update(None, "journal_mode", "DELETE")
-            .unwrap();
-        let mode: String = connection
-            .pragma_query_value(None, "journal_mode", |row| row.get(0))
-            .unwrap();
-        assert_eq!(mode, "delete");
-    }
+    let db_before = if use_wal {
+        Snapshot::capture(dir.path())
+    } else {
+        Snapshot::delete_mode(&db)
+    };
     let codelists = codelist_dir();
     let data_home = tempfile::tempdir().unwrap();
-    let db_before = dir_snapshot(dir.path());
-    let codelists_before = dir_snapshot(codelists.path());
+    let codelists_before = Snapshot::capture(codelists.path());
 
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -3578,22 +3561,19 @@ fn assert_resource_mutation_refusal(use_wal: bool) {
     server.0.kill().unwrap();
     server.0.wait().unwrap();
 
-    assert_eq!(dir_snapshot(codelists.path()), codelists_before);
-    let mut db_after = dir_snapshot(dir.path());
+    codelists_before.assert_unchanged("sct serve");
+    let mut db_after = Snapshot::capture(dir.path());
     if use_wal {
         let mut wal_name = db.file_name().unwrap().to_os_string();
         wal_name.push("-wal");
-        if let Some(wal) = db_after.remove(&wal_name) {
+        if let Some(wal) = db_after.files.remove(&wal_name) {
             assert!(wal.is_empty(), "the final WAL contains uncheckpointed data");
         }
         let mut shm_name = db.file_name().unwrap().to_os_string();
         shm_name.push("-shm");
-        db_after.remove(&shm_name);
+        db_after.files.remove(&shm_name);
     }
-    assert_eq!(
-        db_after, db_before,
-        "the database (or a sibling other than -wal/-shm) changed"
-    );
+    db_before.assert_matches("sct serve", &db_after);
 }
 
 /// 2026-11-23 serve review, F7: a text filter matching more than the server's
