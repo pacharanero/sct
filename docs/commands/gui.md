@@ -49,15 +49,23 @@ Stop the server with `Ctrl-C`.
 
 ## Interface
 
-The GUI is a single-page app embedded in the binary (no external files needed). It has three tabs:
+The GUI embeds the page in the binary and loads styling and graph scripts from public CDNs. The **Detail** and **Graph** tabs share the selected concept. On narrow screens, use **Search** to return to the results and **Concept** to return to the selection.
 
 ### Detail tab
 
-Full concept view: preferred term, FSN, synonyms, hierarchy path, parent concepts, children count, and clinical attributes. Click any linked concept to navigate.
+The detail view shows the preferred term, FSN, synonyms, hierarchy path, inferred parents and attributes, and child count. Select a linked concept to navigate.
+
+#### Stated OWL axioms
+
+Search for `22298006`, select Myocardial infarction and expand **Stated OWL axioms** below the inferred relationships. Each branch preserves the order and nesting of the original operands. Select an underlined `|preferred term|` to inspect that concept. **Back** returns to the previous selection. The section stays open as you browse.
+
+Expand **RF2 expression** to see the source member identifier and original expression. An unparsed member shows its diagnostic and source immediately. A bare SCTID means there is no suitable term to display.
+
+**No active axioms** means this Snapshot has no active axiom for that concept. **Unavailable** means the database lacks a verified OWL import. See [how to build a database with OWL expressions](lookup.md#stated-owl-axioms). A read error appears separately and leaves the inferred relationships visible.
 
 ### Graph tab
 
-D3 force-directed graph of the IS-A neighbourhood around the currently selected concept:
+D3 force-directed graph of the inferred IS-A neighbourhood around the currently selected concept. Stated axioms do not add graph edges.
 
 - **Focal concept** displayed at the centre
 - **Parent concepts** shown above, connected by IS-A edges
@@ -79,11 +87,13 @@ The server exposes a JSON API consumed by the embedded frontend. All routes are 
 |:---|:---|
 | `GET /` | Embedded SPA (index.html) |
 | `GET /api/search?q=<TERM>&limit=<N>` | FTS5 search; returns id, preferred_term, fsn, hierarchy |
-| `GET /api/concept/:id` | Full concept detail by SCTID |
+| `GET /api/concept/:id` | Concept detail by SCTID, including stated OWL axioms and inferred relationships |
 | `GET /api/children/:id` | Immediate IS-A children (up to 200) |
 | `GET /api/parents/:id` | Direct parents |
 | `GET /api/hierarchy` | List of top-level hierarchy names |
 | `GET /api/graph/:id` | IS-A neighbourhood graph (focal + parents + up to 50 children) |
+
+`GET /api/concept/:id` returns `owl.status` as `available`, `unavailable` or `read_error`. Only `available` includes `owl.terms` and `owl.axioms`, in the same shape as [`lookup --owl -f json`](lookup.md#stated-owl-axioms). Each member has its original `owl_expression` and either an `axiom` tree or a `parse_error`. `descendants_count` excludes the selected concept and is `null` if the count could not be read.
 
 ### Example API calls
 

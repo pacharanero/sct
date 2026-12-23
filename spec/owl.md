@@ -16,6 +16,18 @@ The builder stages the companion with the other outputs and publishes the main f
 
 Select only active axiom members (`733073007`) whose `referencedComponentId` matches the requested SCTID. A mention somewhere in an expression does not qualify. Exclude ontology declarations (`762103008`). An empty result means that the loaded Snapshot contains no matching active member. It says nothing about the completeness of the release or the availability of inferred relationships.
 
+## Interactive concept views
+
+[`sct tui`](../docs/commands/tui.md#stated-owl-axioms) and [`sct gui`](../docs/commands/gui.md#stated-owl-axioms) read the concept, inferred relationships, provenance, OWL members and terms in one read-only transaction per selection. `commands::explorer` keeps the existing concept columns for older databases and shares the SDK's `OwlDefinition::read` check. The views keep the selection's definition in memory when opening or closing it. Selecting another concept or going back reads a fresh snapshot.
+
+| `owl.status` in the GUI API | Meaning in both explorers |
+|---|---|
+| `available` | The import marker matches. Show the number of active axioms and any unparsed count, or state explicitly that there are no active axioms. |
+| `unavailable` | No supported declaration or matching import marker. Give the rebuild instructions. |
+| `read_error` | Reading provenance or OWL data failed. Keep the concept and its inferred relationships visible without claiming an empty result. |
+
+The terminal's `o` key and the browser's **Stated OWL axioms** disclosure expand the parsed tree in operand order. Each unparsed member retains its diagnostic and source. Browser links come from named nodes with usable preferred terms. The raw expression creates no links. Ignore late replies after a new selection. The graph and ECL still use inferred relationships.
+
 ## Supported syntax
 
 `sct_rs::owl::parse` consumes one axiom in OWL functional syntax without a database. It accepts up to 65,536 UTF-8 bytes including whitespace and 16 nested calls including the root. Concept references use `:SCTID`, with the same partition and check-digit rules as [SCG](scg.md). Operand order and nested intersections are significant for display. Keep repeated restrictions and each `:609096000` role group intact.
@@ -37,3 +49,5 @@ Literal spelling, escapes and datatype suffixes survive formatting. The parser c
 ## Evidence
 
 `src/owl.rs` tests examples from table 4-3 of the specification, literals, property axioms, invalid operands and bounds. `tests/end_to_end.rs` covers layering, rollback, stale evidence, known concepts and an unchanged grouped ECL result after retiring the stated axiom. `tests/history_evidence.rs` distinguishes absent and empty Snapshots. `tests/cli.rs` checks read-only lookup, annotation, JSON/YAML agreement and unparsed data. The committed RF2 fixture is synthetic. Keep licensed release checks and derived files local.
+
+The `explorer` tests compare the interactive results with the SDK, recheck the import marker after a database change and distinguish an unreadable schema from a subset with no metadata table. The `tui` tests exercise keys, history and rendered terminal cells. The `gui` tests check the API and inferred edges with `cargo test --features gui --lib`. [`tests/gui-boundaries.js`](../tests/gui-boundaries.js) exercises the browser with synthetic API replies, including a complex left operand, repeated spaces in a string literal and an out-of-order response.

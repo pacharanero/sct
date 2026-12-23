@@ -7,7 +7,7 @@ use super::{query_concept, Concept, SctError, Snomed};
 use crate::owl::{self, Axiom};
 use crate::provenance::{self, COMPANION_OWL};
 use crate::schema::{OwlExpressionMember, OWL_SIDECAR_SCHEMA_VERSION};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -56,8 +56,21 @@ impl Snomed {
                 "database changed since open; reopen it before reading OWL axioms",
             )));
         }
+        let definition = OwlDefinition::read(&tx, id, source.as_ref())?;
+        tx.commit().map_err(SctError::query)?;
+        Ok(Some((concept, definition)))
+    }
+}
+
+impl OwlDefinition {
+    /// The caller reads the concept and its provenance in this transaction.
+    /// Interactive views can still show inferred relationships if OWL is absent.
+    pub(crate) fn read(
+        tx: &Transaction<'_>,
+        id: &str,
+        source: Option<&provenance::Provenance>,
+    ) -> Result<Self, SctError> {
         let manifest = source
-            .as_ref()
             .and_then(|p| p.companion(COMPANION_OWL))
             .filter(|m| m.schema_version == OWL_SIDECAR_SCHEMA_VERSION)
             .ok_or(SctError::OwlUnavailable)?;
@@ -73,9 +86,7 @@ impl Snomed {
         if !imported {
             return Err(SctError::OwlUnavailable);
         }
-        let definition = definition(&tx, id).map_err(SctError::query)?;
-        tx.commit().map_err(SctError::query)?;
-        Ok(Some((concept, definition)))
+        definition(tx, id).map_err(SctError::query)
     }
 }
 

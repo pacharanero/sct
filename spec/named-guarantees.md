@@ -8,12 +8,13 @@ Judgement labels: **enforced** means tests fail on drift for every surface in th
 
 Promise ([`AGENTS.md`](../AGENTS.md), Core Invariants): query commands open SQLite read-only. The approved direct read-write commands are `sqlite`, `tct`, `size` after its TCT-build prompt or explicit `--build-tct`, and `read2 import`. `bench --pipeline` and `trud download --pipeline` orchestrate approved builders to create new derived databases.
 
-The shared enforcement point is `sdk::open_db_readonly`, reached by `commands::open_db_readonly`; it uses `SQLITE_OPEN_READ_ONLY` and `PRAGMA query_only`. The TUI and GUI use equivalent explicit read-only flags. The read-write commands use separate, visible openers.
+The shared enforcement point is `sdk::open_db_readonly`, reached by `commands::open_db_readonly`; it uses `SQLITE_OPEN_READ_ONLY` and `PRAGMA query_only`. Both interactive explorers use this helper through `commands::explorer::open_db`. The read-write commands use separate, visible openers.
 
 Existing tests:
 
 - `commands::tests::readonly_open_does_not_create_missing_file` and `commands::tests::readonly_open_rejects_writes` prove the shared command helper neither creates a missing file nor permits a write.
 - `sdk::tests::readonly_open_does_not_create_missing_file` proves the SDK helper does not create a missing path.
+- `explorer_matches_sdk_stated_and_inferred_views` checks the interactive connection's read-only flag and `PRAGMA query_only` before reading the synthetic fixture.
 - `open_is_read_only_and_missing_paths_are_not_created` proves that opening a missing path through the public SDK fails without creating it; it does not independently test write rejection.
 
 Current command classification, derived from the `Command` enum in `src/main.rs`:

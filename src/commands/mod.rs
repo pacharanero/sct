@@ -14,6 +14,8 @@ pub mod dmwb;
 pub mod ecl;
 pub mod embed;
 mod embedding_profile;
+#[cfg(any(feature = "tui", feature = "gui"))]
+mod explorer;
 pub mod fst;
 pub mod history;
 pub mod hybrid;
@@ -210,13 +212,8 @@ fn sqlite_column_exists(conn: &Connection, table: &str, column: &str) -> Result<
     Ok(false)
 }
 
-/// Get the total size of a concept's subtree (including itself).
-/// Uses the transitive closure table if available, falling back to a recursive query.
-pub(crate) fn get_subtree_size(conn: &Connection, concept_id: &str) -> Result<u64> {
-    let _snapshot = crate::ecl::eval::ReadSnapshot::begin(conn)?;
-    get_subtree_size_with_tct(conn, concept_id, crate::ecl::eval::has_tct(conn)?)
-}
-
+/// Count the subtree including the focal concept. Probe for a usable TCT
+/// in the same read snapshot before calling this.
 pub(crate) fn get_subtree_size_with_tct(
     conn: &Connection,
     concept_id: &str,

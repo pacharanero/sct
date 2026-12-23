@@ -47,6 +47,8 @@ sct sqlite --ndjson definitions.ndjson -o definitions.db
 sct lookup 22298006 --owl --db definitions.db
 ```
 
+To browse the same definitions interactively, select a concept and press `o` in [`sct tui`](tui.md#stated-owl-axioms) or expand **Stated OWL axioms** in [`sct gui`](gui.md#stated-owl-axioms).
+
 For example, the project's synthetic fixture shows these two restrictions inside one role group:
 
 ```text
