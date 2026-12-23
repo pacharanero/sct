@@ -28,7 +28,7 @@ The node/edge count is written to **stderr**, so it never pollutes a pipe.
 
 ### Views
 
-- **definition** - the focus, its IS-A parents, and its defining attribute relationships (grouped into role groups). "What this concept means."
+- **definition** - the focus, its inferred IS-A parents and its inferred attribute relationships (grouped into role groups). Compare with the stated axioms using [`sct lookup --owl`](lookup.md#stated-owl-axioms).
 - **ancestors** - transitive supertypes up to a root.
 - **descendants** - subtypes downward (bounded by `--depth`).
 - **neighbourhood** - one hop each way: parents, children, and defining attributes.

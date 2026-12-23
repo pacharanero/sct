@@ -53,7 +53,7 @@ Composability (per `spec/spec.md`): `tree`/`dot`/`mermaid`/`svg` all write plain
 **High-fidelity `definition` view.** The `concepts` table stores `definition_status` from schema v6 onward, while `concept_relationships` does not record `characteristicTypeId` (stated vs inferred). Consequences:
 
 1. **Definition status.** `definition_status TEXT` is populated from RF2 `definitionStatusId`; the NDJSON field is additive with `#[serde(default)]`, so older artefacts still load. DOT renders primitive concepts with a dashed slate border and fully-defined concepts with a filled green node. Databases built before schema v6 render uniformly and print a rebuild note.
-2. **Stated vs inferred.** `concept_relationships` holds the RF2 Snapshot **inferred** relationships (the long normal form). That is the correct and sufficient substrate for a "what this concept means" diagram; the stated form / OWL axioms are a separate, later concern (see the SCG/OWL roadmap item). Document that the `definition` view shows the *inferred* definition.
+2. **Stated vs inferred.** The `definition` view uses the inferred relationships from `concept_relationships`. [`sct lookup --owl`](../owl.md) shows the stated axioms separately. The diagram does not derive edges from OWL.
 
 Neither prerequisite blocks the `ancestors`/`descendants`/`neighbourhood` views or the `tree` format - those work on any current database.
 

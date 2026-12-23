@@ -25,6 +25,7 @@ pub mod index;
 mod mapping;
 #[cfg(feature = "cli")]
 pub mod output;
+pub mod owl;
 #[cfg(feature = "cli")]
 pub mod paths;
 #[cfg(feature = "cli")]

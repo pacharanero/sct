@@ -54,7 +54,7 @@ fn build(locale: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
 }
 
 /// As [`build`] but with `--refsets all`, so payload-bearing map/AttributeValue
-/// members and Association history load.
+/// members, OWL expressions and Association history load.
 fn build_all(locale: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let ndjson = dir.path().join("syn.ndjson");
@@ -206,10 +206,10 @@ fn recognised_simple_maps_load_into_crossmaps_and_local_ones_are_ignored() {
 /// `R114`: the SQLite `metadata` table must restore the complete typed
 /// `Provenance` written in the canonical NDJSON header (`R99`), not just the
 /// companion list or individual fields. Builds the fixture with `--refsets all`
-/// so the header carries a content fingerprint and both companion descriptors.
+/// so the header carries a content fingerprint and all companion descriptors.
 #[test]
 fn sqlite_restores_full_ndjson_provenance() {
-    use sct_rs::provenance::{COMPANION_HISTORY, COMPANION_PAYLOAD_REFSETS};
+    use sct_rs::provenance::{COMPANION_HISTORY, COMPANION_OWL, COMPANION_PAYLOAD_REFSETS};
 
     let (_d, ndjson, db) = build_all("en-GB");
     let main_text = std::fs::read_to_string(&ndjson).unwrap();
@@ -223,13 +223,13 @@ fn sqlite_restores_full_ndjson_provenance() {
         .content_fingerprint
         .as_deref()
         .is_some_and(|fingerprint| fingerprint.starts_with("sha256:")));
-    for kind in [COMPANION_PAYLOAD_REFSETS, COMPANION_HISTORY] {
+    for kind in [COMPANION_PAYLOAD_REFSETS, COMPANION_HISTORY, COMPANION_OWL] {
         let companion = header
             .companion(kind)
             .unwrap_or_else(|| panic!("header declares {kind} companion"));
         assert!(companion.record_count > 0, "{kind} companion is non-empty");
     }
-    assert_eq!(header.companions.len(), 2);
+    assert_eq!(header.companions.len(), 3);
     assert_eq!(header.release_date, "2026-01-01");
     assert!(!header.source_paths.is_empty());
     assert!(!header.created_at.is_empty());
@@ -645,7 +645,11 @@ fn assert_fingerprint_refusal(error: anyhow::Error) {
 fn tampered_canonical_ndjson_cannot_replace_existing_database() {
     let (_d, ndjson, db) = build_all("en-GB");
     let before = snapshot_db(&db);
-    for table in ["attribute_value_refset_members", "concept_history"] {
+    for table in [
+        "attribute_value_refset_members",
+        "concept_history",
+        "owl_expression_members",
+    ] {
         let rows = &before.iter().find(|(name, _)| name == table).unwrap().1;
         assert!(!rows.is_empty(), "{table} should hold companion rows");
     }
@@ -752,7 +756,7 @@ fn malformed_fresh_build_cleans_up_but_preserves_orphan_sidecars() {
 }
 
 #[test]
-fn simple_rebuild_removes_payload_and_history_sidecars() {
+fn simple_rebuild_removes_all_companions() {
     let dir = tempfile::tempdir().unwrap();
     let ndjson = dir.path().join("syn.ndjson");
     let db = dir.path().join("syn.db");
@@ -775,11 +779,20 @@ fn simple_rebuild_removes_payload_and_history_sidecars() {
         if refsets == RefsetMode::All {
             assert!(ndjson::refset_sidecar_path(&ndjson).exists());
             assert!(ndjson::history_sidecar_path(&ndjson).exists());
+            assert!(ndjson::owl_sidecar_path(&ndjson).exists());
         }
     }
     assert!(!ndjson::refset_sidecar_path(&ndjson).exists());
     assert!(!ndjson::history_sidecar_path(&ndjson).exists());
+    assert!(!ndjson::owl_sidecar_path(&ndjson).exists());
+    assert!(matches!(
+        sct_rs::sdk::Snomed::open(&db)
+            .unwrap()
+            .concept_with_owl("22298006"),
+        Err(sct_rs::sdk::SctError::OwlUnavailable)
+    ));
     let conn = Connection::open(db).unwrap();
+    assert!(!conn.table_exists(None, "owl_expression_members").unwrap());
     for table in [
         "complex_map_refset_members",
         "extended_map_refset_members",
@@ -792,6 +805,187 @@ fn simple_rebuild_removes_payload_and_history_sidecars() {
             })
             .unwrap();
         assert_eq!(count, 0, "{table} should be cleared by the simple rebuild");
+    }
+}
+
+#[test]
+fn owl_companion_is_required_and_verified_before_commit() {
+    let (_dir, input, db) = build_all("en-GB");
+    let before = snapshot_db(&db);
+    let path = ndjson::owl_sidecar_path(&input);
+    let original = std::fs::read_to_string(&path).unwrap();
+    let altered = original.replace(":74281007", ":123037004");
+    assert_ne!(altered, original);
+    std::fs::write(&path, altered).unwrap();
+    for expected in ["OWL companion fingerprint", "opening OWL companion"] {
+        let err = sqlite::run(sqlite::Args {
+            input: input.clone(),
+            output: Some(db.clone()),
+            transitive_closure: false,
+            include_self: false,
+        })
+        .unwrap_err();
+        assert!(format!("{err:#}").contains(expected), "{err:#}");
+        assert_eq!(snapshot_db(&db), before);
+        if path.exists() {
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+}
+
+#[test]
+fn owl_lookup_rechecks_release_and_import_marker_on_each_read() {
+    use sct_rs::sdk::{SctError, Snomed};
+    let (_dir, _input, db) = build_all("en-GB");
+    let old = Snomed::open(&db).unwrap();
+    let writer = Connection::open(&db).unwrap();
+    writer
+        .execute(
+            "UPDATE metadata SET value = 'new release' WHERE key = 'release_id'",
+            [],
+        )
+        .unwrap();
+    assert!(matches!(
+        old.concept_with_owl("46635009"),
+        Err(SctError::Query { .. })
+    ));
+    let fresh = Snomed::open(&db).unwrap();
+    let (concept, stated) = fresh.concept_with_owl("46635009").unwrap().unwrap();
+    assert_eq!(concept.preferred_term, "Type 1 diabetes mellitus");
+    assert_eq!(stated.axioms.len(), 1);
+    assert_eq!(
+        stated.axioms[0].member.owl_expression,
+        "SubClassOf(:46635009 :73211009)"
+    );
+    writer
+        .execute(
+            "UPDATE metadata SET value = 'different' WHERE key = 'owl_fingerprint'",
+            [],
+        )
+        .unwrap();
+    assert!(matches!(
+        fresh.concept_with_owl("46635009"),
+        Err(SctError::OwlUnavailable)
+    ));
+}
+
+#[test]
+fn unrelated_owl_file_is_neither_replaced_nor_imported() {
+    let (_dir, input, db) = build("en-GB");
+    let path = ndjson::owl_sidecar_path(&input);
+    std::fs::write(&path, "unrelated file").unwrap();
+    let before = snapshot_db(&db);
+    for refsets in [RefsetMode::Simple, RefsetMode::All] {
+        let err = ndjson::run(ndjson::Args {
+            rf2_dirs: vec![fixture_dir()],
+            locale: "en-GB".into(),
+            output: Some(input.clone()),
+            include_inactive: false,
+            refsets,
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("undeclared OWL companion"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "unrelated file");
+    }
+    let err = sqlite::run(sqlite::Args {
+        input,
+        output: Some(db.clone()),
+        transitive_closure: false,
+        include_self: false,
+    })
+    .unwrap_err();
+    assert!(err
+        .to_string()
+        .contains("does not declare the OWL companion"));
+    assert_eq!(snapshot_db(&db), before);
+}
+
+#[test]
+fn owl_layers_supersede_by_member_without_changing_inferred_relationships() {
+    use sct_rs::sdk::{ParsedAxiom, Snomed};
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("layer.ndjson");
+    let db = dir.path().join("layer.db");
+    let extension = dir.path().join("extension");
+    std::fs::create_dir(&extension).unwrap();
+    let snapshot = extension.join("sct2_sRefset_OWLExpressionEXTSnapshot_SYN_20260201.txt");
+    let header =
+        "id\teffectiveTime\tactive\tmoduleId\trefsetId\treferencedComponentId\towlExpression";
+    let original = "30000000-0000-4000-8000-000000000001";
+    // Retire the grouped axiom, add a GCI and two unrenderable members.
+    // Even an ontology row referencing this concept must stay out of lookup.
+    let rows = format!(
+        "{header}\n\
+         {original}\t20260201\t0\t900000000000207008\t733073007\t22298006\tSubClassOf(:22298006 :404684003)\n\
+         new-c\t20260201\t1\t900000000000207008\t733073007\t22298006\tSubClassOf(:404684003 :22298006)\n\
+         new-b\t20260201\t1\t900000000000207008\t733073007\t22298006\tUnsupported(:22298006)\n\
+         new-a\t20260201\t1\t900000000000207008\t733073007\t22298006\tSubClassOf(ObjectSomeValuesFrom(:363698007 :74281007) :22298006)\n\
+         ontology\t20260201\t1\t900000000000207008\t762103008\t22298006\tPrefix(:=<http://snomed.info/id/>)\n"
+    );
+    std::fs::write(&snapshot, &rows).unwrap();
+    let ingest = || {
+        ndjson::run(ndjson::Args {
+            rf2_dirs: vec![fixture_dir(), extension.clone()],
+            locale: "en-GB".into(),
+            output: Some(input.clone()),
+            include_inactive: false,
+            refsets: RefsetMode::All,
+        })
+    };
+    ingest().unwrap();
+    let path = ndjson::owl_sidecar_path(&input);
+    let canonical = std::fs::read_to_string(&path).unwrap();
+    let members: Vec<sct_rs::schema::OwlExpressionMember> = canonical
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(members.len(), 8);
+    assert_eq!(members[0].id, original);
+    assert_eq!(members[0].effective_time, "20260201");
+    assert!(!members[0].active);
+    assert!(members.windows(2).all(|pair| pair[0].id < pair[1].id));
+    ingest().unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), canonical);
+
+    sqlite::run(sqlite::Args {
+        input: input.clone(),
+        output: Some(db.clone()),
+        transitive_closure: false,
+        include_self: false,
+    })
+    .unwrap();
+    let snomed = Snomed::open(&db).unwrap();
+    let (concept, owl) = snomed.concept_with_owl("22298006").unwrap().unwrap();
+    assert_eq!(concept.preferred_term, "Myocardial infarction");
+    assert_eq!(concept.attributes["finding_site"][0].id, "74281007");
+    assert_eq!(
+        owl.axioms
+            .iter()
+            .map(|entry| entry.member.id.as_str())
+            .collect::<Vec<_>>(),
+        ["new-a", "new-b", "new-c"]
+    );
+    assert!(matches!(owl.axioms[0].parsed, ParsedAxiom::Parsed { .. }));
+    assert!(matches!(owl.axioms[1].parsed, ParsedAxiom::Unparsed { .. }));
+    assert!(matches!(owl.axioms[2].parsed, ParsedAxiom::Unparsed { .. }));
+    assert_eq!(
+        owl.axioms[1].member.owl_expression,
+        "Unsupported(:22298006)"
+    );
+    assert_eq!(owl.terms["74281007"], "Myocardium structure");
+    assert!(snomed.concept_with_owl("999999999").unwrap().is_none());
+    assert_eq!(
+        ecl(&db, "<<404684003 : {363698007=74281007,116676008=55641003}"),
+        ["22298006"]
+    );
+
+    for malformed in [
+        rows.replace("owlExpression", "value"),
+        rows.replace("\t0\t", "\t2\t"),
+    ] {
+        std::fs::write(&snapshot, malformed).unwrap();
+        assert!(ingest().is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), canonical);
     }
 }
 

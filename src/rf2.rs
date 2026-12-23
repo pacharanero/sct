@@ -14,7 +14,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-use crate::schema::{AttributeValueRefsetMember, ComplexMapRefsetMember, ExtendedMapRefsetMember};
+use crate::schema::{
+    AttributeValueRefsetMember, ComplexMapRefsetMember, ExtendedMapRefsetMember,
+    OwlExpressionMember,
+};
 
 // ---------------------------------------------------------------------------
 // Row types (borrowed slices to avoid allocations during scan)
@@ -213,6 +216,9 @@ pub struct Rf2Files {
     /// Historical Association refset files (`der2_cRefset_Association*Snapshot*.txt`) -
     /// inactive-concept forwarding. Loaded with `--refsets all`.
     pub association_files: Vec<PathBuf>,
+    /// OWL axioms and ontology declarations. Processed separately from the
+    /// concept dataset so their text need not stay in memory during the join.
+    pub owl_expression_files: Vec<PathBuf>,
 }
 
 /// Walk the RF2 directory tree and collect snapshot TSV paths by type.
@@ -290,6 +296,11 @@ pub fn discover_rf2_files(rf2_dir: &Path) -> Result<Rf2Files> {
             && name.ends_with(".txt")
         {
             files.association_files.push(path.to_path_buf());
+        } else if name.starts_with("sct2_sRefset_OWLExpression")
+            && name.contains("Snapshot")
+            && name.ends_with(".txt")
+        {
+            files.owl_expression_files.push(path.to_path_buf());
         }
     }
 
@@ -303,6 +314,7 @@ pub fn discover_rf2_files(rf2_dir: &Path) -> Result<Rf2Files> {
     files.complex_map_files.sort();
     files.attribute_value_files.sort();
     files.association_files.sort();
+    files.owl_expression_files.sort();
 
     Ok(files)
 }
@@ -448,6 +460,50 @@ fn parse_active(record: &csv::StringRecord) -> Result<bool> {
         "1" => Ok(true),
         value => anyhow::bail!("invalid RF2 active value {value:?}; expected 0 or 1"),
     }
+}
+
+/// Later Snapshot layers replace a member by UUID, including inactivations.
+/// Sorting the winners makes the companion fingerprint deterministic.
+pub(crate) fn owl_members(paths: &[PathBuf]) -> Result<Vec<OwlExpressionMember>> {
+    const HEADERS: &[&str] = &[
+        "id",
+        "effectiveTime",
+        "active",
+        "moduleId",
+        "refsetId",
+        "referencedComponentId",
+        "owlExpression",
+    ];
+    let mut members = HashMap::new();
+    for path in paths {
+        eprintln!(
+            "  Loading OWL expressions from {}",
+            crate::format::single_line(&path.to_string_lossy())
+        );
+        stream_checked_tsv(path, HEADERS, |row| {
+            let id = &row[0];
+            anyhow::ensure!(!id.trim().is_empty(), "empty OWL member id");
+            for column in [3, 4, 5] {
+                crate::sctid::validate_syntax(&row[column]).context(HEADERS[column])?;
+            }
+            members.insert(
+                id.to_owned(),
+                OwlExpressionMember {
+                    id: id.to_owned(),
+                    effective_time: row[1].to_owned(),
+                    active: parse_active(row)?,
+                    module_id: row[3].to_owned(),
+                    refset_id: row[4].to_owned(),
+                    referenced_component_id: row[5].to_owned(),
+                    owl_expression: row[6].to_owned(),
+                },
+            );
+            Ok(())
+        })?;
+    }
+    let mut members: Vec<_> = members.into_values().collect();
+    members.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    Ok(members)
 }
 
 fn parse_u32_field(record: &csv::StringRecord, index: usize, name: &str) -> Result<u32> {

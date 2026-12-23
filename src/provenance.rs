@@ -32,6 +32,7 @@ pub const NDJSON_TYPE_TAG: &str = "sct_provenance";
 
 pub const COMPANION_PAYLOAD_REFSETS: &str = "payload_refsets";
 pub const COMPANION_HISTORY: &str = "history";
+pub const COMPANION_OWL: &str = "owl_expressions";
 
 /// One companion stream required to reconstruct the complete canonical artefact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -477,12 +478,11 @@ pub fn require_history_evidence(conn: &Connection, what: &str) -> Result<()> {
 pub fn read_sqlite(conn: &Connection) -> Result<Option<Provenance>> {
     let has_table: bool = conn
         .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='metadata'",
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='metadata')",
             [],
-            |r| r.get::<_, i64>(0),
+            |row| row.get(0),
         )
-        .map(|n| n > 0)
-        .unwrap_or(false);
+        .context("checking for the SQLite metadata table")?;
     if !has_table {
         return Ok(None);
     }

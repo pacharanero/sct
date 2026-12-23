@@ -21,6 +21,7 @@ only repeats those sources, trim it or replace it with a link.
   replacement rationale.
 - `ecl.md`, `sct-ql-spec.md` - query language design.
 - [scg.md](scg.md) - Compositional Grammar parsing, formatting and the limits of offline checks.
+- [owl.md](owl.md) - stated axioms, RF2 member storage and the supported OWL functional syntax.
 - `commands/fst.md` - FST lexical index design and benchmark record.
 - `path-resolution.md` - shared path/config discovery contract.
 - `output-boundaries.md` - data-versus-syntax contracts and command audit.

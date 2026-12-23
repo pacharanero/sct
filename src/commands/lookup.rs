@@ -9,6 +9,7 @@
 //!
 //! Examples:
 //!   sct lookup 22298006
+//!   sct lookup 22298006 --owl
 //!   sct lookup --db snomed.db 22298006
 //!   sct lookup XE0Uh
 
@@ -23,7 +24,7 @@ use crate::commands::batch::{self, BatchItem, LineMode};
 use crate::format::single_line;
 use crate::output::OutputFormat;
 use crate::provenance::{self, OutputMode, ProvenanceFlags};
-use crate::sdk::{Concept, Snomed};
+use crate::sdk::{Concept, OwlDefinition, ParsedAxiom, Snomed};
 
 #[derive(Parser, Debug)]
 pub struct Args {
@@ -49,11 +50,20 @@ pub struct Args {
     #[arg(long, conflicts_with = "format")]
     pub ids: bool,
 
+    /// Include the active stated OWL axioms for one numeric SCTID.
+    /// Requires OWLExpression Snapshot data loaded with `sct ndjson --refsets all`.
+    #[arg(long, conflicts_with = "ids")]
+    pub owl: bool,
+
     #[command(flatten)]
     pub prov: ProvenanceFlags,
 }
 
 pub fn run(args: Args) -> Result<()> {
+    let code = args.code.trim();
+    if args.owl && crate::sctid::validate_syntax(code).is_err() {
+        bail!("--owl requires one numeric SCTID, e.g. `sct lookup 22298006 --owl`");
+    }
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
     let snomed = Snomed::open(&db)?;
     let prov = snomed.provenance().cloned();
@@ -65,7 +75,6 @@ pub fn run(args: Args) -> Result<()> {
     };
     let show_prov = provenance::should_show(args.prov, mode);
 
-    let code = args.code.trim();
     if code == "-" {
         return run_batch(&snomed, format, prov.as_ref(), show_prov, args.ids);
     }
@@ -89,8 +98,15 @@ pub fn run(args: Args) -> Result<()> {
                  Set `strict_sctid_checksum = false` under `[lookup]` in config.toml to disable this check."
             );
         }
-        if let Some(concept) = snomed.concept(code)? {
-            return print_concept(concept, format, prov.as_ref(), show_prov);
+        let result = if args.owl {
+            snomed
+                .concept_with_owl(code)?
+                .map(|(concept, owl)| (concept, Some(owl)))
+        } else {
+            snomed.concept(code)?.map(|concept| (concept, None))
+        };
+        if let Some((concept, owl)) = result {
+            return print_concept(concept, owl.as_ref(), format, prov.as_ref(), show_prov);
         }
         if !checksum_ok {
             bail!(
@@ -122,6 +138,7 @@ pub fn run(args: Args) -> Result<()> {
         if concepts.len() == 1 {
             return print_concept(
                 concepts.pop().expect("one mapped concept"),
+                None,
                 format,
                 prov.as_ref(),
                 show_prov,
@@ -147,7 +164,7 @@ pub fn run(args: Args) -> Result<()> {
                 single_line(code),
                 single_line(&mapped[0].0)
             );
-            return print_concept(concept, format, prov.as_ref(), show_prov);
+            return print_concept(concept, None, format, prov.as_ref(), show_prov);
         }
     }
 
@@ -353,14 +370,43 @@ fn concept_ref_display(v: &Value) -> String {
     }
 }
 
+fn print_owl(definition: &OwlDefinition) {
+    if definition.axioms.is_empty() {
+        println!("  Stated OWL axioms: no active members in this snapshot");
+        return;
+    }
+    println!("  Stated OWL axioms (active, annotated):");
+    for entry in &definition.axioms {
+        match &entry.parsed {
+            ParsedAxiom::Parsed { axiom } => {
+                for line in axiom.pretty_with_terms(&definition.terms).lines() {
+                    println!("    {line}");
+                }
+            }
+            ParsedAxiom::Unparsed { parse_error } => {
+                println!(
+                    "    Unparsed member {}: {}",
+                    single_line(&entry.member.id),
+                    single_line(parse_error)
+                );
+                println!("      {}", single_line(&entry.member.owl_expression));
+            }
+        }
+    }
+}
+
 fn print_concept(
     concept: Concept,
+    owl: Option<&OwlDefinition>,
     format: OutputFormat,
     prov: Option<&provenance::Provenance>,
     show_prov: bool,
 ) -> Result<()> {
     let mut concept = serde_json::to_value(concept)?;
     if format.is_structured() {
+        if let Some(owl) = owl {
+            concept["owl"] = serde_json::to_value(owl)?;
+        }
         provenance::inject_into_json(&mut concept, prov, show_prov);
         if let Some(s) = format.render(&concept)? {
             println!("{s}");
@@ -441,7 +487,12 @@ fn print_concept(
     // Parents
     if let Some(parents) = concept["parents"].as_array() {
         if !parents.is_empty() {
-            println!("  Parents:");
+            let label = if owl.is_some() {
+                "Inferred parents"
+            } else {
+                "Parents"
+            };
+            println!("  {label}:");
             for p in parents {
                 let pid = p["id"].as_str().or(p["conceptId"].as_str()).unwrap_or("?");
                 let pterm = concept_ref_display(p);
@@ -468,7 +519,12 @@ fn print_concept(
     // Attributes
     if let Some(attrs) = concept["attributes"].as_object() {
         if !attrs.is_empty() {
-            println!("  Attributes:");
+            let label = if owl.is_some() {
+                "Inferred attributes"
+            } else {
+                "Attributes"
+            };
+            println!("  {label}:");
             for (key, val) in attrs {
                 if let Some(arr) = val.as_array() {
                     for v in arr {
@@ -484,6 +540,10 @@ fn print_concept(
                 }
             }
         }
+    }
+
+    if let Some(owl) = owl {
+        print_owl(owl);
     }
 
     // Cross-maps

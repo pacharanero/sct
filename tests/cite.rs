@@ -76,7 +76,7 @@ fn real_pipeline_citations_preserve_exact_recorded_identity() {
 
     let recorded = read_provenance(&db);
     assert!(recorded.content_fingerprint.is_some());
-    assert_eq!(recorded.companions.len(), 2);
+    assert_eq!(recorded.companions.len(), 3);
 
     let text = output(&db, "text");
     let bibtex = output(&db, "bibtex");

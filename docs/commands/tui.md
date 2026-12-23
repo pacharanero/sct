@@ -81,6 +81,8 @@ sct tui
 | `←` / `→` | Move focus left / right |
 | `↑` / `↓` | Move selection up / down in focused panel |
 | `PgUp` / `PgDn` | Scroll detail panel |
+| `Home` | Return to the top of the detail panel |
+| `o` | Show or hide the selected concept's stated OWL axioms |
 | `b` | Back - return to previously viewed concept |
 | `h` | Jump focus to Hierarchy panel |
 | `s` | Toggle size estimates in the detail panel |
@@ -97,9 +99,19 @@ sct tui
 
 3. **Inspect a concept** - use `↑↓` in the Results list, press `Enter` to load the full concept detail on the right.
 
-4. **Navigate relationships** - the detail panel lists parents and attributes with their SCTIDs. Type the SCTID into the search box to jump to any related concept, or use `b` to navigate back through your history (up to 20 steps).
+4. **Compare definitions** - press `o` to read the stated axioms. Scroll down to compare them with inferred parents and attributes.
 
-5. **Inspect subtree size** - press `s` in the detail panel to show the NDJSON and SQLite size estimates for the selected concept's subtree.
+5. **Navigate relationships** - search for a related SCTID or use `b` to navigate back through your history (up to 20 steps). The OWL section stays open as you move between concepts.
+
+6. **Inspect subtree size** - press `s` in the detail panel to show the NDJSON and SQLite size estimates for the selected concept's subtree.
+
+## Stated OWL axioms
+
+With a [database built from an OWLExpression Snapshot](lookup.md#stated-owl-axioms), press `/`, type `22298006`, press `Enter` to search and `Enter` again to select Myocardial infarction. Press `o` to expand **Stated OWL**. While the search box is active, `o` types the letter.
+
+Each argument starts on its own line. Indentation and parentheses preserve the direction of `SubClassOf` and the nesting of role groups. Where available, `|preferred terms|` follow their SCTIDs. An unparsed member shows its identifier, diagnostic and original expression on single lines, which may wrap in the terminal.
+
+**No active axioms** means the loaded Snapshot contains none for this SCTID. **Unavailable** means the database lacks a verified OWL import. Press `o` for the rebuild instructions. A read failure appears separately. The inferred relationships remain available in each case.
 
 ---
 

@@ -9,7 +9,7 @@
 //! API routes:
 //!   GET /                    → embedded index.html
 //!   GET /api/search?q=&limit= → FTS5 search results (JSON)
-//!   GET /api/concept/:id      → full concept detail (JSON)
+//!   GET /api/concept/:id      → concept detail and stated OWL axioms (JSON)
 //!   GET /api/children/:id     → immediate IS-A children (JSON)
 //!   GET /api/parents/:id      → direct parents (JSON)
 //!   GET /api/hierarchy        → list of top-level hierarchy names (JSON)
@@ -25,11 +25,17 @@ use axum::{
     Router,
 };
 use clap::Parser;
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    net::SocketAddr,
+    path::{Path as DbPath, PathBuf},
+    sync::Arc,
+};
 use tokio::net::TcpListener;
+
+use super::explorer::{concept_detail, open_db};
 
 static INDEX_HTML: &str = include_str!("../../assets/index.html");
 
@@ -172,7 +178,7 @@ async fn api_search(
     }
 }
 
-fn inner_search(db_path: &PathBuf, query: &str, limit: usize) -> Result<Value> {
+fn inner_search(db_path: &DbPath, query: &str, limit: usize) -> Result<Value> {
     let safe = sanitise_fts(query.trim());
     if safe.is_empty() {
         return Ok(json!({"query": query, "total": 0, "results": []}));
@@ -205,39 +211,10 @@ async fn api_concept(State(state): State<AppState>, Path(id): Path<String>) -> J
     }
 }
 
-fn inner_concept(db_path: &PathBuf, id: &str) -> Result<Value> {
+fn inner_concept(db_path: &DbPath, id: &str) -> Result<Value> {
     let conn = open_db(db_path)?;
-    let result = conn.query_row(
-        "SELECT id, fsn, preferred_term, synonyms, hierarchy, hierarchy_path, \
-                parents, children_count, attributes \
-         FROM concepts WHERE id = ?1",
-        params![id],
-        |row| {
-            let parse_json = |s: Option<String>| -> Value {
-                serde_json::from_str(&s.unwrap_or_default()).unwrap_or(Value::Null)
-            };
-            let descendants_count = crate::commands::get_subtree_size(&conn, id).unwrap_or(0);
-            Ok(json!({
-                "id":             row.get::<_, String>(0)?,
-                "fsn":            row.get::<_, String>(1)?,
-                "preferred_term": row.get::<_, String>(2)?,
-                "synonyms":       parse_json(row.get::<_, Option<String>>(3)?),
-                "hierarchy":      row.get::<_, Option<String>>(4)?,
-                "hierarchy_path": parse_json(row.get::<_, Option<String>>(5)?),
-                "parents":        parse_json(row.get::<_, Option<String>>(6)?),
-                "children_count": row.get::<_, i64>(7)?,
-                "descendants_count": descendants_count,
-                "attributes":     parse_json(row.get::<_, Option<String>>(8)?)
-            }))
-        },
-    );
-    match result {
-        Ok(v) => Ok(v),
-        Err(rusqlite::Error::QueryReturnedNoRows) => {
-            anyhow::bail!("concept {} not found", id)
-        }
-        Err(e) => Err(e.into()),
-    }
+    let detail = concept_detail(&conn, id)?.with_context(|| format!("concept {id} not found"))?;
+    Ok(serde_json::to_value(detail)?)
 }
 
 async fn api_children(State(state): State<AppState>, Path(id): Path<String>) -> Json<Value> {
@@ -255,7 +232,7 @@ async fn api_size(State(state): State<AppState>, Path(id): Path<String>) -> Json
     }
 }
 
-fn inner_size(db_path: &PathBuf, id: &str) -> Result<Value> {
+fn inner_size(db_path: &DbPath, id: &str) -> Result<Value> {
     let conn = open_db(db_path)?;
     let est =
         crate::commands::size::estimate_sizes(&conn, id, crate::commands::size::DEFAULT_SAMPLE)?;
@@ -273,7 +250,7 @@ fn inner_size(db_path: &PathBuf, id: &str) -> Result<Value> {
     }))
 }
 
-fn inner_children(db_path: &PathBuf, id: &str) -> Result<Value> {
+fn inner_children(db_path: &DbPath, id: &str) -> Result<Value> {
     let conn = open_db(db_path)?;
     let mut stmt = conn.prepare(
         "SELECT c.id, c.preferred_term, c.fsn \
@@ -300,7 +277,7 @@ async fn api_parents(State(state): State<AppState>, Path(id): Path<String>) -> J
     }
 }
 
-fn inner_parents(db_path: &PathBuf, id: &str) -> Result<Value> {
+fn inner_parents(db_path: &DbPath, id: &str) -> Result<Value> {
     let conn = open_db(db_path)?;
     let result = conn.query_row(
         "SELECT parents FROM concepts WHERE id = ?1",
@@ -323,7 +300,7 @@ async fn api_hierarchy(State(state): State<AppState>) -> Json<Value> {
     }
 }
 
-fn inner_hierarchy(db_path: &PathBuf) -> Result<Value> {
+fn inner_hierarchy(db_path: &DbPath) -> Result<Value> {
     let conn = open_db(db_path)?;
     let mut stmt = conn.prepare(
         "SELECT hierarchy, COUNT(*) FROM concepts \
@@ -350,7 +327,7 @@ async fn api_graph(State(state): State<AppState>, Path(id): Path<String>) -> Jso
     }
 }
 
-fn inner_graph(db_path: &PathBuf, id: &str) -> Result<Value> {
+fn inner_graph(db_path: &DbPath, id: &str) -> Result<Value> {
     let conn = open_db(db_path)?;
 
     // Focal concept
@@ -452,16 +429,6 @@ fn inner_graph(db_path: &PathBuf, id: &str) -> Result<Value> {
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn open_db(path: &PathBuf) -> Result<Connection> {
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .with_context(|| format!("opening database {}", path.display()))?;
-    conn.execute_batch("PRAGMA cache_size = -32768;")?;
-    Ok(conn)
-}
-
 fn sanitise_fts(q: &str) -> String {
     let trimmed = q.trim();
     if trimmed.is_empty() {
@@ -478,5 +445,59 @@ fn sanitise_fts(q: &str) -> String {
         format!("\"{}\"", trimmed)
     } else {
         format!("{}*", trimmed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::{explorer::fixture, ndjson::RefsetMode};
+
+    #[test]
+    fn gui_concept_includes_owl_without_adding_stated_edges_to_the_graph() {
+        let (_dir, db) = fixture(RefsetMode::All);
+        let detail = inner_concept(&db, "22298006").unwrap();
+        assert_eq!(detail["preferred_term"], "Myocardial infarction");
+        assert_eq!(detail["descendants_count"], 0);
+        assert_eq!(detail["owl"]["status"], "available");
+        let axioms = detail["owl"]["axioms"].as_array().unwrap();
+        assert_eq!(axioms.len(), 1);
+        assert_eq!(axioms[0]["axiom"]["operator"], "SubClassOf");
+        assert_eq!(detail["owl"]["terms"]["363698007"], "Finding site");
+        assert_eq!(
+            inner_graph(&db, "22298006").unwrap()["edges"],
+            json!([{"source": "404684003", "target": "22298006"}])
+        );
+        let empty = inner_concept(&db, "73211009").unwrap();
+        assert_eq!(
+            empty["owl"],
+            json!({"status": "available", "axioms": [], "terms": {}})
+        );
+        assert!(inner_concept(&db, "99999999").is_err());
+
+        let writer = rusqlite::Connection::open(&db).unwrap();
+        let raw = "Unknown(\n<term> \"&\")";
+        writer
+            .execute(
+                "UPDATE owl_expression_members SET owl_expression = ?1",
+                [raw],
+            )
+            .unwrap();
+        let mixed = inner_concept(&db, "22298006").unwrap();
+        let entry = &mixed["owl"]["axioms"][0];
+        assert_eq!(entry["owl_expression"], raw);
+        assert!(entry["parse_error"].is_string());
+        assert!(entry.get("axiom").is_none());
+        writer
+            .execute("DROP TABLE owl_expression_members", [])
+            .unwrap();
+        let failed = inner_concept(&db, "22298006").unwrap();
+        assert_eq!(failed["owl"], json!({"status": "read_error"}));
+        assert_eq!(failed["parents"], detail["parents"]);
+
+        let (_dir, db) = fixture(RefsetMode::Simple);
+        let legacy = inner_concept(&db, "22298006").unwrap();
+        assert_eq!(legacy["owl"], json!({"status": "unavailable"}));
+        assert_eq!(legacy["attributes"], detail["attributes"]);
     }
 }

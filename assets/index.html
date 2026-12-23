@@ -39,7 +39,7 @@
 }
 .sidebar-item:hover { background: oklch(var(--bc)/0.07); }
 .sidebar-item.active { background: oklch(var(--p)); color: oklch(var(--pc)); }
-.sidebar-item.active .item-meta { color: oklch(var(--pc)/0.55); }
+.sidebar-item.active .item-meta { color: inherit; }
 
 .result-item {
   flex-direction: column;
@@ -48,7 +48,42 @@
   padding: 7px 12px;
 }
 .item-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; line-height: 1.3; }
-.item-meta { font-family: monospace; font-size: 11px; color: oklch(var(--bc)/0.4); line-height: 1.3; }
+.item-meta { font-family: monospace; font-size: 11px; color: oklch(var(--bc)/0.85); line-height: 1.3; }
+
+#concept-detail { overflow-wrap: anywhere; }
+#concept-detail .badge { height: auto; min-height: 1.25rem; white-space: normal; }
+#concept-detail .link {
+  color: color-mix(in srgb, oklch(var(--p)) 43%, currentColor);
+  text-underline-offset: 3px;
+  min-height: 1.5rem;
+}
+#concept-detail .link:hover { text-decoration-thickness: 2px; }
+#concept-detail :is(button, summary):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+#concept-detail .breadcrumbs ul { flex-wrap: wrap; white-space: normal; }
+#concept-detail .breadcrumbs li { min-width: 0; }
+
+/* Keep the scope of each restriction visible when a term wraps. */
+#stated-owl { font-size: .875rem; line-height: 1.6; }
+#stated-owl summary { width: fit-content; cursor: pointer; padding: .25rem 0; }
+#stated-owl summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+#stated-owl strong { margin-right: .75rem; }
+.owl-member { margin-top: .75rem; }
+.owl-member + .owl-member { border-top: 1px solid oklch(var(--bc)/.25); padding-top: .75rem; }
+.owl-tree, .owl-source { font: .8125rem/1.65 ui-monospace, monospace; white-space: pre-wrap; }
+.owl-arguments { border-inline-start: 1px solid oklch(var(--bc)/.3); padding-inline-start: 1.5ch; }
+.owl-arguments button { text-align: left; }
+.owl-source { margin-block: .375rem; }
+.owl-original { font-size: .8125rem; }
+
+#toggle-search { display: none; }
+@media (max-width: 42rem) {
+  #explorer aside { width: 100%; }
+  #explorer.show-concept aside, #explorer:not(.show-concept) main { display: none; }
+  #toggle-search:not([hidden]) { display: inline-flex; }
+  #view-detail { padding: 1rem; }
+  .owl-arguments { padding-inline-start: 1ch; }
+  #concept-detail td:first-child { width: 35%; }
+}
 
 /* Graph node hover */
 .graph-node circle { transition: fill-opacity 0.15s, r 0.15s; }
@@ -61,15 +96,16 @@
 
 <!-- ── Navbar ──────────────────────────────────────────────────────────── -->
 <div class="navbar bg-primary text-primary-content min-h-12 flex-shrink-0 px-4 shadow-lg z-10">
-  <div class="navbar-start items-center gap-2">
+  <div class="navbar-start items-center gap-2 grow">
     <span class="font-bold text-base tracking-tight">sct</span>
-    <span class="badge badge-sm badge-outline border-primary-content/30 text-primary-content/60 font-normal">
+    <span class="badge badge-sm badge-outline border-primary-content/30 font-normal">
       SNOMED CT Explorer
     </span>
   </div>
-  <div class="navbar-end">
+  <div class="flex-none">
+    <button id="toggle-search" class="btn btn-sm btn-ghost" hidden>Search</button>
     <label class="swap swap-rotate btn btn-ghost btn-sm btn-circle text-primary-content/70 hover:text-primary-content">
-      <input type="checkbox" id="theme-toggle" />
+      <input type="checkbox" id="theme-toggle" aria-label="Dark theme" />
       <!-- Sun - shown in dark mode, click to go light -->
       <svg class="swap-on h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
            fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -89,7 +125,7 @@
 </div>
 
 <!-- ── Layout ──────────────────────────────────────────────────────────── -->
-<div class="flex flex-1 overflow-hidden">
+<div id="explorer" class="flex flex-1 overflow-hidden">
 
   <!-- Left sidebar -->
   <aside class="w-72 flex-shrink-0 flex flex-col border-r border-base-300 bg-base-200 overflow-hidden">
@@ -103,7 +139,7 @@
             <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
           </svg>
         </div>
-        <input id="search-input" type="text"
+        <input id="search-input" type="text" aria-label="Search concepts"
                class="input input-bordered input-sm w-full pl-9 bg-base-100 text-sm"
                placeholder="Search concepts…"
                autocomplete="off" spellcheck="false" />
@@ -112,7 +148,7 @@
 
     <!-- Hierarchies (fixed height, scrollable) -->
     <div class="flex flex-col border-b border-base-300 flex-shrink-0" style="max-height:220px">
-      <div class="px-3 pt-2.5 pb-1 text-xs font-semibold uppercase tracking-widest text-base-content/40 flex-shrink-0">
+      <div class="px-3 pt-2.5 pb-1 text-xs font-semibold uppercase tracking-widest flex-shrink-0">
         Hierarchies
       </div>
       <div class="overflow-y-auto overflow-x-hidden p-1" id="hierarchy-list">
@@ -124,7 +160,7 @@
 
     <!-- Results (fills remaining height) -->
     <div class="flex flex-col flex-1 overflow-hidden min-h-0">
-      <div class="px-3 pt-2.5 pb-1 text-xs font-semibold uppercase tracking-widest text-base-content/40 flex-shrink-0"
+      <div class="px-3 pt-2.5 pb-1 text-xs font-semibold uppercase tracking-widest flex-shrink-0"
            id="results-title">Results</div>
       <div class="overflow-y-auto overflow-x-hidden flex-1 p-1" id="results-list">
         <div class="text-xs text-base-content/40 text-center py-6 px-3">
@@ -207,7 +243,8 @@
 
 // ── State ──────────────────────────────────────────────────────────────────
 let activeConceptId   = null;
-let activeResultEl    = null;
+let conceptRequest    = 0;
+let owlExpanded       = false;
 let activeHierarchyEl = null;
 let searchTimer       = null;
 let navHistory        = [];
@@ -218,11 +255,24 @@ let graphSimulation   = null;
 document.addEventListener("DOMContentLoaded", () => {
   loadHierarchies();
   const inp = document.getElementById("search-input");
+  document.getElementById("toggle-search").addEventListener("click", () => {
+    const show = !document.getElementById("explorer").classList.contains("show-concept");
+    showConceptPane(show);
+    if (show) document.querySelector("#concept-detail h1")?.focus();
+    else inp.focus();
+  });
   inp.addEventListener("input", onSearchInput);
   inp.addEventListener("keydown", e => {
     if (e.key === "Escape") { e.target.value = ""; clearResults(); }
   });
 });
+
+function showConceptPane(show) {
+  document.getElementById("explorer").classList.toggle("show-concept", show);
+  const toggle = document.getElementById("toggle-search");
+  toggle.hidden = false;
+  toggle.textContent = show ? "Search" : "Concept";
+}
 
 // ── Tabs ───────────────────────────────────────────────────────────────────
 function switchTab(tab) {
@@ -309,7 +359,6 @@ function clearResults() {
   setResultsTitle("Results");
   document.getElementById("results-list").innerHTML =
     '<div class="text-xs text-base-content/40 text-center py-6 px-3">Search above or select a hierarchy</div>';
-  activeResultEl = null;
 }
 
 function renderResults(results, _filter, total) {
@@ -324,33 +373,30 @@ function renderResults(results, _filter, total) {
   results.forEach(r => {
     const btn = document.createElement("button");
     btn.className = "sidebar-item result-item";
-    if (r.id === activeConceptId) { btn.classList.add("active"); activeResultEl = btn; }
+    btn.dataset.resultId = r.id;
+    btn.classList.toggle("active", r.id === activeConceptId);
     btn.innerHTML = `
       <span class="item-label">${esc(r.preferred_term)}</span>
       <span class="item-meta">${esc(r.id)}</span>`;
-    btn.addEventListener("click", () => {
-      setActiveResult(btn);
-      loadConcept(r.id);
-    });
+    btn.addEventListener("click", () => loadConcept(r.id));
     list.appendChild(btn);
   });
 }
 
-function setActiveResult(el) {
-  if (activeResultEl) activeResultEl.classList.remove("active");
-  activeResultEl = el;
-  el.classList.add("active");
-}
-
 // ── Concept detail ─────────────────────────────────────────────────────────
 async function loadConcept(id, push) {
+  const request = ++conceptRequest;
   if (push !== false && activeConceptId && activeConceptId !== id) {
     navHistory.push(activeConceptId);
     if (navHistory.length > 20) navHistory.shift();
   }
   activeConceptId = id;
+  document.querySelectorAll("#results-list [data-result-id]").forEach(button => {
+    button.classList.toggle("active", button.dataset.resultId === id);
+  });
 
   // Show the tab bar
+  showConceptPane(true);
   document.getElementById("view-tabs").classList.remove("hidden");
 
   const panel = document.getElementById("concept-detail");
@@ -358,35 +404,46 @@ async function loadConcept(id, push) {
 
   try {
     const c = await apiFetch(`/api/concept/${encodeURIComponent(id)}`);
-    if (c.error) {
-      panel.innerHTML = `<div class="text-center py-16 text-sm text-base-content/40">${esc(c.error)}</div>`;
-      return;
-    }
+    if (request !== conceptRequest) return;
+    if (c.error) throw new Error(c.error);
+    if (c.id !== id) throw new Error("The response belongs to another concept. Select the concept again.");
     renderConcept(c, panel);
+    document.getElementById("view-detail").scrollTop = 0;
+    if (activeTab === "detail") panel.querySelector("h1").focus({ preventScroll: true });
     // Refresh graph if it's the active tab
     if (activeTab === "graph") loadGraph(id);
   } catch (e) {
-    panel.innerHTML = `<div class="text-center py-16 text-sm text-base-content/40">Error: ${esc(e.message)}</div>`;
+    if (request !== conceptRequest) return;
+    switchTab("detail");
+    panel.textContent = `Error: ${e.message}`;
+    if (navHistory.length) {
+      const back = document.createElement("button");
+      back.className = "btn btn-sm ml-2";
+      back.textContent = "Back";
+      back.addEventListener("click", goBack);
+      panel.append(back);
+    }
+    return;
   }
   const sizeEl = panel.querySelector("#size-estimates");
   if (!sizeEl) return;
 
   try {
     const sizeData = await apiFetch(`/api/size/${encodeURIComponent(id)}`);
-    if (activeConceptId !== id) return;
+    if (request !== conceptRequest) return;
     if (sizeData.error) throw new Error(sizeData.error);
     sizeEl.innerHTML = `
-      <p class="font-semibold uppercase tracking-widest text-base-content/40 mb-1">Size estimates</p>
+      <p class="font-semibold uppercase tracking-widest mb-1">Size estimates</p>
       <div class="flex flex-wrap gap-2">
         ${sizeData.sqlite_human ? `<span class="badge badge-outline text-xs">SQLite: ${esc(sizeData.sqlite_human)}</span>` : ""}
         ${sizeData.ndjson_human ? `<span class="badge badge-outline text-xs">NDJSON: ${esc(sizeData.ndjson_human)}</span>` : ""}
       </div>`;
   } catch (e) {
-    if (activeConceptId !== id) return;
+    if (request !== conceptRequest) return;
     console.warn("Failed to load size estimates:", e);
     sizeEl.innerHTML = `
-      <p class="font-semibold uppercase tracking-widest text-base-content/40 mb-1">Size estimates</p>
-      <p class="text-base-content/30">Unavailable</p>`;
+      <p class="font-semibold uppercase tracking-widest mb-1">Size estimates</p>
+      <p>Unavailable</p>`;
   }
 }
 function renderConcept(c, panel) {
@@ -399,29 +456,23 @@ function renderConcept(c, panel) {
 
   let html = `
     <div class="flex items-start gap-3 mb-1">
-      <h1 class="text-xl font-bold flex-1 leading-snug">${esc(c.preferred_term)}</h1>
+      <h1 tabindex="-1" class="text-xl font-bold flex-1 leading-snug">${esc(c.preferred_term)}</h1>
       ${navHistory.length
         ? `<button onclick="goBack()" class="btn btn-ghost btn-xs shrink-0 mt-0.5 border border-base-300">← back</button>`
         : ""}
     </div>
-    <p class="text-sm text-base-content/50 mb-4">${esc(c.fsn)}</p>
+    <p class="text-sm mb-4">${esc(c.fsn)}</p>
     <div class="flex flex-wrap gap-2 mb-6">
       <span class="badge badge-outline font-mono text-xs">${esc(c.id)}</span>
-      ${c.hierarchy ? `<span class="badge badge-warning badge-outline text-xs">${esc(c.hierarchy)}</span>` : ""}
-      ${c.children_count ? `<span class="badge badge-ghost text-xs">${c.children_count} children</span>` : ""}
-      ${c.descendants_count ? `<span class="badge badge-primary badge-outline text-xs">${c.descendants_count.toLocaleString()} descendants</span>` : ""}
-    </div>`;
-
-  html += `
-    <div id="size-estimates" class="text-xs text-base-content/40 mb-6">
-      <p class="font-semibold uppercase tracking-widest text-base-content/40 mb-1">Size estimates</p>
-      <p class="text-base-content/30">Loading…</p>
+      ${c.hierarchy ? `<span class="badge badge-outline text-xs">${esc(c.hierarchy)}</span>` : ""}
+      ${c.children_count ? `<span class="badge badge-ghost text-xs">${esc(c.children_count)} ${c.children_count === 1 ? "child" : "children"}</span>` : ""}
+      ${c.descendants_count ? `<span class="badge badge-outline text-xs">${esc(c.descendants_count.toLocaleString())} ${c.descendants_count === 1 ? "descendant" : "descendants"}</span>` : ""}
     </div>`;
 
   if (synonyms.length) {
     html += `
     <div class="mb-6">
-      <p class="text-xs font-semibold uppercase tracking-widest text-base-content/40 mb-2">Synonyms</p>
+      <h2 class="text-xs font-semibold uppercase tracking-widest mb-2">Synonyms</h2>
       <div class="flex flex-wrap gap-1.5">
         ${synonyms.map(s => `<span class="badge badge-sm badge-ghost">${esc(s)}</span>`).join("")}
       </div>
@@ -431,12 +482,12 @@ function renderConcept(c, panel) {
   if (path.length) {
     html += `
     <div class="mb-6">
-      <p class="text-xs font-semibold uppercase tracking-widest text-base-content/40 mb-2">Hierarchy path</p>
+      <h2 class="text-xs font-semibold uppercase tracking-widest mb-2">Hierarchy path</h2>
       <div class="breadcrumbs text-sm py-0">
         <ul>
           ${path.map((item, i) => {
             const last = i === path.length - 1;
-            return `<li class="${last ? "font-semibold" : "text-base-content/50"}">${esc(item)}</li>`;
+            return `<li class="${last ? "font-semibold" : ""}">${esc(item)}</li>`;
           }).join("")}
         </ul>
       </div>
@@ -446,12 +497,12 @@ function renderConcept(c, panel) {
   if (parents.length) {
     html += `
     <div class="mb-6">
-      <p class="text-xs font-semibold uppercase tracking-widest text-base-content/40 mb-2">Parents</p>
+      <h2 class="text-xs font-semibold uppercase tracking-widest mb-2">Inferred parents</h2>
       <div class="flex flex-col gap-1.5">
         ${parents.map(p => `
           <div class="flex items-baseline gap-2 flex-wrap">
             <button class="link link-primary text-sm text-left" data-concept-id="${esc(p.id)}">${esc(p.fsn || p.id)}</button>
-            <span class="font-mono text-xs text-base-content/40">${esc(p.id)}</span>
+            <span class="font-mono text-xs">${esc(p.id)}</span>
           </div>`).join("")}
       </div>
     </div>`;
@@ -460,19 +511,19 @@ function renderConcept(c, panel) {
   if (attrEntries.length) {
     html += `
     <div class="mb-6">
-      <p class="text-xs font-semibold uppercase tracking-widest text-base-content/40 mb-2">Attributes</p>
+      <h2 class="text-xs font-semibold uppercase tracking-widest mb-2">Inferred attributes</h2>
       <div class="overflow-x-auto rounded-box border border-base-300">
         <table class="table table-sm table-zebra">
           <tbody>
             ${attrEntries.flatMap(([key, vals]) =>
               (Array.isArray(vals) ? vals : []).map(v => `
                 <tr>
-                  <td class="text-base-content/50 text-xs w-44 whitespace-nowrap align-top pt-2.5">
+                  <td class="text-xs w-44 align-top pt-2.5">
                     ${esc(key.replace(/_/g, " "))}
                   </td>
                   <td>
                     <button class="link link-primary text-sm text-left" data-concept-id="${esc(v.id)}">${esc(v.fsn || v.id)}</button>
-                    <span class="font-mono text-xs text-base-content/40 ml-1">[${esc(v.id)}]</span>
+                    <span class="font-mono text-xs ml-1">[${esc(v.id)}]</span>
                   </td>
                 </tr>`)
             ).join("")}
@@ -482,12 +533,14 @@ function renderConcept(c, panel) {
     </div>`;
   }
 
+  html += '<div id="stated-owl" class="mb-6"></div>';
+
   if (c.children_count > 0) {
     html += `
     <div class="mb-6">
-      <p class="text-xs font-semibold uppercase tracking-widest text-base-content/40 mb-2">
-        Children (${c.children_count})
-      </p>
+      <h2 class="text-xs font-semibold uppercase tracking-widest mb-2">
+        Inferred children (${esc(c.children_count)})
+      </h2>
       <div id="children-container">
         <button data-children-id="${esc(c.id)}" class="btn btn-sm btn-ghost border border-base-300">
           Show children
@@ -496,8 +549,92 @@ function renderConcept(c, panel) {
     </div>`;
   }
 
-  panel.innerHTML = html;
+  panel.innerHTML = html + `
+    <div id="size-estimates" class="text-xs mb-6">
+      <p class="font-semibold uppercase tracking-widest mb-1">Size estimates</p>
+      <p>Loading…</p>
+    </div>`;
+  renderOwl(c, panel.querySelector("#stated-owl"));
   bindConceptButtons(panel);
+}
+
+// Render the SDK tree in operand order. A complex left side need not name
+// the focal concept. Never infer links or nesting from the raw RF2 string.
+function owlNode(node, terms, focalId) {
+  const line = document.createElement("div");
+  if (node.operator) {
+    const args = document.createElement("div");
+    args.className = "owl-arguments";
+    for (const arg of node.arguments) args.append(owlNode(arg, terms, focalId));
+    line.append(`${node.operator}(`, args, ")");
+  } else if (node.id) {
+    line.textContent = `:${node.id}`;
+    const term = terms[node.id];
+    // Match the CLI's pipe-delimited display rules. The API retains all terms.
+    if (term && term.trim() && !/[|\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(term)) {
+      const label = document.createElement(node.id === focalId ? "span" : "button");
+      label.textContent = `|${term}|`;
+      if (node.id !== focalId) {
+        label.className = "link";
+        label.dataset.conceptId = node.id;
+      }
+      line.append(" ", label);
+    }
+  } else {
+    line.textContent = node.literal;
+  }
+  return line;
+}
+
+function renderOwl({ owl, id }, container) {
+  const title = document.createElement("strong");
+  title.textContent = "Stated OWL axioms";
+  if (!owl || owl.status === "unavailable") {
+    container.append(title, " Unavailable. Rebuild from a release containing OWLExpression with sct ndjson --refsets all, then sct sqlite.");
+    return;
+  }
+  if (owl.status !== "available" || !Array.isArray(owl.axioms)) {
+    container.append(title, " Could not read OWL data. Check the database or rebuild it with sct sqlite.");
+    return;
+  }
+  if (!owl.axioms.length) {
+    container.append(title, " No active axioms in this snapshot.");
+    return;
+  }
+
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  const unparsed = owl.axioms.filter(entry => entry.parse_error).length;
+  summary.append(title, ` ${owl.axioms.length} active`);
+  if (unparsed) summary.append(`, ${unparsed} unparsed`);
+  details.append(summary);
+  details.open = owlExpanded;
+  details.addEventListener("toggle", () => {
+    if (details.isConnected) owlExpanded = details.open;
+  });
+  for (const entry of owl.axioms) {
+    const member = document.createElement("div");
+    member.className = "owl-member";
+    const original = document.createElement("details");
+    original.className = "owl-original";
+    const caption = document.createElement("summary");
+    caption.textContent = "RF2 expression";
+    const source = document.createElement("pre");
+    source.className = "owl-source";
+    source.textContent = entry.owl_expression;
+    original.append(caption, `Member ${entry.id}`, source);
+    if (entry.axiom) {
+      const tree = owlNode(entry.axiom, owl.terms, id);
+      tree.className = "owl-tree";
+      member.append(tree);
+    } else {
+      member.append(`Unparsed member: ${entry.parse_error}`);
+      original.open = true;
+    }
+    member.append(original);
+    details.append(member);
+  }
+  container.append(details);
 }
 
 function bindConceptButtons(container) {
@@ -539,18 +676,21 @@ function goBack() {
 
 // ── Graph ──────────────────────────────────────────────────────────────────
 async function loadGraph(id) {
+  const request = conceptRequest;
   const container = document.getElementById("view-graph");
   if (graphSimulation) { graphSimulation.stop(); graphSimulation = null; }
   container.innerHTML = '<div class="flex justify-center pt-16"><span class="loading loading-spinner loading-md opacity-30"></span></div>';
 
   try {
     const data = await apiFetch(`/api/graph/${encodeURIComponent(id)}`);
+    if (request !== conceptRequest) return;
     if (data.error) {
       container.innerHTML = `<div class="text-center py-16 text-sm text-base-content/40">${esc(data.error)}</div>`;
       return;
     }
     renderGraph(data, container);
   } catch (e) {
+    if (request !== conceptRequest) return;
     container.innerHTML = `<div class="text-center py-16 text-sm text-error">${esc(e.message)}</div>`;
   }
 }

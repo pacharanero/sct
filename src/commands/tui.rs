@@ -8,7 +8,7 @@
 //!
 //! Requires the `tui` Cargo feature: `cargo build --features tui`
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::Parser;
 use crossterm::{
     event::{
@@ -25,12 +25,15 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
     Frame, Terminal,
 };
-use rusqlite::{params, Connection, OpenFlags};
-use serde_json::Value;
+use rusqlite::{params, Connection};
 use std::{io, path::PathBuf, time::Duration};
 
+use super::explorer::{concept_detail, open_db, ConceptDetail, StatedAxioms};
 use crate::commands::size::{estimate_sizes, fmt_bytes, SizeEstimate, DEFAULT_SAMPLE};
+use crate::format::single_line;
 use crate::humanize::{fmt_count, plural_count};
+use crate::owl::Node;
+use crate::sdk::{OwlDefinition, ParsedAxiom, SctError};
 
 #[derive(Parser, Debug)]
 pub struct Args {
@@ -42,12 +45,7 @@ pub struct Args {
 
 pub fn run(args: Args) -> Result<()> {
     let db_path = crate::paths::resolve_db(args.db.as_deref())?.path;
-    let conn = Connection::open_with_flags(
-        &db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .with_context(|| format!("opening database {}", db_path.display()))?;
-    conn.execute_batch("PRAGMA cache_size = -32768;")?;
+    let conn = open_db(&db_path)?;
     crate::ecl::warn_if_tct_unusable(&conn, "TUI transitive hierarchy navigation")?;
 
     let mut app = App::new(conn)?;
@@ -80,21 +78,6 @@ struct ConceptSummary {
     preferred_term: String,
 }
 
-#[derive(Clone)]
-struct Concept {
-    id: String,
-    fsn: String,
-    preferred_term: String,
-    synonyms: Vec<String>,
-    hierarchy: String,
-    hierarchy_path: Vec<String>,
-    parents: Vec<(String, String)>, // (id, fsn)
-    children_count: i64,
-    attributes: Vec<(String, Vec<(String, String)>)>, // (attr_name, [(id, fsn)])
-    subtree_size: u64,
-    size_estimate: Option<SizeEstimate>,
-}
-
 #[derive(PartialEq, Clone, Copy)]
 enum Focus {
     Hierarchy,
@@ -114,9 +97,12 @@ struct App {
     searching: bool,
     last_queried: String,
     // Detail panel
-    current_concept: Option<Concept>,
+    current_concept: Option<ConceptDetail>,
+    detail_error: Option<String>,
     detail_scroll: u16,
     show_size: bool,
+    size_estimate: Option<SizeEstimate>,
+    show_owl: bool,
     // Navigation
     history: Vec<String>,
     focus: Focus,
@@ -136,8 +122,11 @@ impl App {
             searching: false,
             last_queried: String::new(),
             current_concept: None,
+            detail_error: None,
             detail_scroll: 0,
             show_size: false,
+            size_estimate: None,
+            show_owl: false,
             history: Vec::new(),
             focus: Focus::Hierarchy,
             should_quit: false,
@@ -187,7 +176,7 @@ impl App {
         }
     }
 
-    fn load_concept(&mut self, id: String) {
+    fn select_concept(&mut self, id: &str) {
         if let Some(current) = &self.current_concept {
             if current.id != id {
                 if self.history.len() >= 20 {
@@ -196,23 +185,37 @@ impl App {
                 self.history.push(current.id.clone());
             }
         }
-        if let Ok(Some(c)) = fetch_concept(&self.conn, &id) {
-            let size_estimate = if self.show_size {
-                estimate_sizes(&self.conn, &id, DEFAULT_SAMPLE).ok()
-            } else {
+        self.load_concept(id);
+    }
+
+    fn load_concept(&mut self, id: &str) {
+        self.detail_scroll = 0;
+        self.detail_error = None;
+        self.current_concept = match concept_detail(&self.conn, id) {
+            Ok(Some(detail)) => Some(detail),
+            Ok(None) => {
+                self.detail_error = Some(format!("Concept {} not found.", single_line(id)));
                 None
-            };
-            self.current_concept = Some(Concept { size_estimate, ..c });
-            self.detail_scroll = 0;
-        }
+            }
+            Err(_) => {
+                self.detail_error = Some(format!("Could not read concept {}.", single_line(id)));
+                None
+            }
+        };
+        self.update_size();
+    }
+
+    fn update_size(&mut self) {
+        self.size_estimate = self
+            .current_concept
+            .as_ref()
+            .filter(|_| self.show_size)
+            .and_then(|c| estimate_sizes(&self.conn, &c.id, DEFAULT_SAMPLE).ok());
     }
 
     fn go_back(&mut self) {
         if let Some(id) = self.history.pop() {
-            if let Ok(Some(c)) = fetch_concept(&self.conn, &id) {
-                self.current_concept = Some(c);
-                self.detail_scroll = 0;
-            }
+            self.load_concept(&id);
         }
     }
 }
@@ -326,104 +329,6 @@ fn fetch_hierarchy_concepts(
     Ok(rows)
 }
 
-fn fetch_concept(conn: &Connection, id: &str) -> Result<Option<Concept>> {
-    let result = conn.query_row(
-        "SELECT id, fsn, preferred_term, synonyms, hierarchy, hierarchy_path, \
-                parents, children_count, attributes \
-         FROM concepts WHERE id = ?1",
-        params![id],
-        |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-                row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                row.get::<_, Option<String>>(6)?.unwrap_or_default(),
-                row.get::<_, i64>(7).unwrap_or(0),
-                row.get::<_, Option<String>>(8)?.unwrap_or_default(),
-            ))
-        },
-    );
-
-    match result {
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(e) => Err(e.into()),
-        Ok((
-            id,
-            fsn,
-            preferred_term,
-            syn_raw,
-            hier,
-            path_raw,
-            par_raw,
-            children_count,
-            attr_raw,
-        )) => {
-            let synonyms: Vec<String> = serde_json::from_str(&syn_raw).unwrap_or_default();
-            let hierarchy_path: Vec<String> = serde_json::from_str(&path_raw).unwrap_or_default();
-
-            let parents_val: Value = serde_json::from_str(&par_raw).unwrap_or(Value::Array(vec![]));
-            let parents: Vec<(String, String)> = parents_val
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| {
-                            Some((
-                                v["id"].as_str()?.to_string(),
-                                v["fsn"].as_str().unwrap_or("").to_string(),
-                            ))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            let attrs_val: Value =
-                serde_json::from_str(&attr_raw).unwrap_or(Value::Object(serde_json::Map::new()));
-            let attributes: Vec<(String, Vec<(String, String)>)> =
-                if let Some(obj) = attrs_val.as_object() {
-                    obj.iter()
-                        .map(|(k, v)| {
-                            let vals = v
-                                .as_array()
-                                .map(|arr| {
-                                    arr.iter()
-                                        .filter_map(|item| {
-                                            Some((
-                                                item["id"].as_str()?.to_string(),
-                                                item["fsn"].as_str().unwrap_or("").to_string(),
-                                            ))
-                                        })
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            (k.clone(), vals)
-                        })
-                        .collect()
-                } else {
-                    vec![]
-                };
-
-            let subtree_size = crate::commands::get_subtree_size(conn, &id).unwrap_or(0);
-
-            Ok(Some(Concept {
-                id,
-                fsn,
-                preferred_term,
-                synonyms,
-                hierarchy: hier,
-                hierarchy_path,
-                parents,
-                children_count,
-                attributes,
-                subtree_size,
-                size_estimate: None,
-            }))
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Event loop
 // ---------------------------------------------------------------------------
@@ -519,13 +424,14 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Down => match app.focus {
             Focus::Hierarchy => list_down(&mut app.hierarchy_state, app.hierarchies.len()),
             Focus::Search => list_down(&mut app.results_state, app.search_results.len()),
-            Focus::Detail => app.detail_scroll += 1,
+            Focus::Detail => app.detail_scroll = app.detail_scroll.saturating_add(1),
         },
+        KeyCode::Home if app.focus == Focus::Detail => app.detail_scroll = 0,
         KeyCode::PageUp if app.focus == Focus::Detail => {
             app.detail_scroll = app.detail_scroll.saturating_sub(10);
         }
         KeyCode::PageDown if app.focus == Focus::Detail => {
-            app.detail_scroll += 10;
+            app.detail_scroll = app.detail_scroll.saturating_add(10);
         }
 
         KeyCode::Enter => match app.focus {
@@ -540,7 +446,7 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
             Focus::Search => {
                 if let Some(i) = app.results_state.selected() {
                     if let Some(r) = app.search_results.get(i).cloned() {
-                        app.load_concept(r.id);
+                        app.select_concept(&r.id);
                         app.focus = Focus::Detail;
                     }
                 }
@@ -552,9 +458,13 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Char('h') => app.focus = Focus::Hierarchy,
         KeyCode::Char('s') => {
             app.show_size = !app.show_size;
-            if let Some(id) = app.current_concept.as_ref().map(|c| c.id.clone()) {
-                app.load_concept(id);
-            }
+            app.update_size();
+            app.detail_scroll = 0;
+        }
+        KeyCode::Char('o') if app.current_concept.is_some() => {
+            app.show_owl = !app.show_owl;
+            app.focus = Focus::Detail;
+            app.detail_scroll = 0;
         }
 
         _ => {}
@@ -608,7 +518,7 @@ fn render(frame: &mut Frame, app: &mut App) {
 
     // Title bar
     let title = Paragraph::new(
-        "  sct - SNOMED CT Explorer        [/] search  [Tab] switch panel  [s] size  [q] quit",
+        " sct - SNOMED CT Explorer  [/] search  [Tab] panels  [o] OWL  [s] size  [q] quit",
     )
     .style(Style::default().fg(Color::White).bg(NHS_BLUE));
     frame.render_widget(title, outer[0]);
@@ -630,9 +540,11 @@ fn render(frame: &mut Frame, app: &mut App) {
     render_detail(frame, app, main[1]);
 
     // Status bar
-    let status = Paragraph::new(
-        " [/] search  [↑↓] navigate  [Enter] select  [Tab] panels  [b] back  [s] size  [q] quit",
-    )
+    let status = Paragraph::new(if app.focus == Focus::Detail {
+        " [↑↓] scroll  [PgUp/PgDn] page  [Home] top  [o] stated OWL  [b] back  [q] quit"
+    } else {
+        " [/] search  [↑↓] navigate  [Enter] select  [Tab] panels  [b] back  [q] quit"
+    })
     .style(Style::default().fg(DIM).bg(Color::Rgb(20, 20, 30)));
     frame.render_widget(status, outer[2]);
 }
@@ -647,7 +559,7 @@ fn render_hierarchy(frame: &mut Frame, app: &mut App, area: Rect) {
     let items: Vec<ListItem> = app
         .hierarchies
         .iter()
-        .map(|(h, size)| ListItem::new(format!("  {} ({})", h, fmt_count(*size))))
+        .map(|(h, size)| ListItem::new(format!("  {} ({})", single_line(h), fmt_count(*size))))
         .collect();
 
     let list = List::new(items)
@@ -718,9 +630,15 @@ fn render_search(frame: &mut Frame, app: &mut App, area: Rect) {
         .map(|r| {
             ListItem::new(Line::from(vec![
                 Span::raw("  "),
-                Span::styled(r.preferred_term.clone(), Style::default().fg(Color::White)),
+                Span::styled(
+                    single_line(&r.preferred_term),
+                    Style::default().fg(Color::White),
+                ),
                 Span::raw(" "),
-                Span::styled(format!("[{}]", r.id), Style::default().fg(CYAN)),
+                Span::styled(
+                    format!("[{}]", single_line(&r.id)),
+                    Style::default().fg(CYAN),
+                ),
             ]))
         })
         .collect();
@@ -738,7 +656,108 @@ fn render_search(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_stateful_widget(list, parts[1], &mut app.results_state);
 }
 
-fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
+fn owl_summary(owl: &StatedAxioms) -> String {
+    match owl {
+        StatedAxioms::Unavailable => "unavailable".to_owned(),
+        StatedAxioms::ReadError => "read failed".to_owned(),
+        StatedAxioms::Available(definition) if definition.axioms.is_empty() => {
+            "no active axioms in this snapshot".to_owned()
+        }
+        StatedAxioms::Available(definition) => {
+            let unparsed = definition
+                .axioms
+                .iter()
+                .filter(|entry| matches!(entry.parsed, ParsedAxiom::Unparsed { .. }))
+                .count();
+            let mut count = plural_count(definition.axioms.len() as u64, "active axiom");
+            if unparsed != 0 {
+                count.push_str(&format!(", {unparsed} unparsed"));
+            }
+            count
+        }
+    }
+}
+
+/// Give every operand its own line. A pair of annotated SCTIDs can easily
+/// exceed the width of the detail pane, even on a wide terminal.
+fn owl_node(lines: &mut Vec<Line<'_>>, definition: &OwlDefinition, node: &Node, depth: usize) {
+    let indent = "  ".repeat(depth);
+    match node {
+        Node::Call {
+            operator,
+            arguments,
+        } => {
+            lines.push(Line::from(format!("{indent}{operator}(")));
+            for arg in arguments {
+                owl_node(lines, definition, arg, depth + 1);
+            }
+            lines.push(Line::from(format!("{indent})")));
+        }
+        Node::Concept { id } => {
+            let mut line = Line::styled(format!("{indent}:{id}"), Style::default().fg(CYAN));
+            if let Some(term) = definition.terms.get(id).filter(|t| crate::scg::is_term(t)) {
+                line.push_span(Span::styled(
+                    format!(" |{term}|"),
+                    Style::default().fg(Color::White),
+                ));
+            }
+            lines.push(line);
+        }
+        Node::Literal { literal } => lines.push(Line::from(format!("{indent}{literal}"))),
+    }
+}
+
+fn owl_lines(owl: &StatedAxioms, expanded: bool) -> Vec<Line<'_>> {
+    let mut lines = vec![Line::from(vec![
+        Span::styled(
+            "Stated OWL: ",
+            Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(owl_summary(owl)),
+        Span::styled(
+            if expanded { "  [o] hide" } else { "  [o] show" },
+            Style::default().fg(DIM),
+        ),
+    ])];
+    if !expanded {
+        return lines;
+    }
+    match owl {
+        StatedAxioms::Unavailable => lines.push(Line::from(SctError::OwlUnavailable.to_string())),
+        StatedAxioms::ReadError => lines.push(Line::from(
+            "Could not read the OWL data. Check the database or rebuild it with sct sqlite.",
+        )),
+        StatedAxioms::Available(definition) => {
+            if definition.axioms.is_empty() {
+                lines.push(Line::from("Inferred relationships can still be present."));
+            }
+            for (index, entry) in definition.axioms.iter().enumerate() {
+                if index > 0 {
+                    lines.push(Line::from(""));
+                }
+                match &entry.parsed {
+                    ParsedAxiom::Parsed { axiom } => {
+                        owl_node(&mut lines, definition, axiom.root(), 0);
+                    }
+                    ParsedAxiom::Unparsed { parse_error } => {
+                        lines.push(Line::styled(
+                            format!(
+                                "Unparsed member {}: {}",
+                                single_line(&entry.member.id),
+                                single_line(parse_error)
+                            ),
+                            Style::default().fg(YELLOW),
+                        ));
+                        lines.push(Line::from(single_line(&entry.member.owl_expression)));
+                    }
+                }
+            }
+        }
+    }
+    lines
+}
+
+fn render_detail(frame: &mut Frame, app: &App, area: Rect) {
     let focused = app.focus == Focus::Detail;
     let block = Block::default()
         .title(" CONCEPT DETAIL ")
@@ -750,35 +769,23 @@ fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let concept = match &app.current_concept {
         None => {
-            let hint = Paragraph::new(
+            let hint = Paragraph::new(app.detail_error.as_deref().unwrap_or(
                 "\n  Select a concept from the results panel.\n\n  \
                  [/] to search  ·  select a hierarchy on the left to browse",
-            )
+            ))
             .style(Style::default().fg(DIM))
             .wrap(Wrap { trim: false });
             frame.render_widget(hint, inner);
             return;
         }
-        Some(c) => c.clone(),
+        Some(c) => c,
     };
 
     let width = inner.width as usize;
     let rule = "─".repeat(width.min(60));
-    let size_line = if app.show_size {
-        concept.size_estimate.as_ref().map(|size| {
-            format!(
-                "NDJSON {}  ·  SQLite {}",
-                fmt_bytes(size.ndjson_total),
-                fmt_bytes(size.sqlite_total)
-            )
-        })
-    } else {
-        None
-    };
-
     let mut lines: Vec<Line> = vec![
         Line::from(Span::styled(
-            concept.preferred_term.clone(),
+            single_line(&concept.preferred_term),
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
@@ -788,17 +795,20 @@ fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
         Line::from(vec![
             Span::styled("SCTID:     ", Style::default().fg(DIM)),
             Span::styled(
-                concept.id.clone(),
+                single_line(&concept.id),
                 Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
             ),
         ]),
         Line::from(vec![
             Span::styled("FSN:       ", Style::default().fg(DIM)),
-            Span::raw(concept.fsn.clone()),
+            Span::raw(single_line(&concept.fsn)),
         ]),
         Line::from(vec![
             Span::styled("Hierarchy: ", Style::default().fg(DIM)),
-            Span::styled(concept.hierarchy.clone(), Style::default().fg(YELLOW)),
+            Span::styled(
+                single_line(concept.hierarchy.as_deref().unwrap_or_default()),
+                Style::default().fg(YELLOW),
+            ),
         ]),
         Line::from(vec![
             Span::styled("Children:  ", Style::default().fg(DIM)),
@@ -806,21 +816,27 @@ fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
         ]),
         Line::from(vec![
             Span::styled("Subtree:   ", Style::default().fg(DIM)),
-            Span::raw(plural_count(
-                concept.subtree_size.saturating_sub(1),
-                "descendant",
-            )),
+            Span::raw(
+                concept
+                    .descendants_count
+                    .map(|n| plural_count(n, "descendant"))
+                    .unwrap_or_else(|| "unavailable".to_owned()),
+            ),
         ]),
-        if let Some(size) = size_line {
-            Line::from(vec![
-                Span::styled("Size:      ", Style::default().fg(DIM)),
-                Span::raw(size),
-            ])
-        } else {
-            Line::from("")
-        },
-        Line::from(""),
     ];
+    if let Some(size) = &app.size_estimate {
+        lines.push(Line::from(vec![
+            Span::styled("Size:      ", Style::default().fg(DIM)),
+            Span::raw(format!(
+                "NDJSON {}  ·  SQLite {}",
+                fmt_bytes(size.ndjson_total),
+                fmt_bytes(size.sqlite_total)
+            )),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.extend(owl_lines(&concept.owl, app.show_owl));
+    lines.push(Line::from(""));
 
     if !concept.synonyms.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -834,7 +850,7 @@ fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
         for s in &concept.synonyms {
             lines.push(Line::from(vec![
                 Span::styled("  • ", Style::default().fg(DIM)),
-                Span::styled(s.clone(), Style::default().fg(YELLOW)),
+                Span::styled(single_line(s), Style::default().fg(YELLOW)),
             ]));
         }
         lines.push(Line::from(""));
@@ -856,7 +872,7 @@ fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
             lines.push(Line::from(vec![
                 Span::styled(format!("{}{}", indent, connector), Style::default().fg(DIM)),
                 Span::styled(
-                    item.clone(),
+                    single_line(item),
                     if i == last {
                         Style::default()
                             .fg(Color::White)
@@ -872,19 +888,22 @@ fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
 
     if !concept.parents.is_empty() {
         lines.push(Line::from(Span::styled(
-            "PARENTS",
+            "INFERRED PARENTS",
             Style::default().fg(DIM).add_modifier(Modifier::BOLD),
         )));
         lines.push(Line::from(Span::styled(
             "────────────────────",
             Style::default().fg(DIM),
         )));
-        for (id, fsn) in &concept.parents {
+        for parent in &concept.parents {
             lines.push(Line::from(vec![
                 Span::raw("  "),
-                Span::raw(fsn.clone()),
+                Span::raw(single_line(&parent.fsn)),
                 Span::raw("  "),
-                Span::styled(format!("[{}]", id), Style::default().fg(CYAN)),
+                Span::styled(
+                    format!("[{}]", single_line(&parent.id)),
+                    Style::default().fg(CYAN),
+                ),
             ]));
         }
         lines.push(Line::from(""));
@@ -892,7 +911,7 @@ fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
 
     if !concept.attributes.is_empty() {
         lines.push(Line::from(Span::styled(
-            "ATTRIBUTES",
+            "INFERRED ATTRIBUTES",
             Style::default().fg(DIM).add_modifier(Modifier::BOLD),
         )));
         lines.push(Line::from(Span::styled(
@@ -900,13 +919,16 @@ fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
             Style::default().fg(DIM),
         )));
         for (attr_name, values) in &concept.attributes {
-            let label = attr_name.replace('_', " ");
-            for (id, fsn) in values {
+            let label = single_line(attr_name).replace('_', " ");
+            for value in values {
                 lines.push(Line::from(vec![
                     Span::styled(format!("  {}: ", label), Style::default().fg(DIM)),
-                    Span::raw(fsn.clone()),
+                    Span::raw(single_line(&value.fsn)),
                     Span::raw("  "),
-                    Span::styled(format!("[{}]", id), Style::default().fg(CYAN)),
+                    Span::styled(
+                        format!("[{}]", single_line(&value.id)),
+                        Style::default().fg(CYAN),
+                    ),
                 ]));
             }
         }
@@ -916,4 +938,110 @@ fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
         .scroll((app.detail_scroll, 0))
         .wrap(Wrap { trim: false });
     frame.render_widget(para, inner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::{explorer::fixture, ndjson::RefsetMode};
+    use ratatui::backend::TestBackend;
+
+    fn screen(app: &mut App) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(150, 55)).unwrap();
+        let frame = terminal.draw(|frame| render(frame, app)).unwrap();
+        frame
+            .buffer
+            .content()
+            .chunks(150)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn stated_owl_follows_selection_and_back_without_changing_search() {
+        let (_dir, db) = fixture(RefsetMode::All);
+        let mut app = App::new(open_db(&db).unwrap()).unwrap();
+        for ch in "/myocardial".chars() {
+            handle_key(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+        }
+        assert_eq!(app.search_query, "myocardial");
+        assert!(!app.show_owl);
+        handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let folded = screen(&mut app);
+        assert!(folded.contains("Stated OWL: 1 active axiom"));
+        assert!(!folded.contains("SubClassOf"));
+        handle_key(&mut app, KeyCode::Char('o'), KeyModifiers::NONE);
+        let expanded = screen(&mut app);
+        for expected in [
+            "SubClassOf(",
+            ":22298006 |Myocardial infarction|",
+            ":609096000",
+            ":363698007 |Finding site|",
+            "INFERRED PARENTS",
+            "INFERRED ATTRIBUTES",
+        ] {
+            assert!(expanded.contains(expected), "{expected}");
+        }
+        handle_key(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+        assert!(app.detail_scroll > 0);
+        handle_key(&mut app, KeyCode::Home, KeyModifiers::NONE);
+        assert_eq!(screen(&mut app), expanded);
+        handle_key(&mut app, KeyCode::Char('o'), KeyModifiers::NONE);
+        assert_eq!(screen(&mut app), folded);
+        handle_key(&mut app, KeyCode::Char('o'), KeyModifiers::NONE);
+        handle_key(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+        app.select_concept("73211009");
+        let empty = screen(&mut app);
+        assert!(empty.contains("no active axioms in this snapshot"));
+        assert!(!empty.contains("SubClassOf"));
+        app.select_concept("46635009");
+        assert!(screen(&mut app).contains(":46635009 |Type 1 diabetes mellitus|"));
+        for _ in 0..2 {
+            handle_key(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+        }
+        assert_eq!(screen(&mut app), expanded);
+        app.select_concept("99999999");
+        let missing = screen(&mut app);
+        assert!(missing.contains("not found"));
+        assert!(!missing.contains("SubClassOf"));
+    }
+
+    #[test]
+    fn terminal_distinguishes_missing_and_unparsed_owl() {
+        let (_dir, db) = fixture(RefsetMode::Simple);
+        let mut app = App::new(open_db(&db).unwrap()).unwrap();
+        app.select_concept("22298006");
+        handle_key(&mut app, KeyCode::Char('o'), KeyModifiers::NONE);
+        let unavailable = screen(&mut app);
+        assert!(unavailable.contains("Stated OWL: unavailable"));
+        assert!(unavailable.contains("--refsets all"));
+        assert!(unavailable.contains("INFERRED ATTRIBUTES"));
+        assert!(!unavailable.contains("no active axioms"));
+
+        let (_dir, db) = fixture(RefsetMode::All);
+        let writer = Connection::open(&db).unwrap();
+        writer.execute(
+            "UPDATE owl_expression_members SET active = 1, id = ?1, owl_expression = ?2 WHERE active = 0",
+            ["invalid\nid", "Unsupported(\n\u{1b}[31m)"],
+        ).unwrap();
+        let mut app = App::new(open_db(&db).unwrap()).unwrap();
+        app.select_concept("22298006");
+        handle_key(&mut app, KeyCode::Char('o'), KeyModifiers::NONE);
+        let mixed = screen(&mut app);
+        assert!(mixed.contains("2 active axioms, 1 unparsed"));
+        assert!(mixed.contains("SubClassOf("));
+        assert!(mixed.contains("Unparsed member invalid id: OWL error"));
+        assert!(mixed.contains("Unsupported(  [31m)"));
+        assert!(!mixed.contains('\u{1b}'));
+        writer
+            .execute("DROP TABLE owl_expression_members", [])
+            .unwrap();
+        app.select_concept("22298006");
+        let failed = screen(&mut app);
+        assert!(failed.contains("Could not read the OWL data"));
+        assert!(!failed.contains("SubClassOf"));
+        assert!(failed.contains("INFERRED ATTRIBUTES"));
+    }
 }
