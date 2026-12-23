@@ -151,6 +151,8 @@ Extended Maps also feed the query-oriented `crossmaps` projection. This is what
 [spec/cross-terminology-mapping.md](https://github.com/pacharanero/sct/blob/main/spec/cross-terminology-mapping.md)
 for the full picture.
 
+`--refsets all` also reads `sct2_sRefset_OWLExpression*Snapshot*.txt` into a separate `.owl.ndjson` companion. [`sct lookup --owl`](commands/lookup.md#stated-owl-axioms) shows the active stated axioms alongside the inferred relationships.
+
 ---
 
 ## Read v2 (Read Codes)

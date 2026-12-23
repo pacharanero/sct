@@ -20,6 +20,9 @@ use crate::provenance;
 use crate::schema::ConceptRef;
 use crate::schema::SCHEMA_VERSION;
 
+mod owl;
+pub use owl::{OwlDefinition, ParsedAxiom, StatedAxiom};
+
 pub use crate::codelist::{
     Author, CodelistFile, ConceptLine, EffectiveMember, FrontMatter, IncludeRef, MemberSource,
     SignoffValue, Warning,
@@ -737,6 +740,8 @@ pub enum SctError {
     ConceptNotFound {
         id: String,
     },
+    /// The database has no verified OWLExpression companion.
+    OwlUnavailable,
     Index {
         path: PathBuf,
         source: Box<dyn Error + Send + Sync>,
@@ -794,6 +799,11 @@ impl fmt::Display for SctError {
             }
             Self::InvalidSctid { value, .. } => write!(f, "invalid SCTID {value:?}"),
             Self::ConceptNotFound { id } => write!(f, "SNOMED CT concept {id} was not found"),
+            Self::OwlUnavailable => write!(
+                f,
+                "OWL expressions unavailable. Rebuild from an RF2 Snapshot containing \
+                 OWLExpression with `sct ndjson --refsets all` then `sct sqlite`."
+            ),
             Self::Index { path, .. } => write!(f, "failed to open FST index {}", path.display()),
             Self::IndexProvenanceMismatch {
                 database_release,
@@ -838,7 +848,7 @@ impl Error for SctError {
             Self::InvalidData { source, .. } => Some(source),
             Self::UnsupportedTerminology { .. } => None,
             Self::InvalidSctid { source, .. } => Some(source),
-            Self::ConceptNotFound { .. } => None,
+            Self::ConceptNotFound { .. } | Self::OwlUnavailable => None,
             Self::Index { source, .. } => Some(source.as_ref()),
             Self::IndexProvenanceMismatch { .. }
             | Self::IndexProvenanceMissing { .. }

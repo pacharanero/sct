@@ -9,7 +9,7 @@ cargo add sct-rs --no-default-features
 Use the [installed CLI](../index.md#install) to create a database from terminology content you are entitled to use. Replace `release.zip` with the path to your RF2 ZIP:
 
 ```sh
-sct ndjson --rf2 release.zip --output snomed.ndjson
+sct ndjson --rf2 release.zip --refsets all --output snomed.ndjson
 sct sqlite --ndjson snomed.ndjson --output snomed.db
 ```
 
@@ -67,7 +67,31 @@ The repository also contains a runnable example:
 cargo run --example sdk-basics --no-default-features -- /path/to/snomed.db [/path/to/snomed.fst]
 ```
 
-`tests/downstream-sdk/` is an isolated consumer crate used to prove that the documented lookup, search, ECL, SCG, hierarchy, subsumption and mapping API compiles without default features.
+`tests/downstream-sdk/` is an isolated consumer crate used to prove that the documented lookup, search, ECL, SCG, OWL, hierarchy, subsumption and mapping API compiles without default features.
+
+## Stated OWL axioms
+
+For a release with an OWLExpression Snapshot, build with `--refsets all` as above. `concept_with_owl` reads the concept and its [stated axioms](../commands/lookup.md#stated-owl-axioms) in one SQLite transaction. `Ok(None)` means the concept is absent. `SctError::OwlUnavailable` means the database lacks verified OWL data. An empty `definition.axioms` means the loaded Snapshot has no active axioms for this concept.
+
+```rust
+use sct_rs::sdk::{ParsedAxiom, Snomed};
+
+# fn example() -> Result<(), Box<dyn std::error::Error>> {
+let snomed = Snomed::open("snomed.db")?;
+if let Some((concept, definition)) = snomed.concept_with_owl("22298006")? {
+    println!("{}", concept.preferred_term);
+    for entry in definition.axioms {
+        match entry.parsed {
+            ParsedAxiom::Parsed { axiom } => println!("{}", axiom.pretty_with_terms(&definition.terms)),
+            ParsedAxiom::Unparsed { parse_error } => eprintln!("{}: {parse_error}", entry.member.id),
+        }
+    }
+}
+# Ok(())
+# }
+```
+
+`entry.member.owl_expression` holds the original text in both cases. To parse one expression offline, use `sct_rs::owl::parse("SubClassOf(:404684003 :138875005)")`. `Axiom::pretty()` outputs functional syntax. The annotated display adds labels outside OWL syntax.
 
 ## Compositional Grammar
 

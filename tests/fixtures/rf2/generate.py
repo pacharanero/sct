@@ -36,7 +36,8 @@ Features covered: active filtering, FSN/PT/synonyms, semantic tags, GB vs US
 dialect selection, IS-A hierarchy (descendants/ancestors/children/tct), typed
 attribute relationships with groups (ECL refinement), simple refset membership
 (ECL ^ and `sct refset`), CTV3 reverse map (`sct lookup`), payload-bearing map
-refsets, Attribute Value inactivation indicators, and historical associations.
+refsets, Attribute Value inactivation indicators, historical associations and
+stated OWL axioms.
 """
 
 import os
@@ -246,6 +247,10 @@ def main():
     lang_rows.append((US, us_desc, PREFERRED))
     relationship_rows.append((dcid, dparent, "0", ISA))
 
+    # Metadata-only concepts used as ECL association operands.
+    for refset in (REPLACED_BY, SAME_AS):
+        concept_rows.append((refset, 1, MODULE, PRIMITIVE))
+
     # Attribute relationships
     for (src, typ, dest, group) in ATTRIBUTES:
         relationship_rows.append((src, dest, group, typ))
@@ -382,12 +387,31 @@ def main():
         assoc_out,
     )
 
+    # Invented stated axioms. MI has one role group containing both restrictions.
+    owl = [
+        (1, "733073007", "22298006",
+         "SubClassOf(:22298006 ObjectIntersectionOf(:404684003 "
+         "ObjectSomeValuesFrom(:609096000 ObjectIntersectionOf("
+         "ObjectSomeValuesFrom(:363698007 :74281007) "
+         "ObjectSomeValuesFrom(:116676008 :55641003)))))"),
+        (0, "733073007", "22298006", "SubClassOf(:22298006 :404684003)"),
+        (1, "733073007", "46635009", "SubClassOf(:46635009 :73211009)"),
+        (1, "762103008", "734146004", "Prefix(:=<http://snomed.info/id/>)"),
+    ]
+    write_tsv(
+        os.path.join(term_dir, "sct2_sRefset_OWLExpressionSnapshot_SYN_20260101.txt"),
+        ["id", "effectiveTime", "active", "moduleId", "refsetId",
+         "referencedComponentId", "owlExpression"],
+        [(f"30000000-0000-4000-8000-{i:012d}", ET, active, MODULE, refset, cid, expression)
+         for i, (active, refset, cid, expression) in enumerate(owl, start=1)],
+    )
+
     print(f"Wrote synthetic RF2 snapshot under {root}")
     print(f"  {len(concept_rows)} concepts, {len(description_rows)} descriptions, "
            f"{len(relationship_rows)} relationships, {len(lang_out)} language rows, "
            f"{len(map_out)} CTV3 maps, {len(refset_out)} simple refset members, "
            f"{len(em_out) + len(em_category_out)} extended maps, {len(complex_out)} complex maps, "
-           f"{len(attribute_value_out)} attribute values")
+           f"{len(attribute_value_out)} attribute values, {len(owl)} OWL expressions")
 
 
 if __name__ == "__main__":

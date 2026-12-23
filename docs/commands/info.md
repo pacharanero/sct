@@ -2,7 +2,7 @@
 
 Inspect any file produced by `sct` and print a summary - without needing to open a database or write a query.
 
-Accepts concept `.ndjson`, payload `.refsets.ndjson`, `.db`, and `.arrow` files.
+Accepts concept `.ndjson`, payload `.refsets.ndjson`, `.owl.ndjson`, `.db` and `.arrow` files.
 
 ---
 
@@ -12,7 +12,7 @@ Accepts concept `.ndjson`, payload `.refsets.ndjson`, `.db`, and `.arrow` files.
 sct info <FILE> [--format text|json|yaml]
 ```
 
-`--format` (`-f`) defaults to `text`. Use `json` or `yaml` for scripts and agents - the field names below (`concept_count`, `hierarchies`, `tct_row_count`, etc.) are stable across all three file types where they apply.
+`--format` (`-f`) defaults to `text`. Use `json` or `yaml` for scripts and agents.
 
 ---
 
@@ -21,6 +21,7 @@ sct info <FILE> [--format text|json|yaml]
 ```bash
 sct info snomed-uk-20260311.ndjson
 sct info snomed-uk-20260311.refsets.ndjson
+sct info snomed-uk-20260311.owl.ndjson
 sct info snomed.db
 sct info snomed-embeddings.arrow
 sct info snomed.db --format json | jq .tct_row_count
@@ -74,6 +75,10 @@ Records:          1,234,567
 ```
 
 Reports the companion schema version and record-family counts, then identifies the exact concept artefact provenance to which the stream is bound. Invalid headers, malformed records, or content-fingerprint mismatches fail rather than reporting a partial summary.
+
+### `.owl.ndjson`
+
+Reports `record_count` for all OWL expression members, `active_axiom_count` for active members of `733073007`, and `unparsed_active_axiom_count` for the subset that failed parsing or the referenced concept check. The `content_fingerprint` is computed from the file. [`sct sqlite`](sqlite.md) checks it against the main header during import.
 
 ### `.db`
 

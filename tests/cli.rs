@@ -835,6 +835,197 @@ fn lookup_text_shows_real_terms_for_parents_and_attributes() {
 }
 
 #[test]
+fn lookup_owl_keeps_stated_groups_separate_from_inferred_attributes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = build_history_db(tmp.path());
+    let baseline = Snapshot::delete_mode(&db);
+    let read = |format: &str| {
+        let output = sct()
+            .args([
+                "lookup",
+                "22298006",
+                "--owl",
+                "--provenance",
+                "--format",
+                format,
+                "--db",
+            ])
+            .arg(&db)
+            .assert()
+            .success()
+            .stderr("");
+        String::from_utf8(output.get_output().stdout.clone()).unwrap()
+    };
+    let text = read("text");
+    assert!(text.contains("Inferred attributes:"));
+    assert!(text.contains("Stated OWL axioms"));
+    assert!(text.contains(
+        "ObjectSomeValuesFrom(:363698007 |Finding site| :74281007 |Myocardium structure|)"
+    ));
+    assert_eq!(text.matches("SubClassOf(").count(), 1);
+    let json: serde_json::Value = serde_json::from_str(&read("json")).unwrap();
+    let yaml: serde_json::Value = noyalib::from_str(&read("yaml")).unwrap();
+    assert_eq!(json, yaml);
+    assert_eq!(json["preferred_term"], "Myocardial infarction");
+    assert_eq!(json["attributes"]["finding_site"][0]["id"], "74281007");
+    let owl = &json["owl"];
+    assert_eq!(owl["terms"]["363698007"], "Finding site");
+    assert!(owl["terms"].get("609096000").is_none());
+    assert_eq!(owl["axioms"].as_array().unwrap().len(), 1);
+    let row = &owl["axioms"][0];
+    assert_eq!(row["refset_id"], "733073007");
+    assert_eq!(row["referenced_component_id"], "22298006");
+    assert_eq!(row["active"], true);
+    assert_eq!(row["axiom"]["operator"], "SubClassOf");
+    let group = &row["axiom"]["arguments"][1]["arguments"][1];
+    assert_eq!(group["operator"], "ObjectSomeValuesFrom");
+    assert_eq!(group["arguments"][0]["id"], "609096000");
+    let restrictions = &group["arguments"][1];
+    assert_eq!(restrictions["operator"], "ObjectIntersectionOf");
+    assert_eq!(
+        restrictions["arguments"][0]["arguments"][1]["id"],
+        "74281007"
+    );
+    assert_eq!(
+        restrictions["arguments"][1]["arguments"][1]["id"],
+        "55641003"
+    );
+    let path = tmp.path().join("fixture.owl.ndjson");
+    let raw = std::fs::read_to_string(&path).unwrap();
+    let first: serde_json::Value = serde_json::from_str(raw.lines().next().unwrap()).unwrap();
+    assert_eq!(row["owl_expression"], first["owl_expression"]);
+    let output = sct()
+        .arg("info")
+        .arg(&path)
+        .args(["-f", "json"])
+        .assert()
+        .success();
+    let info: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(info["record_count"], 4);
+    assert_eq!(info["active_axiom_count"], 2);
+    assert_eq!(info["unparsed_active_axiom_count"], 0);
+    let manifest = json["_provenance"]["companions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["kind"] == "owl_expressions")
+        .unwrap();
+    assert_eq!(manifest["content_fingerprint"], info["content_fingerprint"]);
+    baseline.assert_unchanged("lookup --owl and info");
+}
+
+#[test]
+fn info_owl_recognises_old_concept_files_and_counts_unparsed_members() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("legacy.owl.ndjson");
+    let info = || -> serde_json::Value {
+        let output = sct()
+            .arg("info")
+            .arg(&path)
+            .args(["-f", "json"])
+            .assert()
+            .success();
+        serde_json::from_slice(&output.get_output().stdout).unwrap()
+    };
+    let main = build_ndjson(tmp.path());
+    std::fs::copy(&main, &path).unwrap();
+    assert_eq!(info()["format"], "ndjson");
+
+    build_history_db(tmp.path());
+    let raw = std::fs::read_to_string(tmp.path().join("fixture.owl.ndjson")).unwrap();
+    std::fs::write(
+        &path,
+        raw.replace("SubClassOf(:22298006", "Unknown(:22298006"),
+    )
+    .unwrap();
+    let summary = info();
+    assert_eq!(summary["active_axiom_count"], 2);
+    assert_eq!(summary["unparsed_active_axiom_count"], 1);
+    std::fs::write(&path, "").unwrap();
+    assert_eq!(info()["record_count"], 0);
+}
+
+#[test]
+fn lookup_owl_distinguishes_empty_unavailable_and_unparsed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = build_history_db(tmp.path());
+    sct()
+        .args(["lookup", "195967001", "--owl", "--db"])
+        .arg(&db)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("no active members"));
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let raw = "Unsupported(:22298006)\nInjected\u{1b}line";
+    conn.execute(
+        "UPDATE owl_expression_members SET owl_expression = ?1
+         WHERE referenced_component_id = '22298006'",
+        [raw],
+    )
+    .unwrap();
+    drop(conn);
+    sct()
+        .args(["lookup", "22298006", "--owl", "--db"])
+        .arg(&db)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Unparsed member"))
+        .stdout(predicate::str::contains(
+            "Unsupported(:22298006) Injected line",
+        ));
+    for format in ["json", "yaml"] {
+        let output = sct()
+            .args(["lookup", "22298006", "--owl", "-f", format, "--db"])
+            .arg(&db)
+            .assert()
+            .success();
+        let stdout = std::str::from_utf8(&output.get_output().stdout).unwrap();
+        let data: serde_json::Value = match format {
+            "json" => serde_json::from_str(stdout).unwrap(),
+            _ => noyalib::from_str(stdout).unwrap(),
+        };
+        let entry = &data["owl"]["axioms"][0];
+        assert_eq!(entry["owl_expression"], raw);
+        assert!(entry["parse_error"].is_string());
+        assert!(entry.get("axiom").is_none());
+    }
+
+    // An older builder could propagate the companion descriptor but never
+    // load the records. A default build has neither.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("DELETE FROM metadata WHERE key = 'owl_fingerprint'", [])
+        .unwrap();
+    let simple = tempfile::tempdir().unwrap();
+    for path in [&db, &build_db(simple.path())] {
+        sct()
+            .args(["lookup", "22298006", "--owl", "--db"])
+            .arg(path)
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(predicate::str::contains("--refsets all"));
+        sct()
+            .args(["lookup", "22298006", "-f", "json", "--db"])
+            .arg(path)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("\"owl\"").not());
+    }
+    for args in [vec!["-"], vec!["X200"], vec!["22298006", "--ids"]] {
+        sct()
+            .args(["lookup", "--owl"])
+            .args(args)
+            .arg("--db")
+            .arg(&db)
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(predicate::str::contains("--owl"));
+    }
+}
+
+#[test]
 fn lookup_missing_sctid_fails() {
     let tmp = tempfile::tempdir().unwrap();
     let db = build_db(tmp.path());

@@ -14,7 +14,7 @@
 
 - [~] `R14` Get clinical review of `kidney-disease` and test the [opt-in exact preference](commands/bench.md#exact-preferred-term-controls-r14r15) on independent queries before changing defaults. Check [final-word prefix coverage](commands/fst.md#final-word-prefix-coverage-r14) on further editions. Evaluate clinical and frequency-aware ranking, hierarchy and semantic-tag filters before promoting [hybrid search](../docs/commands/search.md) from experimental.
 - [~] `R15` Compare full-release synonym pooling and clinical models against the [four-profile baseline](commands/bench.md#four-embedding-profiles-r15). Validate on independently reviewed clinical queries and measure peak memory, build cost, scan time and index growth before changing defaults.
-- [~] `R28` Parse and pretty-print RF2 OWL axioms and show logical definitions in concept views.
+- [~] `R28` Extend [stated OWL definitions](owl.md) to interactive concept views. Keep inferred relationships separate and distinguish unavailable data, empty results and unparsed members.
 - [ ] `R33` Parse and diagram MRCM domain, attribute and range constraints for authoring and post-coordination checks.
 - [ ] `R13` Design codelist v2 for native codes from multiple systems. Specify migration, validation and FHIR export while preserving v1 and `--include-maps` ([Q4](queries.md#q4)). RF2 exchange is a separate decision ([Q17](queries.md#q17)).
 - [~] `R16` Scope the next FHIR R5 addition against a consumer need ([Q5](queries.md#q5)). Defer national syndication.

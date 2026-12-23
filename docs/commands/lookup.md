@@ -17,7 +17,7 @@ sct lookup 22298006 --db snomed.db
 Command syntax:
 
 ``` { .text .no-copy }
-sct lookup <CODE|-> [--db <FILE>] [-f text|json|yaml]
+sct lookup <CODE|-> [--db <FILE>] [--owl] [-f text|json|yaml]
 ```
 
 ## Options
@@ -28,11 +28,43 @@ sct lookup <CODE|-> [--db <FILE>] [-f text|json|yaml]
 | `--db <FILE>` | discovered (see [Path resolution](../path-resolution.md)) | SQLite database produced by `sct sqlite`. |
 | `-f, --format <FMT>` | `text` | Output format: `text` (human), `json`, or `yaml`. (`--json` is a deprecated alias for `--format json`.) |
 | `--ids` | off | Emit only the resolved SCTID(s), newline-delimited, for piping. With a CTV3 code, prints the mapped SNOMED concept id(s). Mutually exclusive with an explicit `--format`. |
+| `--owl` | off | Show active stated OWL axioms alongside inferred relationships. Accepts one numeric SCTID. Incompatible with `--ids`, CTV3 codes and stdin batches. |
 | `--provenance` / `--no-provenance` | auto | Show or hide the release provenance footer (default: on for an interactive terminal). |
 
 **Exit codes:** an unresolved `<CODE>` (unknown SCTID, or a CTV3 code with no mapping) writes a hint to stderr and exits `1`, so `sct lookup` fails loudly in scripts instead of succeeding with no output. Stdin batches are fail-closed: every input is resolved before stdout is written, so one invalid code exits `1` with empty stdout rather than leaving a partial result.
 
 **Check-digit validation:** every SCTID's final digit is a check digit (the Verhoeff algorithm). A numeric `<CODE>` that fails this check but is otherwise not found gets a note appended to the error, flagging a likely typo. Set `strict_sctid_checksum = true` under `[lookup]` in `config.toml` (see [Path resolution](../path-resolution.md)) to reject such codes outright, before querying the database.
+
+## Stated OWL axioms
+
+SNOMED CT authors state logical definitions as OWL axioms. A classifier uses the ontology to infer relationships, including parents that an author may never have named explicitly. `--owl` lets you compare both views in the same release.
+
+Build from a Snapshot containing `OWLExpression` files. Give the build a fresh name if you want to keep an existing database:
+
+```bash
+sct ndjson --rf2 release.zip --refsets all -o definitions.ndjson
+sct sqlite --ndjson definitions.ndjson -o definitions.db
+sct lookup 22298006 --owl --db definitions.db
+```
+
+For example, the project's synthetic fixture shows these two restrictions inside one role group:
+
+```text
+ObjectSomeValuesFrom(:363698007 |Finding site| :74281007 |Myocardium structure|)
+ObjectSomeValuesFrom(:116676008 |Associated morphology| :55641003 |Infarct|)
+```
+
+`ObjectSomeValuesFrom` says that at least one value of the attribute belongs to the named class. `ObjectIntersectionOf` requires all the enclosed conditions. Inside a `:609096000` role group, the site and morphology describe the same part of the finding. Look at the outer operator too: `SubClassOf(A B)` says every A is a B, while `EquivalentClasses(A B)` also says every B is an A. Read the operands in order: a complex expression can appear on the left.
+
+The `|terms|` are display labels from the database. Missing or unsafe labels leave the identifier visible. To extract the original OWL functional syntax, use:
+
+```bash
+sct lookup 22298006 --owl --db definitions.db -f json | jq -r '.owl.axioms[].owl_expression'
+```
+
+JSON and YAML add `owl.terms` and `owl.axioms`. Each member includes its RF2 fields and either an `axiom` tree or a `parse_error`. An empty array means the loaded Snapshot has no active axiom for this concept. A database without imported OWL data gives a rebuild hint and exits with no result. Ordinary lookup still works.
+
+`sct` reads the relationships supplied in the release. It does no classification or clinical validation. See the [SNOMED CT OWL Guide](https://docs.snomed.org/snomed-ct-specifications/snomed-ct-owl-reference-set-specification) and the [supported syntax](https://github.com/pacharanero/sct/blob/main/spec/owl.md).
 
 ## Inactive concepts
 

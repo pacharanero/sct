@@ -6,6 +6,7 @@
 //! Supports:
 //!   .ndjson          - concept count, schema_version, hierarchy breakdown, source date
 //!   .refsets.ndjson  - payload-refset counts, schema version, and source binding
+//!   .owl.ndjson      - expression count, active axiom count and fingerprint
 //!   .db              - concept count, schema_version, FTS row count, file size
 //!   .arrow           - embedding count, embedding dimension, file size
 
@@ -63,11 +64,19 @@ fn info_ndjson(path: &Path, format: OutputFormat) -> Result<()> {
     if path.to_string_lossy().ends_with(".refsets.ndjson") {
         return info_refset_ndjson(path, format);
     }
-
     let file = std::fs::File::open(path)
         .with_context(|| format!("opening {}", single_line(&path.to_string_lossy())))?;
     let file_size = file.metadata()?.len();
-    let reader = BufReader::new(file);
+    let mut lines = BufReader::new(file).lines().peekable();
+    if path.to_string_lossy().ends_with(".owl.ndjson") {
+        // Earlier versions allowed this suffix for a concept artefact.
+        let main = matches!(lines.peek(), Some(Ok(line)) if
+            provenance::try_parse_ndjson_line(line).is_some() ||
+            serde_json::from_str::<ConceptRecord>(line).is_ok());
+        if !main {
+            return info_owl_ndjson(path, format, lines);
+        }
+    }
 
     let mut count: u64 = 0;
     let mut inactive_count: u64 = 0;
@@ -75,7 +84,7 @@ fn info_ndjson(path: &Path, format: OutputFormat) -> Result<()> {
     let mut hierarchy_counts: BTreeMap<String, u64> = BTreeMap::new();
     let mut prov: Option<provenance::Provenance> = None;
 
-    for line in reader.lines() {
+    for line in lines {
         let line = line.context("reading line")?;
         if line.trim().is_empty() {
             continue;
@@ -164,6 +173,39 @@ fn info_ndjson(path: &Path, format: OutputFormat) -> Result<()> {
         println!("  {:<45} {:>7}", single_line(hierarchy), fmt_count(*n));
     }
 
+    Ok(())
+}
+
+fn info_owl_ndjson(
+    path: &Path,
+    format: OutputFormat,
+    lines: impl Iterator<Item = std::io::Result<String>>,
+) -> Result<()> {
+    let mut active_axioms = 0u64;
+    let mut unparsed = 0u64;
+    let summary = super::ndjson::read_owl_sidecar(lines, |row| {
+        if row.active && row.refset_id == crate::owl::AXIOM_REFSET {
+            active_axioms += 1;
+            if row.parse_axiom().is_err() {
+                unparsed += 1;
+            }
+        }
+        Ok(())
+    })?;
+    if !format.print(&json!({
+        "file": path.display().to_string(),
+        "format": "owl_ndjson",
+        "record_count": summary.record_count,
+        "active_axiom_count": active_axioms,
+        "unparsed_active_axiom_count": unparsed,
+        "content_fingerprint": summary.content_fingerprint,
+    }))? {
+        println!("File:             {}", single_line(&path.to_string_lossy()));
+        println!("OWL expressions:  {}", fmt_count(summary.record_count));
+        println!("Active axioms:    {}", fmt_count(active_axioms));
+        println!("  Unparsed:       {}", fmt_count(unparsed));
+        println!("Fingerprint:      {}", summary.content_fingerprint);
+    }
     Ok(())
 }
 

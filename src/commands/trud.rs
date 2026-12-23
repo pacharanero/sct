@@ -255,8 +255,8 @@ pub struct DownloadArgs {
     include_inactive: bool,
 
     /// Which reference sets the pipelined `sct ndjson` step loads: `simple`
-    /// (default), `none`, or `all` (adds ICD-10/OPCS-4 crossmaps and concept
-    /// history). Only takes effect with --pipeline / --pipeline-full.
+    /// (default), `none`, or `all` (adds ICD-10/OPCS-4 crossmaps, concept
+    /// history and OWL expressions). Only takes effect with --pipeline / --pipeline-full.
     #[arg(long, value_enum, default_value_t = super::ndjson::RefsetMode::default())]
     refsets: super::ndjson::RefsetMode,
 
@@ -1127,6 +1127,13 @@ fn run_pipeline_if_requested(
     let history_path = super::ndjson::history_sidecar_path(&ndjson_path);
     if history_path.exists() {
         println!("  History: {}", history_path.display());
+    }
+    let owl_path = super::ndjson::owl_sidecar_path(&ndjson_path);
+    if owl_path.exists() {
+        println!(
+            "  OWL: {}",
+            crate::format::single_line(&owl_path.to_string_lossy())
+        );
     }
     println!("  SQLite: {}", db_path.display());
     Ok(Some(db_path))

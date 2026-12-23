@@ -28,6 +28,7 @@ The writer parses the serialised YAML and compares the complete typed `FrontMatt
 |---|---|
 | `codelist` and its aliases; MCP codelist mutations; SDK codelist writes | Shared render/parse validation and atomic writes; field-aware CSV and Markdown exports |
 | `lexical`, `semantic`, `lookup`, `refset`, `proximal-primitives` | Single-line display fields; string identifier streams validated before result output; structured serializers unchanged |
+| `lookup --owl` | Render checked constructors, concept SCTIDs and quoted literals. Omit labels that break pipe delimiters or line boundaries. Use `single_line` for unparsed text and member IDs. Preserve the raw expression and term map in JSON and YAML. |
 | `fst`, `sayt` | Numeric FST identifiers; single-line selection/label text; SAYT stdio uses JSON serialization |
 | `map` / `transcode` / `crosswalk` | CSV quoting and single-line TSV/text values; equivalents cells reject their internal delimiter in a code; JSON arrays preserve literal codes |
 | `ecl` | Numeric expression output; compression consumes whole annotations as annotations, never as additional IDs |
@@ -49,6 +50,8 @@ The writer parses the serialised YAML and compares the complete typed `FrontMatt
 This is a data-to-syntax audit, not a claim that all inputs are trustworthy or that every display format is a lossless interchange format. Arbitrary user templates are intentional formatting programs. Spreadsheet formula interpretation, third-party Markdown extensions, deployment environment configuration, and malicious existing filesystem symlinks are separate boundaries, not solved by CSV quoting or single-line display encoding.
 
 ## Regression Evidence
+
+`published_examples_keep_named_sides_and_role_groups` in `src/owl.rs` checks that labels containing pipes or newlines cannot introduce extra operands. `lookup_owl_distinguishes_empty_unavailable_and_unparsed` in `tests/cli.rs` checks single-line display and lossless JSON and YAML for an unsupported expression containing a newline and an escape character.
 
 `tests/codelist-boundaries.rs`, `tests/line-output-boundaries.rs`, `tests/ecl-input-boundaries.rs`, `tests/output-boundaries.rs` and `tests/cite.rs` exercise synthetic RF2 -> canonical NDJSON -> real SQLite workflows, then introduce adversarial values at the relevant boundary. Assertions cover exact membership, record counts, refusal before file replacement, preservation of original structured values, citation fingerprint agreement, source-path redaction, and logical database immutability after a move. Core codelist, citation, MCP, format, provenance and benchmark unit tests cover their shared helpers and syntax-specific encoders.
 

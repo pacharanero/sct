@@ -82,6 +82,7 @@ let mappings = snomed.map(Terminology::Snomed, "22298006", Terminology::Icd10)?;
 
 - `Snomed::open(path)` opens an `sct sqlite` artefact read-only with the same safety and mmap profile as the CLI.
 - `provenance()` exposes edition, release date, release ID, source and `sct` version.
+- `concept_with_owl(id)` adds [stated OWL axioms](owl.md) to a single concept lookup. The public `rf2::Rf2Files` and `commands::lookup::Args` structs gain `owl_expression_files` and `owl` respectively. Callers using struct literals need to supply these fields at the next minor release.
 - `concept(id)`, `search(query, limit)`, `children(id, limit)`, `ancestors(id)`, `descendants(id, limit)`, `subsumes(a, b)` and `expand(ecl)` return typed results.
 - `refsets()`, `refset_members(id, limit)`, `refset_compare(a, b)` and `refset_profile(id)` expose the shipped refset engine.
 - `map(source, code, target)` and history forwarding expose the cross-terminology engine.

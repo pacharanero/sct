@@ -501,12 +501,7 @@ fn dataset_load_minimal() {
         description_files: vec![descs_f.path().to_path_buf()],
         relationship_files: vec![rels_f.path().to_path_buf()],
         lang_refset_files: vec![lang_f.path().to_path_buf()],
-        simple_map_files: vec![],
-        refset_files: vec![],
-        extended_map_files: vec![],
-        complex_map_files: vec![],
-        attribute_value_files: vec![],
-        association_files: vec![],
+        ..Default::default()
     };
 
     let ds = Rf2Dataset::load(&files, false).unwrap();
@@ -552,14 +547,7 @@ fn dataset_load_inactive_concepts_gated_by_flag() {
     let mk_files = |c: &NamedTempFile, d: &NamedTempFile| Rf2Files {
         concept_files: vec![c.path().to_path_buf()],
         description_files: vec![d.path().to_path_buf()],
-        relationship_files: vec![],
-        lang_refset_files: vec![],
-        simple_map_files: vec![],
-        refset_files: vec![],
-        extended_map_files: vec![],
-        complex_map_files: vec![],
-        attribute_value_files: vec![],
-        association_files: vec![],
+        ..Default::default()
     };
 
     // Default: the inactive concept is dropped at load time.

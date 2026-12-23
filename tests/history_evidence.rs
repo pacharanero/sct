@@ -119,6 +119,33 @@ fn all_refsets_build_supplies_history() {
 }
 
 #[test]
+fn owl_evidence_requires_a_snapshot_and_allows_an_empty_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let rf2 = dir.path().join("rf2");
+    copy_dir(&fixture(), &rf2);
+    let snapshot = walk(&rf2)
+        .into_iter()
+        .find(|p| p.to_string_lossy().contains("OWLExpressionSnapshot"))
+        .unwrap();
+    let full = snapshot.with_file_name("sct2_sRefset_OWLExpressionFull_SYN_20260101.txt");
+    std::fs::rename(&snapshot, &full).unwrap();
+    let (_built, db) = build(&rf2, ndjson::RefsetMode::All);
+    let sdk = Snomed::open(&db).unwrap();
+    assert!(matches!(
+        sdk.concept_with_owl("22298006"),
+        Err(sct_rs::sdk::SctError::OwlUnavailable)
+    ));
+
+    let text = std::fs::read_to_string(full).unwrap();
+    std::fs::write(&snapshot, text.lines().next().unwrap()).unwrap();
+    let (_built, db) = build(&rf2, ndjson::RefsetMode::All);
+    let sdk = Snomed::open(&db).unwrap();
+    let (_, definition) = sdk.concept_with_owl("22298006").unwrap().unwrap();
+    assert!(definition.axioms.is_empty());
+    assert!(definition.terms.is_empty());
+}
+
+#[test]
 fn header_only_association_file_is_loaded_but_empty() {
     let dir = tempfile::tempdir().unwrap();
     let rf2 = dir.path().join("rf2");

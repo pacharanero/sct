@@ -28,6 +28,20 @@ pub const SCHEMA_VERSION: u32 = 6;
 /// Schema version for the canonical payload-refset companion stream.
 pub const REFSET_SIDECAR_SCHEMA_VERSION: u32 = 1;
 pub const HISTORY_SIDECAR_SCHEMA_VERSION: u32 = 1;
+pub const OWL_SIDECAR_SCHEMA_VERSION: u32 = 1;
+
+/// One complete RF2 OWLExpression Snapshot member in `<stem>.owl.ndjson`.
+/// Preserve ontology declarations and inactive members alongside axioms.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwlExpressionMember {
+    pub id: String,
+    pub effective_time: String,
+    pub active: bool,
+    pub module_id: String,
+    pub refset_id: String,
+    pub referenced_component_id: String,
+    pub owl_expression: String,
+}
 
 /// Discriminator for the first line of a payload-refset companion stream.
 pub const REFSET_SIDECAR_TYPE_TAG: &str = "sct_refset_provenance";

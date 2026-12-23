@@ -32,6 +32,7 @@ pub const NDJSON_TYPE_TAG: &str = "sct_provenance";
 
 pub const COMPANION_PAYLOAD_REFSETS: &str = "payload_refsets";
 pub const COMPANION_HISTORY: &str = "history";
+pub const COMPANION_OWL: &str = "owl_expressions";
 
 /// One companion stream required to reconstruct the complete canonical artefact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

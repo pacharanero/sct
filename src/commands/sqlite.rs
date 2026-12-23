@@ -11,6 +11,7 @@
 //!   - `crossmaps` table (general source-system/code → target-system/code maps)
 //!   - `refset_members` table (refset_id → concept_id) - refset membership
 //!   - payload-refset tables (Complex Map, Extended Map, Attribute Value)
+//!   - `owl_expression_members` (optional, stated axioms and ontology declarations)
 //!   - `concepts_fts` FTS5 virtual table over id, preferred_term, synonyms, fsn
 //!   - `concept_ancestors` table (optional, --transitive-closure) - precomputed TCT
 
@@ -110,6 +111,7 @@ pub fn run(args: Args) -> Result<()> {
     let mut fingerprint = provenance::ContentFingerprint::new();
     let payload_refset_counts;
     let history_n;
+    let owl_n;
     {
         let tx = conn.transaction().context("beginning transaction")?;
         clear_derived_data(&tx)?;
@@ -263,6 +265,7 @@ pub fn run(args: Args) -> Result<()> {
         payload_refset_counts =
             load_refset_sidecar(&tx, &args.input, captured_provenance.as_ref())?;
         history_n = load_history_sidecar(&tx, &args.input, captured_provenance.as_ref())?;
+        owl_n = load_owl_sidecar(&tx, &args.input, captured_provenance.as_ref())?;
 
         pb.set_message("Creating indexes...");
         tx.execute_batch(
@@ -314,6 +317,9 @@ pub fn run(args: Args) -> Result<()> {
             "Loaded {}",
             plural_count(history_n as u64, "concept-history row")
         );
+    }
+    if let Some(n) = owl_n {
+        eprintln!("Loaded {}", plural_count(n, "OWL expression"));
     }
 
     if args.transitive_closure {
@@ -433,11 +439,87 @@ fn clear_derived_data(conn: &Connection) -> Result<()> {
           DELETE FROM attribute_value_refset_members;
           DELETE FROM crossmaps;
          DELETE FROM concept_history;
+         DROP TABLE IF EXISTS owl_expression_members;
          DELETE FROM metadata;
          DROP TABLE IF EXISTS concept_ancestors_meta;
          DROP TABLE IF EXISTS concept_ancestors;",
     )
     .context("clearing existing derived data")
+}
+
+fn load_owl_sidecar(
+    conn: &Connection,
+    input: &Path,
+    source: Option<&provenance::Provenance>,
+) -> Result<Option<u64>> {
+    let sidecar = super::ndjson::owl_sidecar_path(input);
+    let Some(manifest) = source.and_then(|p| p.companion(provenance::COMPANION_OWL)) else {
+        anyhow::ensure!(
+            input.as_os_str() == "-" || !sidecar.try_exists()?,
+            "concept NDJSON does not declare the OWL companion {}",
+            crate::format::single_line(&sidecar.to_string_lossy())
+        );
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        input.as_os_str() != "-",
+        "concept NDJSON declares an OWL companion; pass the NDJSON file path instead of stdin"
+    );
+    anyhow::ensure!(
+        manifest.schema_version == crate::schema::OWL_SIDECAR_SCHEMA_VERSION,
+        "unsupported OWL companion schema version {}",
+        manifest.schema_version
+    );
+    conn.execute_batch(
+        "CREATE TABLE owl_expression_members (
+            id TEXT PRIMARY KEY,
+            effective_time TEXT NOT NULL,
+            active INTEGER NOT NULL,
+            module_id TEXT NOT NULL,
+            refset_id TEXT NOT NULL,
+            referenced_component_id TEXT NOT NULL,
+            owl_expression TEXT NOT NULL
+         );",
+    )?;
+    let mut insert = conn.prepare(
+        "INSERT INTO owl_expression_members
+         (id, effective_time, active, module_id, refset_id, referenced_component_id, owl_expression)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
+    let file = std::fs::File::open(&sidecar).with_context(|| {
+        format!(
+            "opening OWL companion {}",
+            crate::format::single_line(&sidecar.to_string_lossy())
+        )
+    })?;
+    let lines = std::io::BufReader::new(file).lines();
+    let actual = super::ndjson::read_owl_sidecar(lines, |member| {
+        insert.execute(params![
+            member.id,
+            member.effective_time,
+            member.active,
+            member.module_id,
+            member.refset_id,
+            member.referenced_component_id,
+            member.owl_expression,
+        ])?;
+        Ok(())
+    })?;
+    anyhow::ensure!(
+        &actual == manifest,
+        "OWL companion fingerprint or record count mismatch in {}",
+        crate::format::single_line(&sidecar.to_string_lossy())
+    );
+    conn.execute_batch(
+        "CREATE INDEX idx_owl_active_component ON owl_expression_members
+         (referenced_component_id, refset_id, id) WHERE active = 1;",
+    )?;
+    // Older builders can copy a manifest without importing its OWL rows.
+    conn.execute(
+        "INSERT INTO metadata (key, value) VALUES ('owl_fingerprint', ?1)",
+        [&actual.content_fingerprint],
+    )?;
+    Ok(Some(actual.record_count))
 }
 
 fn load_refset_sidecar(

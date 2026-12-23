@@ -240,6 +240,12 @@ sqlite3 snomed.db \
   "SELECT source_code FROM crossmaps WHERE target_system='opcs4' AND target_code='H011'"
 ```
 
+### `owl_expression_members` table
+
+When the main header declares an OWL companion, `sct sqlite` verifies its schema version, row count and fingerprint in the build transaction. `owl_expression_members` stores `id`, `effective_time`, `active`, `module_id`, `refset_id`, `referenced_component_id` and `owl_expression`, including inactive rows and ontology declarations. A partial index covers active members by component, refset and member ID.
+
+[`sct lookup --owl`](lookup.md#stated-owl-axioms) selects active members of the OWL axiom reference set (`733073007`). The inferred relationships used by ECL and diagrams remain separate.
+
 ### `concept_history` table
 
 Inactive-concept forwarding, parsed from the RF2 **Association** reference sets

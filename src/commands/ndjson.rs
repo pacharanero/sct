@@ -5,10 +5,11 @@
 
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
-use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
+use crate::format::single_line;
 use crate::provenance::{self, Provenance};
 use crate::rf2::{discover_rf2_files, Rf2Dataset};
 
@@ -20,8 +21,8 @@ pub enum RefsetMode {
     /// Load concept-level simple refsets (default).
     #[default]
     Simple,
-    /// Load all supported refset families, including map payloads, AttributeValue,
-    /// and Association history. Larger and slower; needed for richer terminology.
+    /// Load all supported families, including map payloads, AttributeValue,
+    /// Association history and OWL expressions. Larger and slower.
     All,
 }
 
@@ -48,8 +49,8 @@ pub struct Args {
 
     /// Which reference sets to include. `simple` (default) loads concept-level
     /// Simple refsets such as SCR exclusion; `none` skips them; `all` additionally
-    /// loads ComplexMap, ExtendedMap, AttributeValue, and Association refsets.
-    /// See `spec/cross-terminology-mapping.md`.
+    /// loads ComplexMap, ExtendedMap, AttributeValue, Association and OWLExpression
+    /// refsets. Use `all` for `sct lookup --owl`.
     #[arg(long, value_enum, default_value_t = RefsetMode::default())]
     pub refsets: RefsetMode,
 }
@@ -124,25 +125,20 @@ pub fn run(args: Args) -> Result<()> {
             .attribute_value_files
             .extend(found.attribute_value_files);
         all_files.association_files.extend(found.association_files);
+        all_files
+            .owl_expression_files
+            .extend(found.owl_expression_files);
     }
 
-    // Refset mode gates the heavier payload and history families, which load
-    // only under `--refsets all`.
-    match args.refsets {
-        RefsetMode::None => {
-            all_files.refset_files.clear();
-            all_files.extended_map_files.clear();
-            all_files.complex_map_files.clear();
-            all_files.attribute_value_files.clear();
-            all_files.association_files.clear();
-        }
-        RefsetMode::Simple => {
-            all_files.extended_map_files.clear();
-            all_files.complex_map_files.clear();
-            all_files.attribute_value_files.clear();
-            all_files.association_files.clear();
-        }
-        RefsetMode::All => {}
+    if args.refsets == RefsetMode::None {
+        all_files.refset_files.clear();
+    }
+    if args.refsets != RefsetMode::All {
+        all_files.extended_map_files.clear();
+        all_files.complex_map_files.clear();
+        all_files.attribute_value_files.clear();
+        all_files.association_files.clear();
+        all_files.owl_expression_files.clear();
     }
 
     if all_files.concept_files.is_empty() {
@@ -153,7 +149,7 @@ pub fn run(args: Args) -> Result<()> {
     }
 
     eprintln!(
-        "Found: {} concept, {} description, {} relationship, {} lang refset, {} simple map, {} simple refset, {} extended map, {} complex map, {} attribute value, {} association file(s)",
+        "Found: {} concept, {} description, {} relationship, {} lang refset, {} simple map, {} simple refset, {} extended map, {} complex map, {} attribute value, {} association, {} OWL expression file(s)",
         all_files.concept_files.len(),
         all_files.description_files.len(),
         all_files.relationship_files.len(),
@@ -164,7 +160,36 @@ pub fn run(args: Args) -> Result<()> {
         all_files.complex_map_files.len(),
         all_files.attribute_value_files.len(),
         all_files.association_files.len(),
+        all_files.owl_expression_files.len(),
     );
+
+    let output_path = match &args.output {
+        Some(p) if p.as_os_str() == "-" => None,
+        Some(p) => Some(p.clone()),
+        None => {
+            let slug = slugify_path(&args.rf2_dirs[0]);
+            let filename = format!("{}.ndjson", slug);
+            eprintln!("Output: {}", filename);
+            Some(PathBuf::from(filename))
+        }
+    };
+
+    if let Some(path) = &output_path {
+        check_owl_destination(path)?;
+    }
+    // Stage OWL first. Only the file and manifest survive into the concept join.
+    let mut provenance = Provenance::from_rf2_paths(&args.rf2_dirs);
+    let pending_owl = if all_files.owl_expression_files.is_empty() {
+        None
+    } else {
+        let path = output_path.as_deref().context(
+            "OWL expressions require companion NDJSON files; use --output <FILE> instead of stdout",
+        )?;
+        let (file, manifest) =
+            write_owl_sidecar(&owl_sidecar_path(path), &all_files.owl_expression_files)?;
+        provenance.companions.push(manifest);
+        Some(file)
+    };
 
     // --- Load dataset ---
     eprintln!("Loading RF2 data...");
@@ -181,18 +206,6 @@ pub fn run(args: Args) -> Result<()> {
         args.locale,
         args.include_inactive
     );
-
-    // Resolve output path. "-" means explicit stdout.
-    let output_path: Option<PathBuf> = match &args.output {
-        Some(p) if p.as_os_str() == "-" => None,
-        Some(p) => Some(p.clone()),
-        None => {
-            let slug = slugify_path(&args.rf2_dirs[0]);
-            let filename = format!("{}.ndjson", slug);
-            eprintln!("Output: {}", filename);
-            Some(PathBuf::from(filename))
-        }
-    };
 
     // Discovery, not row count, decides whether history evidence exists: an
     // Association file whose active rows are all filtered out is loaded-but-empty.
@@ -231,7 +244,6 @@ pub fn run(args: Args) -> Result<()> {
         None
     };
 
-    let mut provenance = Provenance::from_rf2_paths(&args.rf2_dirs);
     if let Some(fingerprint) = &payload_refset_fingerprint {
         provenance.companions.push(provenance::CompanionArtifact {
             kind: provenance::COMPANION_PAYLOAD_REFSETS.to_string(),
@@ -324,6 +336,11 @@ pub fn run(args: Args) -> Result<()> {
                 label: "history companion",
             },
             PendingOutput {
+                path: owl_sidecar_path(path),
+                temp: pending_owl,
+                label: "OWL companion",
+            },
+            PendingOutput {
                 path: path.clone(),
                 temp: Some(pending_main.context("missing pending main NDJSON output")?),
                 label: "main NDJSON artefact",
@@ -344,11 +361,113 @@ pub fn run(args: Args) -> Result<()> {
                 history_sidecar.display()
             );
         }
+        if let Some(owl) = provenance.companion(provenance::COMPANION_OWL) {
+            eprintln!(
+                "Wrote {} OWL expression rows to {}",
+                owl.record_count,
+                single_line(&owl_sidecar_path(path).to_string_lossy())
+            );
+        }
     }
 
     crate::progress::debug_mem("ndjson written");
     eprintln!("Done.");
     Ok(())
+}
+
+/// Derive the OWL expression companion path: `foo.ndjson` → `foo.owl.ndjson`.
+pub fn owl_sidecar_path(ndjson: &Path) -> PathBuf {
+    let mut path = ndjson.to_path_buf();
+    if path.extension().is_some_and(|ext| ext == "ndjson") {
+        path.set_extension("");
+    }
+    path.as_mut_os_string().push(".owl.ndjson");
+    path
+}
+
+// Older versions never reserved this filename. Don't replace or remove an
+// unrelated file when upgrading an existing bundle.
+fn check_owl_destination(main: &Path) -> Result<()> {
+    let sidecar = owl_sidecar_path(main);
+    if !sidecar.is_symlink() && !sidecar.try_exists()? {
+        return Ok(());
+    }
+    let declared = if main.is_file() {
+        let file = std::fs::File::open(main)?;
+        BufReader::new(file)
+            .lines()
+            .next()
+            .transpose()?
+            .and_then(|line| provenance::try_parse_ndjson_line(&line))
+            .is_some_and(|header| header.companion(provenance::COMPANION_OWL).is_some())
+    } else {
+        false
+    };
+    anyhow::ensure!(
+        declared,
+        "refusing to replace undeclared OWL companion {}",
+        single_line(&sidecar.to_string_lossy())
+    );
+    Ok(())
+}
+
+fn write_owl_sidecar(
+    path: &Path,
+    sources: &[PathBuf],
+) -> Result<(NamedTempFile, provenance::CompanionArtifact)> {
+    let members = crate::rf2::owl_members(sources)?;
+    let record_count = members.len() as u64;
+    let mut file = temporary_output(path, "OWL companion")?;
+    let mut fingerprint = provenance::ContentFingerprint::new();
+    {
+        let mut writer = BufWriter::new(file.as_file_mut());
+        let mut line = Vec::new();
+        for member in members {
+            line.clear();
+            serde_json::to_writer(&mut line, &member)?;
+            fingerprint.update(&line);
+            writer.write_all(&line)?;
+            writer.write_all(b"\n")?;
+        }
+        writer.flush()?;
+    }
+    file.as_file().sync_all().context("syncing OWL companion")?;
+    Ok((
+        file,
+        provenance::CompanionArtifact {
+            kind: provenance::COMPANION_OWL.into(),
+            schema_version: crate::schema::OWL_SIDECAR_SCHEMA_VERSION,
+            record_count,
+            content_fingerprint: fingerprint.finish(),
+        },
+    ))
+}
+
+/// Both `sqlite` and `info` fingerprint the original records, independently
+/// of how the consumer uses or projects the expression text.
+pub(super) fn read_owl_sidecar(
+    lines: impl Iterator<Item = std::io::Result<String>>,
+    mut visit: impl FnMut(crate::schema::OwlExpressionMember) -> Result<()>,
+) -> Result<provenance::CompanionArtifact> {
+    let mut fingerprint = provenance::ContentFingerprint::new();
+    let mut record_count = 0;
+    for (index, line) in lines.enumerate() {
+        let line = line.context("reading OWL companion")?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        fingerprint.update(line.as_bytes());
+        let member = serde_json::from_str(&line)
+            .with_context(|| format!("parsing OWL expression member on line {}", index + 1))?;
+        visit(member)?;
+        record_count += 1;
+    }
+    Ok(provenance::CompanionArtifact {
+        kind: provenance::COMPANION_OWL.into(),
+        schema_version: crate::schema::OWL_SIDECAR_SCHEMA_VERSION,
+        record_count,
+        content_fingerprint: fingerprint.finish(),
+    })
 }
 
 /// Derive the history sidecar path from an NDJSON path:

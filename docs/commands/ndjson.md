@@ -20,7 +20,7 @@ sct ndjson --rf2 <DIR|ZIP> [--rf2 <DIR|ZIP>...] [OPTIONS]
 | `--locale <LOCALE>` | `en-GB` | BCP-47 locale for preferred term selection. |
 | `--output <FILE>` | *(derived from RF2 dir name)* | Output NDJSON path. Use `-o -` for stdout. |
 | `--include-inactive` | off | Include inactive concepts (omitted by default). |
-| `--refsets <MODE>` | `simple` | Which reference sets to load. `simple` loads concept-level Simple refsets (SCR exclusion, care connect, etc.); `none` skips them; `all` additionally loads **ComplexMap**, **ExtendedMap**, **AttributeValue**, and **Association** refsets. Payload-bearing rows are preserved in `<stem>.refsets.ndjson`; history is written to `<stem>.history.ndjson`. `all` is larger and slower and therefore requires file output rather than `-o -`. See [cross-terminology mapping](https://github.com/pacharanero/sct/blob/main/spec/cross-terminology-mapping.md). |
+| `--refsets <MODE>` | `simple` | `simple` loads concept-level Simple refsets (SCR exclusion, care connect, etc.); `none` skips them. `all` also loads ComplexMap, ExtendedMap and AttributeValue into `<stem>.refsets.ndjson`, Association history into `<stem>.history.ndjson` and OWLExpression members into `<stem>.owl.ndjson`. Use file output when the release contains these families. |
 
 ---
 
@@ -76,7 +76,7 @@ A concept's preferred term is the synonym marked **Preferred** in the highest-pr
 
 ### Layering multiple `--rf2` sources
 
-When you repeat `--rf2`, sources are layered in argument order, with **the last source winning** for each repeated component SCTID or refset member UUID. This covers concepts, descriptions, inferred relationships, language memberships, and the loaded SimpleMap, Simple, Association, Complex Map, Extended Map, and Attribute Value families. Replacement happens before grouping and active-state filtering: a later inactive component retracts the earlier description, relationship, preferred-language membership, map or history projection. Empty map/association targets also retract older contributions, rather than silently retaining them. `--include-inactive` retains inactive concepts, not retired descriptions or relationships.
+When you repeat `--rf2`, sources are layered in argument order, with **the last source winning** for each repeated component SCTID or refset member UUID. This covers concepts, descriptions, inferred relationships, language memberships and the loaded SimpleMap, Simple, Association, Complex Map, Extended Map, Attribute Value and OWLExpression families. Replacement happens before grouping and active-state filtering: a later inactive component retracts the earlier description, relationship, preferred-language membership, map, history projection or stated axiom. Empty map/association targets also retract older contributions. `--include-inactive` retains inactive concepts, not retired descriptions or relationships.
 
 Layering does not choose winners by `effectiveTime`. Within each source, files are read in sorted path order; surviving projection rows retain their last-occurrence order for deterministic preferred-term and hierarchy selection. Loading the same Snapshot twice does not duplicate its components. A single Snapshot is assumed to have unique component/member IDs, as required by RF2, and uses the streaming fast path. There is no Module Dependency Reference Set resolution - for robust extension-on-base layering, use a publisher-merged Edition (e.g. the UK Monolith) instead.
 
@@ -88,7 +88,7 @@ Layering does not choose winners by `effectiveTime`. Within each source, files a
 sct ndjson --rf2 ./SnomedCT_Release/ -o - | jq 'select(.id == "22298006")'
 ```
 
-`--refsets all` requires a named output file because payload and history records use companion NDJSON streams; `sct` fails rather than silently omitting them from stdout. The payload-refset stream is provenance-bound as described below.
+Use a named output file for `--refsets all`. If the release includes payload refsets, history or OWL expressions, `sct` refuses stdout because those records need companion files.
 
 ---
 
@@ -175,6 +175,12 @@ With `--refsets all`, `sct` writes `<stem>.refsets.ndjson` and declares it in th
 
 The main and companion streams are fully written and synced to same-directory temporary files before publication. Companions switch first and the manifest-bearing main stream switches last; if an ordinary filesystem replacement fails, already-switched files are rolled back to the previous bundle.
 
+### OWL expression companion stream
+
+With `--refsets all`, an OWLExpression Snapshot produces `<stem>.owl.ndjson`. Each line holds one member with its complete RF2 fields, including the original `owl_expression`. Later `--rf2` sources replace earlier members by UUID. The stream retains inactive members and ontology declarations. Only active axiom members appear in [`sct lookup --owl`](lookup.md#stated-owl-axioms).
+
+Keep the companion next to the main file. Its schema version, row count and fingerprint are in the main header under `owl_expressions`. [`sct info`](info.md) can count the active axioms and report how many it could not parse.
+
 ### Artefact properties
 
 - One line per active concept (inactive omitted unless `--include-inactive`)
@@ -246,6 +252,7 @@ The concept lines can be checksummed this way, committed to git-lfs, and used as
 | `sct2_Concept_Snapshot_*.txt` | Concept identifiers and status |
 | `sct2_Description_Snapshot_*.txt` | Terms and synonyms |
 | `sct2_Relationship_Snapshot_*.txt` | IS-A and attribute relationships (inferred) |
+| `sct2_sRefset_OWLExpression*Snapshot*.txt` | Stated OWL axioms and ontology declarations (`--refsets all`) |
 | `der2_cRefset_Language_*.txt` | Language reference sets (preferred term acceptability) |
 | `der2_sRefset_SimpleMap_*.txt` | Simple map reference sets (CTV3/Read v2 crossmaps) |
 | `der2_Refset_Simple_*.txt` | Generic concept-level Simple reference sets (membership only, e.g. SCR exclusion); loaded with `--refsets simple` (default) or `all` |

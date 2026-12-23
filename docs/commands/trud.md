@@ -339,7 +339,7 @@ that step is skipped with a warning and the rest of the pipeline still completes
 sct trud download --pipeline --include-inactive --refsets all
 ```
 
-`--include-inactive`, `--refsets` and `--locale` shape the `sct ndjson` step of the pipeline, exactly as if you had run [`sct ndjson`](ndjson.md) by hand - they have no effect without `--pipeline` / `--pipeline-full`. Here, inactive concepts are retained (each keeps its FSN, preferred term and synonyms) and the ICD-10 / OPCS-4 crossmaps plus concept-history sidecar are built. This downloads the latest release and goes straight through to a SQLite database in one command.
+`--include-inactive`, `--refsets` and `--locale` configure the [`sct ndjson`](ndjson.md) step of `--pipeline` and `--pipeline-full`. This example downloads the latest release and builds a SQLite database with inactive concepts, ICD-10 and OPCS-4 crossmaps, concept history and [stated OWL axioms](lookup.md#stated-owl-axioms) where available.
 
 #### Build a complete multi-terminology workspace
 
@@ -422,7 +422,7 @@ sct trud download --output-dir /data/snomed/
 | `--multi-terminology` | off                       | Implies pipeline + inactive concepts + all RF2 maps/history + item 9 Read v2 import         |
 | `--with-read2`        | off                       | Pipeline only: download item 9 and import final Read v2 maps into the generated database    |
 | `--include-inactive`  | off                       | Pipeline only: include inactive concepts in the `sct ndjson` step                           |
-| `--refsets <MODE>`    | `simple`                  | Pipeline only: refsets to load - `none`, `simple`, or `all` (adds ICD-10/OPCS-4 + history)  |
+| `--refsets <MODE>`    | `simple`                  | Pipeline only: `none`, `simple`, or `all` (adds ICD-10/OPCS-4, history and OWL expressions) |
 | `--locale <LOCALE>`   | `en-GB`                   | Pipeline only: BCP-47 locale for preferred-term selection                                   |
 
 ---
