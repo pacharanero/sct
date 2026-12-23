@@ -12,11 +12,15 @@ use rmcp::{ClientHandler, ClientLifecycleMode, ClientServiceExt, ServiceError, S
 use sct_rs::commands::ndjson::{self, RefsetMode};
 use sct_rs::commands::{sqlite, tct};
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+mod database;
+use database::Snapshot;
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -28,6 +32,10 @@ fn build_db() -> (tempfile::TempDir, PathBuf) {
 }
 
 fn build_db_with_tct(transitive_closure: bool) -> (tempfile::TempDir, PathBuf) {
+    build_db_with(transitive_closure, RefsetMode::Simple)
+}
+
+fn build_db_with(transitive_closure: bool, refsets: RefsetMode) -> (tempfile::TempDir, PathBuf) {
     let directory = tempfile::tempdir().unwrap();
     let ndjson_path = directory.path().join("synthetic.ndjson");
     let db = directory.path().join("synthetic.db");
@@ -36,7 +44,7 @@ fn build_db_with_tct(transitive_closure: bool) -> (tempfile::TempDir, PathBuf) {
         locale: "en-GB".to_string(),
         output: Some(ndjson_path.clone()),
         include_inactive: false,
-        refsets: RefsetMode::Simple,
+        refsets,
     })
     .unwrap();
     sqlite::run(sqlite::Args {
@@ -213,6 +221,156 @@ async fn current_discovery_lists_typed_tools_and_enforces_codelist_root() {
         .is_err());
     client.close().await.unwrap();
     assert!(child.wait().await.unwrap().success());
+}
+
+/// R99: call every tool in the live catalogue and check the terminology
+/// directory after each one. Tools that advertise `readOnlyHint` must also
+/// leave the codelists alone. This is a final-state check in DELETE journal
+/// mode, so it cannot detect transient writes. `snomed_semantic_search` needs
+/// an embeddings file and is checked in `embed_semantic.rs`.
+#[tokio::test]
+async fn every_tool_leaves_a_delete_mode_database_unchanged() {
+    // Without a closure, `snomed_ancestors` must fall back, not build one.
+    let (_database_directory, db) = build_db_with(false, RefsetMode::All);
+    let baseline = Snapshot::delete_mode(&db);
+    let codelists = tempfile::tempdir().unwrap();
+    let file = "diabetes.codelist";
+
+    // (tool, arguments, text the successful result must contain)
+    let cases = [
+        (
+            "snomed_search",
+            json!({ "query": "myocardial" }),
+            "22298006",
+        ),
+        ("snomed_concept", json!({ "id": "22298006" }), "74281007"),
+        ("snomed_children", json!({ "id": "73211009" }), "46635009"),
+        ("snomed_ancestors", json!({ "id": "46635009" }), "73211009"),
+        (
+            "snomed_hierarchy",
+            json!({ "hierarchy": "Clinical finding" }),
+            "22298006",
+        ),
+        (
+            "snomed_map",
+            json!({ "code": "46635009", "terminology": "snomed", "to": "icd10" }),
+            "E109",
+        ),
+        ("snomed_refsets", json!({}), "991381000000107"),
+        (
+            "snomed_refset_members",
+            json!({ "refset_id": "991381000000107" }),
+            "46635009",
+        ),
+        (
+            "snomed_refset_compare",
+            json!({ "refset_id_a": "900000000000526001", "refset_id_b": "991381000000107" }),
+            "46635009",
+        ),
+        (
+            "snomed_refset_profile",
+            json!({ "refset_id": "991381000000107" }),
+            "Clinical finding",
+        ),
+        (
+            "codelist_new",
+            json!({ "file": file, "title": "Diabetes" }),
+            file,
+        ),
+        (
+            "codelist_add",
+            json!({ "file": file, "sctids": ["73211009", "46635009"] }),
+            "\"added\":2",
+        ),
+        (
+            "codelist_remove",
+            json!({ "file": file, "sctid": "73211009" }),
+            "73211009",
+        ),
+        ("codelist_list", json!({}), file),
+        ("codelist_read", json!({ "file": file }), "46635009"),
+        ("codelist_validate", json!({ "file": file }), file),
+        (
+            "codelist_stats",
+            json!({ "file": file }),
+            "Clinical finding",
+        ),
+        (
+            "codelist_export",
+            json!({ "file": file, "format": "csv" }),
+            "46635009",
+        ),
+    ];
+
+    let (mut child, stdout, stdin) = spawn_tokio_mcp(&db, codelists.path());
+    let mut client = ()
+        .serve_with_lifecycle(
+            (stdout, stdin),
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            },
+        )
+        .await
+        .unwrap();
+
+    // A new tool must gain a case here before this test passes again.
+    let read_only: BTreeMap<String, bool> = client
+        .list_tools(None)
+        .await
+        .unwrap()
+        .tools
+        .into_iter()
+        .map(|tool| {
+            let hint = tool.annotations.and_then(|hints| hints.read_only_hint);
+            (tool.name.to_string(), hint.expect("read-only hint"))
+        })
+        .collect();
+    assert_eq!(
+        read_only.keys().map(String::as_str).collect::<Vec<_>>(),
+        cases
+            .iter()
+            .map(|(tool, ..)| *tool)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        "every advertised tool needs a case"
+    );
+
+    for (tool, input, expected) in cases {
+        let codelists_before = Snapshot::capture(codelists.path());
+        let result = client
+            .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments(input)))
+            .await
+            .unwrap();
+        let content = result.structured_content.unwrap().to_string();
+        assert_eq!(result.is_error, Some(false), "{tool}: {content}");
+        assert!(content.contains(expected), "{tool}: {content}");
+
+        baseline.assert_unchanged(tool);
+        if read_only[tool] {
+            codelists_before.assert_unchanged(tool);
+        } else {
+            assert!(
+                Snapshot::capture(codelists.path()).files != codelists_before.files,
+                "{tool} must write its codelist"
+            );
+        }
+    }
+
+    client.close().await.unwrap();
+    assert!(child.wait().await.unwrap().success());
+    baseline.assert_unchanged("sct mcp");
+
+    // The control must change the database file itself.
+    tct::run(tct::Args {
+        db: db.clone(),
+        include_self: false,
+    })
+    .unwrap();
+    assert!(
+        std::fs::read(&db).unwrap() != baseline.files[db.file_name().unwrap()],
+        "`sct tct` must change the database, or this test cannot detect writes"
+    );
 }
 
 #[tokio::test]

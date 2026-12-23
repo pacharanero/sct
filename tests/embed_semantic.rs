@@ -534,6 +534,39 @@ cases:
         .stdout(predicate::str::contains("22298006"));
     baseline.assert_unchanged("sct search hybrid --dense-weight 0");
 
+    // R99: the optional MCP tool, on the server's own read-only connection.
+    // `tests/mcp-protocol.rs` checks every tool that needs no embeddings.
+    let mut child = tokio::process::Command::new(assert_cmd::cargo::cargo_bin("sct"))
+        .args(["mcp", "--db"])
+        .arg(&db)
+        .arg("--embeddings")
+        .arg(&arrow)
+        .arg("--ollama-url")
+        .arg(server.uri())
+        .arg("--codelist-root")
+        .arg(tmp.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let transport = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
+    let mut client = rmcp::ServiceExt::serve((), transport).await.unwrap();
+    let arguments = serde_json::json!({ "query": "heart attack", "limit": 1 });
+    let result = client
+        .call_tool(
+            rmcp::model::CallToolRequestParams::new("snomed_semantic_search")
+                .with_arguments(arguments.as_object().cloned().unwrap()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.is_error, Some(false), "{result:?}");
+    let content = result.structured_content.unwrap().to_string();
+    assert!(content.contains("22298006"), "{content}");
+    baseline.assert_unchanged("snomed_semantic_search");
+    client.close().await.unwrap();
+    assert!(child.wait().await.unwrap().success());
+    baseline.assert_unchanged("sct mcp --embeddings");
+
     // 7. The CLI rejects oversized batches before contacting Ollama.
     let request_count = server.received_requests().await.unwrap().len();
     let mut c = Command::cargo_bin("sct").unwrap();
