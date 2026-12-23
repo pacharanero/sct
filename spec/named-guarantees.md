@@ -138,7 +138,7 @@ Existing tests:
 - `refset_info_missing_refset_fails` and `refset_profile_missing_refset_fails` both explicitly assert exit code 1 and empty stdout.
 - `ndjson_stdout_is_a_valid_canonical_artefact`, `lookup_ctv3_structured_output_is_one_valid_document`, and `lexical_stdin_batch_emits_one_structured_document` prove complete structured documents for their named paths.
 - `malformed_envelopes_notifications_and_eof_have_jsonrpc_semantics` and `unread_stdout_applies_end_to_end_backpressure` protect MCP's stdout JSON-RPC transport.
-- `dropped_send_finishes_the_frame_before_the_next_message` interrupts an MCP send after one byte and checks both complete JSON lines. `dropped_send_before_writing_releases_the_request_slot` and `failed_frame_closes_the_writer_and_releases_the_request_slot` cover cancellation before transmission and a broken pipe. The writer holds one exclusive lock through flush, even if `rmcp` drops the sending future.
+- `dropped_send_finishes_the_frame_before_the_next_message` interrupts an MCP send after one byte and checks both complete JSON lines. `dropped_send_before_writing_releases_the_request_slot` and `failed_frame_closes_the_writer_and_releases_the_request_slot` cover cancellation before transmission and a broken pipe. `dropped_receive_keeps_the_pending_rejection` cancels a read while the writer is busy and requires exactly one error for each kind of rejected message. The writer holds one exclusive lock through flush, even if `rmcp` drops the sending future.
 - `text_records_keep_delimiters_out_of_values_but_json_preserves_them` and the other named tests in `tests/line-output-boundaries.rs` protect line-oriented output boundaries.
 
 Judgement: **partial**.

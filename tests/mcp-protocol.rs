@@ -8,7 +8,7 @@ use rmcp::model::{
     CacheScope, CallToolRequestParams, ClientCapabilities, Implementation, InitializeRequestParams,
     JsonObject, ProtocolVersion,
 };
-use rmcp::{ClientHandler, ClientLifecycleMode, ClientServiceExt, ServiceExt};
+use rmcp::{ClientHandler, ClientLifecycleMode, ClientServiceExt, ServiceError, ServiceExt};
 use sct_rs::commands::ndjson::{self, RefsetMode};
 use sct_rs::commands::{sqlite, tct};
 use serde_json::{json, Value};
@@ -390,13 +390,22 @@ async fn concurrent_codelist_mutations_do_not_lose_updates() {
     for sctid in SCTIDS {
         let peer = peer.clone();
         removals.spawn(async move {
-            peer.call_tool(
+            let request =
                 CallToolRequestParams::new("codelist_remove").with_arguments(arguments(json!({
                     "file": "concurrent.codelist",
                     "sctid": sctid
-                }))),
-            )
-            .await
+                })));
+            // The server frees a slot just after its reply is readable, so these
+            // eight calls can briefly find the previous one still counted. The
+            // server rejects that request before running it, so retry is safe.
+            loop {
+                match peer.call_tool(request.clone()).await {
+                    Err(ServiceError::McpError(error)) if error.code.0 == -32000 => {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    result => break result,
+                }
+            }
         });
     }
     while let Some(result) = removals.join_next().await {
