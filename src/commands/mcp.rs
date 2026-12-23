@@ -337,24 +337,10 @@ where
         }
     }
 
-    // Rejected inputs own no request slot. In particular, a duplicate ID
-    // must not finish the original request when we send the error.
-    async fn write_rejection(&mut self, error: ErrorData, id: Option<RequestId>) -> io::Result<()> {
+    // The receive loop drains this single slot before reading another line.
+    fn reject(&mut self, error: ErrorData, id: Option<RequestId>) {
+        debug_assert!(self.pending_rejection.is_none());
         self.pending_rejection = Some(TxJsonRpcMessage::<RoleServer>::error(error, id));
-        self.flush_rejection().await
-    }
-
-    /// Take the rejection only once the writer is free. From there to the
-    /// spawned write there is no await, so cancellation cannot lose it.
-    async fn flush_rejection(&mut self) -> io::Result<()> {
-        if self.pending_rejection.is_none() {
-            return Ok(());
-        }
-        let slot = self.writer.clone().lock_owned().await;
-        match self.pending_rejection.take() {
-            Some(message) => write_locked_json_line(slot, message, None).await,
-            None => Ok(()),
-        }
     }
 }
 
@@ -375,12 +361,21 @@ where
             JsonRpcMessage::Request(_) | JsonRpcMessage::Notification(_) => None,
         };
         let response = response_id.and_then(|id| self.in_flight.response_started(id));
-        write_json_line(self.writer.clone(), item, response)
+        let writer = self.writer.clone();
+        async move { write_json_line(writer.lock_owned().await, item, response).await }
     }
 
     async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleServer>> {
-        self.flush_rejection().await.ok()?;
         loop {
+            // rmcp can cancel receive while we wait for the writer. Take the
+            // rejection only when we can start the write without yielding.
+            if self.pending_rejection.is_some() {
+                let slot = self.writer.clone().lock_owned().await;
+                let rejection = self.pending_rejection.take()?;
+                // Even a duplicate ID must leave the original request's slot alone.
+                write_json_line(slot, rejection, None).await.ok()?;
+            }
+
             match read_bounded_line(&mut self.reader, &mut self.line).await {
                 Ok(false) => return None,
                 Ok(true) => {}
@@ -404,7 +399,7 @@ where
                 Ok(value) => value,
                 Err(error) => {
                     let error = ErrorData::parse_error(format!("Parse error: {error}"), None);
-                    self.write_rejection(error, None).await.ok()?;
+                    self.reject(error, None);
                     continue;
                 }
             };
@@ -412,9 +407,7 @@ where
             let cancelled_request_id = jsonrpc_cancelled_request_id(&value);
 
             if let Err(message) = validate_jsonrpc_envelope(&value) {
-                self.write_rejection(ErrorData::invalid_request(message, None), request_id)
-                    .await
-                    .ok()?;
+                self.reject(ErrorData::invalid_request(message, None), request_id);
                 continue;
             }
 
@@ -430,9 +423,7 @@ where
                                     "Duplicate in-flight request id",
                                     None,
                                 );
-                                self.write_rejection(error, Some(request.id.clone()))
-                                    .await
-                                    .ok()?;
+                                self.reject(error, Some(request.id.clone()));
                                 continue;
                             }
                             Err(StartRequestError::Full) => {
@@ -441,9 +432,7 @@ where
                                     "Too many in-flight requests",
                                     None,
                                 );
-                                self.write_rejection(error, Some(request.id.clone()))
-                                    .await
-                                    .ok()?;
+                                self.reject(error, Some(request.id.clone()));
                                 continue;
                             }
                             Err(StartRequestError::Closed) => return None,
@@ -464,12 +453,10 @@ where
                     return Some(message);
                 }
                 Err(_) => {
-                    self.write_rejection(
+                    self.reject(
                         ErrorData::invalid_request("Invalid request", None),
                         request_id,
-                    )
-                    .await
-                    .ok()?;
+                    );
                 }
             }
         }
@@ -561,21 +548,9 @@ where
     }
 }
 
+/// Start the write before the first await. The task owns the writer through
+/// flush, so at most one frame can outlive a cancelled send or receive.
 async fn write_json_line<W>(
-    writer: Arc<tokio::sync::Mutex<Option<W>>>,
-    message: TxJsonRpcMessage<RoleServer>,
-    response: Option<InFlightResponse>,
-) -> io::Result<()>
-where
-    W: AsyncWrite + Unpin + Send + 'static,
-{
-    // rmcp may drop a send while the session continues. Wait for exclusive
-    // access before spawning so at most one write can outlive its caller.
-    let slot = writer.lock_owned().await;
-    write_locked_json_line(slot, message, response).await
-}
-
-async fn write_locked_json_line<W>(
     mut slot: tokio::sync::OwnedMutexGuard<Option<W>>,
     message: TxJsonRpcMessage<RoleServer>,
     response: Option<InFlightResponse>,
@@ -2615,6 +2590,10 @@ mod tests {
             .find(|tool| tool.name == "snomed_semantic_search")
             .unwrap();
         assert_eq!(
+            semantic.annotations.as_ref().unwrap().read_only_hint,
+            Some(true)
+        );
+        assert_eq!(
             semantic.annotations.as_ref().unwrap().open_world_hint,
             Some(true)
         );
@@ -3771,7 +3750,10 @@ mod tests {
             MAX_IN_FLIGHT_REQUESTS
         );
         let error = transport
-            .write_rejection(ErrorData::parse_error("bad input", None), None)
+            .send(TxJsonRpcMessage::<RoleServer>::error(
+                ErrorData::parse_error("bad input", None),
+                None,
+            ))
             .await
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotConnected);
@@ -3782,38 +3764,39 @@ mod tests {
     /// for the writer must survive or that client call never completes.
     #[tokio::test]
     async fn dropped_receive_keeps_the_pending_rejection() {
-        const PING: &str = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
-        // (input line, expected error code, expected error id)
+        use tokio::io::AsyncReadExt;
+
+        // (input line, occupied slots, expected error code, expected error id)
         let cases = [
-            ("{", -32700, Value::Null),
+            ("{", 0, -32700, Value::Null),
             (
                 r#"{"jsonrpc":"1.0","id":7,"method":"ping"}"#,
+                0,
                 -32600,
                 json!(7),
             ),
-            (PING, -32600, json!(1)),
+            (
+                r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+                1,
+                -32600,
+                json!(1),
+            ),
             (
                 r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#,
+                MAX_IN_FLIGHT_REQUESTS,
                 -32000,
                 json!(9),
             ),
         ];
-        for (input, code, id) in cases {
-            let input = format!("{input}\n");
-            let (writer, output) = tokio::io::duplex(4096);
-            let reader = io::Cursor::new(input.into_bytes());
+        for (input, occupied, code, id) in cases {
+            let (writer, mut output) = tokio::io::duplex(1);
+            let reader = io::Cursor::new(format!("{input}\n").into_bytes());
             let mut transport = BoundedStdioTransport::new(reader, writer);
-            // Hold every slot, one of them under the duplicate ID.
-            let in_flight = transport.in_flight.clone();
-            let held = if code == -32000 {
-                MAX_IN_FLIGHT_REQUESTS
-            } else {
-                1
-            };
-            let _held: Vec<_> = (1..=held as i64)
-                .map(|id| in_flight.start(RequestId::Number(id)).unwrap())
+            let _held: Vec<_> = (1..=occupied as i64)
+                .map(|id| transport.in_flight.start(RequestId::Number(id)).unwrap())
                 .collect();
 
+            // Cancel once before the write starts ...
             let busy = transport.writer.clone().lock_owned().await;
             tokio::select! {
                 biased;
@@ -3822,15 +3805,31 @@ mod tests {
             }
             drop(busy);
 
-            assert!(transport.receive().await.is_none(), "input has ended");
-            transport.close().await.unwrap();
-            let mut lines = BufReader::new(output).lines();
-            let line = lines.next_line().await.unwrap();
-            let line = line.unwrap_or_else(|| panic!("lost the {code} rejection"));
-            let error: Value = serde_json::from_str(&line).unwrap();
+            // ... and again after one byte. Resuming must neither lose the
+            // rejection nor send it twice, even at EOF.
+            let mut bytes = vec![0];
+            tokio::select! {
+                _ = transport.receive() => panic!("lost the {code} rejection"),
+                result = output.read_exact(&mut bytes) => result.unwrap(),
+            };
+            let finish = async {
+                assert!(transport.receive().await.is_none(), "input has ended");
+                transport.close().await.unwrap();
+            };
+            let (_, read) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(finish, output.read_to_end(&mut bytes))
+            })
+            .await
+            .expect("rejection did not finish");
+            read.unwrap();
+            assert!(bytes.ends_with(b"\n"));
+            let error: Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(error["error"]["code"], code, "{error}");
             assert_eq!(error["id"], id, "{error}");
-            assert!(lines.next_line().await.unwrap().is_none(), "sent twice");
+            assert_eq!(
+                transport.in_flight.slots.available_permits(),
+                MAX_IN_FLIGHT_REQUESTS - occupied
+            );
         }
     }
 
