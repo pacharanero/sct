@@ -23,7 +23,7 @@ use assert_cmd::Command;
 use database::Snapshot;
 use predicates::prelude::*;
 use sct_rs::provenance::{self, COMPANION_HISTORY, COMPANION_PAYLOAD_REFSETS};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -534,6 +534,8 @@ cases:
         .stdout(predicate::str::contains("22298006"));
     baseline.assert_unchanged("sct search hybrid --dense-weight 0");
 
+    check_semantic_mcp(&db, &arrow, &server.uri(), &baseline).await;
+
     // 7. The CLI rejects oversized batches before contacting Ollama.
     let request_count = server.received_requests().await.unwrap().len();
     let mut c = Command::cargo_bin("sct").unwrap();
@@ -584,6 +586,42 @@ cases:
         .stderr(predicate::str::contains(
             "returned 1 embeddings for 2 queries",
         ));
+}
+
+/// R99: the optional tool needs the same Arrow file and mock as the CLI.
+/// The snapshot covers the codelist root, database and embeddings together.
+async fn check_semantic_mcp(db: &Path, arrow: &Path, ollama_url: &str, baseline: &Snapshot<'_>) {
+    use rmcp::{model::CallToolRequestParams, ServiceExt};
+    use std::process::Stdio;
+
+    let mut child = tokio::process::Command::new(assert_cmd::cargo::cargo_bin("sct"))
+        .args(["mcp", "--db"])
+        .arg(db)
+        .arg("--embeddings")
+        .arg(arrow)
+        .args(["--ollama-url", ollama_url, "--codelist-root"])
+        .arg(db.parent().unwrap())
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let transport = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
+    let mut client = ().serve(transport).await.unwrap();
+    let request = CallToolRequestParams::new("snomed_semantic_search")
+        .with_arguments(rmcp::object!({ "query": "heart attack", "limit": 1 }));
+    let result = client.call_tool(request).await.unwrap();
+    assert_eq!(result.is_error, Some(false), "{result:?}");
+    let content = result.structured_content.unwrap();
+    assert_eq!(content["data"][0]["id"], "22298006");
+    assert_eq!(
+        content["data"][0]["preferred_term"],
+        "Myocardial infarction"
+    );
+    baseline.assert_unchanged("snomed_semantic_search");
+    client.close().await.unwrap();
+    assert!(child.wait().await.unwrap().success());
+    baseline.assert_unchanged("sct mcp --embeddings");
 }
 
 #[test]

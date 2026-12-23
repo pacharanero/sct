@@ -5,18 +5,23 @@
 
 use assert_cmd::cargo::cargo_bin;
 use rmcp::model::{
-    CacheScope, CallToolRequestParams, ClientCapabilities, Implementation, InitializeRequestParams,
-    JsonObject, ProtocolVersion,
+    object as arguments, CacheScope, CallToolRequestParams, ClientCapabilities, Implementation,
+    InitializeRequestParams, ProtocolVersion,
 };
-use rmcp::{ClientHandler, ClientLifecycleMode, ClientServiceExt, ServiceExt};
+use rmcp::service::RunningService;
+use rmcp::{ClientHandler, ClientLifecycleMode, ClientServiceExt, RoleClient, ServiceExt};
 use sct_rs::commands::ndjson::{self, RefsetMode};
 use sct_rs::commands::{sqlite, tct};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+mod database;
+use database::Snapshot;
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -28,6 +33,10 @@ fn build_db() -> (tempfile::TempDir, PathBuf) {
 }
 
 fn build_db_with_tct(transitive_closure: bool) -> (tempfile::TempDir, PathBuf) {
+    build_db_with(transitive_closure, RefsetMode::Simple)
+}
+
+fn build_db_with(transitive_closure: bool, refsets: RefsetMode) -> (tempfile::TempDir, PathBuf) {
     let directory = tempfile::tempdir().unwrap();
     let ndjson_path = directory.path().join("synthetic.ndjson");
     let db = directory.path().join("synthetic.db");
@@ -36,7 +45,7 @@ fn build_db_with_tct(transitive_closure: bool) -> (tempfile::TempDir, PathBuf) {
         locale: "en-GB".to_string(),
         output: Some(ndjson_path.clone()),
         include_inactive: false,
-        refsets: RefsetMode::Simple,
+        refsets,
     })
     .unwrap();
     sqlite::run(sqlite::Args {
@@ -70,6 +79,7 @@ fn spawn_tokio_mcp(
 ) {
     let mut command = tokio_mcp_command(db, codelist_root);
     let mut child = command
+        .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -80,16 +90,12 @@ fn spawn_tokio_mcp(
     (child, stdout, stdin)
 }
 
-fn arguments(value: Value) -> JsonObject {
-    value.as_object().cloned().expect("arguments are an object")
-}
-
-#[tokio::test]
-async fn current_discovery_lists_typed_tools_and_enforces_codelist_root() {
-    let (_database_directory, db) = build_db();
-    let codelists = tempfile::tempdir().unwrap();
-    let (mut child, stdout, stdin) = spawn_tokio_mcp(&db, codelists.path());
-    let mut client = ()
+async fn discover(
+    db: &Path,
+    codelist_root: &Path,
+) -> (tokio::process::Child, RunningService<RoleClient, ()>) {
+    let (child, stdout, stdin) = spawn_tokio_mcp(db, codelist_root);
+    let client = ()
         .serve_with_lifecycle(
             (stdout, stdin),
             ClientLifecycleMode::Discover {
@@ -98,6 +104,14 @@ async fn current_discovery_lists_typed_tools_and_enforces_codelist_root() {
         )
         .await
         .unwrap();
+    (child, client)
+}
+
+#[tokio::test]
+async fn current_discovery_lists_typed_tools_and_enforces_codelist_root() {
+    let (_database_directory, db) = build_db();
+    let codelists = tempfile::tempdir().unwrap();
+    let (mut child, mut client) = discover(&db, codelists.path()).await;
 
     let peer_info = client.peer_info().expect("server discovery information");
     assert_eq!(peer_info.protocol_version, ProtocolVersion::V_2026_07_28);
@@ -215,20 +229,170 @@ async fn current_discovery_lists_typed_tools_and_enforces_codelist_root() {
     assert!(child.wait().await.unwrap().success());
 }
 
+fn assert_has_id(rows: &Value, id: &str) {
+    assert!(
+        rows.as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["id"] == id)),
+        "missing {id} in {rows}"
+    );
+}
+
+/// R99: call every tool in the live catalogue and check the terminology
+/// directory after each one. Tools that advertise `readOnlyHint` must also
+/// leave the codelists alone. This is a final-state check in DELETE journal
+/// mode, so it cannot detect transient writes. `snomed_semantic_search` needs
+/// an embeddings file and is checked in `embed_semantic.rs`.
+#[tokio::test]
+async fn every_tool_leaves_a_delete_mode_database_unchanged() {
+    // Without a closure, `snomed_ancestors` must fall back, not build one.
+    let (_database_directory, db) = build_db_with(false, RefsetMode::All);
+    let baseline = Snapshot::delete_mode(&db);
+    let codelists = tempfile::tempdir().unwrap();
+    let file = "diabetes.codelist";
+
+    let (mut child, mut client) = discover(&db, codelists.path()).await;
+    let mut unchecked = BTreeMap::new();
+    for tool in client.list_all_tools().await.unwrap() {
+        let name = tool.name.to_string();
+        let hint = tool.annotations.and_then(|hints| hints.read_only_hint);
+        let read_only = !matches!(
+            name.as_str(),
+            "codelist_new" | "codelist_add" | "codelist_remove"
+        );
+        assert_eq!(hint, Some(read_only), "{name}: wrong readOnlyHint");
+        assert!(
+            unchecked.insert(name, read_only).is_none(),
+            "duplicate tool"
+        );
+    }
+
+    // Removing each name makes missing, repeated and untested tools fail.
+    let mut call = async |tool: &'static str, input: Value| {
+        let read_only = unchecked
+            .remove(tool)
+            .unwrap_or_else(|| panic!("missing or repeated tool: {tool}"));
+        let codelists_before = Snapshot::capture(codelists.path());
+        let request = CallToolRequestParams::new(tool).with_arguments(arguments(input));
+        let result = tokio::time::timeout(Duration::from_secs(10), client.call_tool(request))
+            .await
+            .unwrap_or_else(|_| panic!("no reply to {tool}"))
+            .unwrap();
+        assert_eq!(result.is_error, Some(false), "{tool}: {result:?}");
+        baseline.assert_unchanged(tool);
+        if read_only {
+            codelists_before.assert_unchanged(tool);
+        } else {
+            let after = Snapshot::capture(codelists.path());
+            assert_eq!(after.files.len(), 1, "{tool}: unexpected codelist files");
+            let name = std::ffi::OsStr::new(file);
+            let bytes = after
+                .files
+                .get(name)
+                .unwrap_or_else(|| panic!("{tool} must create {file}"));
+            assert!(
+                Some(bytes) != codelists_before.files.get(name),
+                "{tool} must change {file}"
+            );
+        }
+        result.structured_content.expect("structured tool result")
+    };
+
+    let search = call("snomed_search", json!({ "query": "myocardial" })).await;
+    assert_eq!(search["data"][0]["id"], "22298006");
+    let concept = call("snomed_concept", json!({ "id": "22298006" })).await;
+    assert_eq!(concept["data"]["preferred_term"], "Myocardial infarction");
+    assert_eq!(
+        concept["data"]["attributes"]["finding_site"][0]["id"],
+        "74281007"
+    );
+    let children = call("snomed_children", json!({ "id": "73211009" })).await;
+    assert_has_id(&children["data"], "46635009");
+    let ancestors = call("snomed_ancestors", json!({ "id": "46635009" })).await;
+    assert_has_id(&ancestors["data"], "73211009");
+    let hierarchy = call(
+        "snomed_hierarchy",
+        json!({ "hierarchy": "Clinical finding" }),
+    )
+    .await;
+    assert_has_id(&hierarchy["data"], "22298006");
+    let mapping = call(
+        "snomed_map",
+        json!({ "code": "46635009", "terminology": "snomed", "to": "icd10" }),
+    )
+    .await;
+    assert_eq!(mapping["data"]["mapped"][0]["target"], "E109");
+
+    let refset_id = "991381000000107";
+    let refsets = call("snomed_refsets", json!({})).await;
+    assert_has_id(&refsets["data"], refset_id);
+    let members = call("snomed_refset_members", json!({ "refset_id": refset_id })).await;
+    assert_has_id(&members["data"], "46635009");
+    let comparison = call(
+        "snomed_refset_compare",
+        json!({ "refset_id_a": "900000000000526001", "refset_id_b": refset_id }),
+    )
+    .await;
+    assert_has_id(&comparison["data"]["only_in_b"]["members"], "46635009");
+    let profile = call("snomed_refset_profile", json!({ "refset_id": refset_id })).await;
+    assert_eq!(profile["data"][0]["hierarchy"], "Clinical finding");
+
+    let created = call("codelist_new", json!({ "file": file, "title": "Diabetes" })).await;
+    assert_eq!(created["message"], format!("Created {file}"));
+    let added = call(
+        "codelist_add",
+        json!({ "file": file, "sctids": ["73211009", "46635009"] }),
+    )
+    .await;
+    assert_eq!(added["data"]["added"], 2);
+    let removed = call(
+        "codelist_remove",
+        json!({ "file": file, "sctid": "73211009" }),
+    )
+    .await;
+    assert_eq!(
+        removed["message"],
+        format!("Moved 73211009 to excluded in {file}")
+    );
+    let listed = call("codelist_list", json!({})).await;
+    assert_eq!(listed["data"][0]["file"], file);
+    let read = call("codelist_read", json!({ "file": file })).await;
+    assert_has_id(&read["data"]["active_concepts"], "46635009");
+    assert_has_id(&read["data"]["excluded_concepts"], "73211009");
+    let validation = call("codelist_validate", json!({ "file": file })).await;
+    assert_eq!(validation["data"]["valid"], true);
+    let stats = call("codelist_stats", json!({ "file": file })).await;
+    assert_eq!(
+        stats["data"]["by_hierarchy"][0]["hierarchy"],
+        "Clinical finding"
+    );
+    let export = call("codelist_export", json!({ "file": file, "format": "csv" })).await;
+    assert_eq!(
+        export["message"],
+        "sctid,preferred_term\n46635009,Type 1 diabetes mellitus\n"
+    );
+    assert!(unchecked.is_empty(), "untested tools: {unchecked:?}");
+
+    client.close().await.unwrap();
+    assert!(child.wait().await.unwrap().success());
+    baseline.assert_unchanged("sct mcp");
+
+    // The control must change the database file itself.
+    tct::run(tct::Args {
+        db: db.clone(),
+        include_self: false,
+    })
+    .unwrap();
+    assert!(
+        std::fs::read(&db).unwrap() != baseline.files[db.file_name().unwrap()],
+        "`sct tct` must change the database, or this test cannot detect writes"
+    );
+}
+
 #[tokio::test]
 async fn tct_fallback_diagnostic_tracks_live_database_status() {
     let (_database_directory, db) = build_db_with_tct(false);
     let codelists = tempfile::tempdir().unwrap();
-    let (mut child, stdout, stdin) = spawn_tokio_mcp(&db, codelists.path());
-    let mut client = ()
-        .serve_with_lifecycle(
-            (stdout, stdin),
-            ClientLifecycleMode::Discover {
-                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-            },
-        )
-        .await
-        .unwrap();
+    let (mut child, mut client) = discover(&db, codelists.path()).await;
 
     let ancestors = client
         .call_tool(
@@ -338,7 +502,9 @@ async fn legacy_initialize_lifecycle_remains_supported() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_codelist_mutations_do_not_lose_updates() {
-    const SCTIDS: [&str; 8] = [
+    // Leave one of the eight slots for the setup reply until it has flushed.
+    // The transport tests exercise the exact capacity and overload boundary.
+    const SCTIDS: [&str; 7] = [
         "73211009",
         "46635009",
         "44054006",
@@ -346,21 +512,11 @@ async fn concurrent_codelist_mutations_do_not_lose_updates() {
         "195967001",
         "74281007",
         "55641003",
-        "80146002",
     ];
 
     let (_database_directory, db) = build_db();
     let codelists = tempfile::tempdir().unwrap();
-    let (mut child, stdout, stdin) = spawn_tokio_mcp(&db, codelists.path());
-    let mut client = ()
-        .serve_with_lifecycle(
-            (stdout, stdin),
-            ClientLifecycleMode::Discover {
-                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-            },
-        )
-        .await
-        .unwrap();
+    let (mut child, mut client) = discover(&db, codelists.path()).await;
 
     client
         .call_tool(
@@ -390,13 +546,14 @@ async fn concurrent_codelist_mutations_do_not_lose_updates() {
     for sctid in SCTIDS {
         let peer = peer.clone();
         removals.spawn(async move {
-            peer.call_tool(
+            let request =
                 CallToolRequestParams::new("codelist_remove").with_arguments(arguments(json!({
                     "file": "concurrent.codelist",
                     "sctid": sctid
-                }))),
-            )
-            .await
+                })));
+            tokio::time::timeout(Duration::from_secs(10), peer.call_tool(request))
+                .await
+                .unwrap_or_else(|_| panic!("no reply to codelist_remove for {sctid}"))
         });
     }
     while let Some(result) = removals.join_next().await {
