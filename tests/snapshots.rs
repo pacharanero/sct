@@ -11,6 +11,8 @@
 //! volatile fields (file paths, the building `sct` version) are redacted with
 //! insta filters.
 
+mod loopback;
+
 use assert_cmd::Command;
 use std::path::{Path, PathBuf};
 use wiremock::matchers::{method, path as wm_path};
@@ -185,8 +187,7 @@ async fn trud_list_table() {
     let base = server.uri();
     let health = format!("{}/health", server.uri());
     let output = tokio::task::spawn_blocking(move || {
-        Command::cargo_bin("sct")
-            .unwrap()
+        loopback::sct()
             .env("SCT_TRUD_API_BASE", &base)
             .env("SCT_TRUD_HEALTH_URL", &health)
             .env("TRUD_API_KEY", "test-key")

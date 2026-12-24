@@ -6,9 +6,9 @@
 //! The conventions defined here are specified in
 //! [`spec/path-resolution.md`](../../spec/path-resolution.md). In short:
 //!
-//! * Databases (`--db`) and embeddings (`--embeddings`) are auto-discovered
-//!   through a five-step chain: explicit env var → CWD → config → canonical
-//!   name under `$SCT_DATA_HOME/data` → newest matching file under that dir.
+//! * Without an explicit flag, database and embeddings discovery checks the
+//!   environment, canonical name in CWD, config, canonical name in the data
+//!   directory, newest matching file there and finally the newest match in CWD.
 //! * `$SCT_DATA_HOME` defaults to `$XDG_DATA_HOME/sct` → `~/.local/share/sct`.
 //! * `$SCT_CONFIG_HOME` defaults to `$XDG_CONFIG_HOME/sct` → `~/.config/sct`.
 //! * A single `config.toml` houses all sections (`[paths]`, `[trud]`,
@@ -91,9 +91,7 @@ pub fn derived_output(input: &Path, suffix: &str) -> PathBuf {
 ///
 /// `sct fst build` names its output after its input, so the index next door is
 /// usually `<release>.fst` rather than the canonical `snomed.fst`. Prefer the
-/// canonical name, then fall back to the newest `*.fst` in the same directory -
-/// the same shape as the `--db` chain's last two steps, minus the env var and
-/// config entry an index has never had.
+/// canonical name, then fall back to the newest `*.fst` in the same directory.
 ///
 /// `dir` is the directory to search: the working directory for `sct fst search`
 /// and `sct sayt`, or the database's directory for `sct serve`.
@@ -147,9 +145,8 @@ pub fn config_home() -> PathBuf {
     home_dir().join(".config").join("sct")
 }
 
-/// Resolve the path to the config file. Order: `$SCT_CONFIG` → `./sct.toml` →
-/// `$SCT_CONFIG_HOME/config.toml`. The returned path is the first that exists,
-/// or - if none exist - the global default under `$SCT_CONFIG_HOME`.
+/// Use an explicit `$SCT_CONFIG` path even if it does not exist. Otherwise
+/// prefer an existing `./sct.toml` over `$SCT_CONFIG_HOME/config.toml`.
 pub fn config_path() -> PathBuf {
     if let Some(p) = env_path_nonempty("SCT_CONFIG") {
         return p;
@@ -301,7 +298,7 @@ pub struct LookupConfig {
     pub strict_sctid_checksum: Option<bool>,
 }
 
-/// Load the merged config file. Missing files return `Config::default()`;
+/// Load the selected config file. Missing files return `Config::default()`;
 /// malformed files - including an unrecognised section or key, most often a
 /// typo, which `deny_unknown_fields` on every section turns into a parse
 /// error rather than a silently-defaulted field - do the same, with a stderr
@@ -461,13 +458,12 @@ impl Kind {
     }
 }
 
-/// Resolve a database path through the five-step chain. See
-/// `spec/path-resolution.md`.
+/// Resolve a database path as specified in `spec/path-resolution.md`.
 pub fn resolve_db(arg: Option<&Path>) -> Result<Resolved> {
     resolve(Kind::Db, arg, &load_config())
 }
 
-/// Resolve an embeddings file path through the five-step chain.
+/// Resolve an embeddings file path in the same order as [`resolve_db`].
 pub fn resolve_embeddings(arg: Option<&Path>) -> Result<Resolved> {
     resolve(Kind::Embeddings, arg, &load_config())
 }

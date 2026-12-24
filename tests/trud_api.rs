@@ -11,6 +11,8 @@
 //! tests never exercised: `fetch_releases` (list), the `check` exit-2 signal,
 //! and download with SHA-256 verification (match and mismatch).
 
+mod loopback;
+
 use assert_cmd::Command;
 use predicates::prelude::*;
 use sha2::{Digest, Sha256};
@@ -58,7 +60,7 @@ async fn mount_releases(server: &MockServer, body: serde_json::Value) {
 
 /// An `sct` command wired to the mock TRUD API via per-process env overrides.
 fn sct_trud(base: &str, health: &str) -> Command {
-    let mut c = Command::cargo_bin("sct").expect("sct binary builds");
+    let mut c = loopback::sct();
     c.env("SCT_TRUD_API_BASE", base)
         .env("SCT_TRUD_HEALTH_URL", health)
         .env("TRUD_API_KEY", KEY);
@@ -318,7 +320,7 @@ async fn download_rejects_traversal_in_archive_filename() {
 /// subcommands, but for `auth` it would only trigger the "env var shadows the
 /// config" warning.
 fn sct_auth(base: &str, config_home: &std::path::Path) -> Command {
-    let mut c = Command::cargo_bin("sct").expect("sct binary builds");
+    let mut c = loopback::sct();
     c.env("SCT_TRUD_API_BASE", base)
         .env("SCT_CONFIG_HOME", config_home)
         .env_remove("TRUD_API_KEY")

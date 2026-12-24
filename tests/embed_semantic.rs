@@ -18,9 +18,11 @@
 //! carries the synonym "Heart attack".
 
 mod database;
+mod loopback;
 
 use assert_cmd::Command;
 use database::Snapshot;
+use loopback::sct;
 use predicates::prelude::*;
 use sct_rs::provenance::{self, COMPANION_HISTORY, COMPANION_PAYLOAD_REFSETS};
 use std::path::{Path, PathBuf};
@@ -149,7 +151,7 @@ async fn embed_then_semantic_surfaces_myocardial_infarction() {
     let arrow = tmp.path().join("syn.arrow");
 
     // 1. Build NDJSON from the committed RF2 fixture (no network).
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["ndjson", "--rf2"])
         .arg(rf2_fixture())
         .args(["--locale", "en-GB", "--refsets", "all", "--output"])
@@ -157,14 +159,14 @@ async fn embed_then_semantic_surfaces_myocardial_infarction() {
     run(c).await.success();
 
     // 2. Build the lexical and fuzzy artefacts used by retrieval comparison.
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["sqlite", "--ndjson"])
         .arg(&ndjson)
         .arg("--output")
         .arg(&db);
     run(c).await.success();
 
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["fst", "build", "--ndjson"])
         .arg(&ndjson)
         .arg("--output")
@@ -172,7 +174,7 @@ async fn embed_then_semantic_surfaces_myocardial_infarction() {
     run(c).await.success();
 
     // 3. Embed via the mocked Ollama endpoint -> Arrow file.
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["embed", "--input"])
         .arg(&ndjson)
         .arg("--ollama-url")
@@ -210,7 +212,7 @@ async fn embed_then_semantic_surfaces_myocardial_infarction() {
     // ndjson -> embed's Arrow metadata -> info's reading of it, so asserting
     // the real fixture's release date proves the content survives the trip,
     // not just that the command exits successfully.
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.arg("info").arg(&arrow);
     run(c)
         .await
@@ -221,7 +223,7 @@ async fn embed_then_semantic_surfaces_myocardial_infarction() {
         .stdout(predicate::str::contains("Dimension:"));
 
     // 4. Semantic search for a synonym-phrase; MI (22298006) must surface.
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["semantic", "--embeddings"])
         .arg(&arrow)
         .arg("--ollama-url")
@@ -234,7 +236,7 @@ async fn embed_then_semantic_surfaces_myocardial_infarction() {
 
     // 5. Batch stdin sends both queries in one Ollama request and emits one
     // structured document whose item order matches stdin.
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["semantic", "--embeddings"])
         .arg(&arrow)
         .arg("--ollama-url")
@@ -282,7 +284,7 @@ cases:
     )
     .unwrap();
     let benchmark = |format: &str, compare: bool| {
-        let mut c = Command::cargo_bin("sct").unwrap();
+        let mut c = sct();
         c.args(["bench", "--no-provenance", "semantic", "--embeddings"])
             .arg(&arrow)
             .arg("--ollama-url")
@@ -391,7 +393,7 @@ cases:
 
     // 6b. `sct search hybrid` fuses the same three rankings, reports which
     // searches found each concept, and never silently drops the dense part.
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["search", "hybrid", "--db"])
         .arg(&db)
         .arg("--index")
@@ -417,7 +419,7 @@ cases:
     // across both public consumers of the same fusion policy.
     let mut exact_results = Vec::new();
     for comparison in [false, true] {
-        let mut c = Command::cargo_bin("sct").unwrap();
+        let mut c = sct();
         if comparison {
             c.args(["bench", "semantic", "--corpus"])
                 .arg(&corpus)
@@ -459,7 +461,7 @@ cases:
     }
     assert_eq!(exact_results[0], exact_results[1]);
 
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["search", "hybrid", "--db"])
         .arg(&db)
         .arg("--index")
@@ -475,7 +477,7 @@ cases:
         .stdout(predicate::str::contains("22298006"));
     baseline.assert_unchanged("sct search hybrid --ids");
 
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["search", "hybrid", "--db"])
         .arg(&db)
         .arg("--index")
@@ -497,7 +499,7 @@ cases:
     baseline.assert_unchanged("sct search hybrid -");
 
     // With Ollama unreachable it fails loudly instead of degrading ...
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["search", "hybrid", "--db"])
         .arg(&db)
         .arg("--index")
@@ -513,7 +515,7 @@ cases:
     baseline.assert_unchanged("sct search hybrid (Ollama unreachable)");
 
     // ... unless the dense part is explicitly left out.
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["search", "hybrid", "--db"])
         .arg(&db)
         .arg("--index")
@@ -538,7 +540,7 @@ cases:
 
     // 7. The CLI rejects oversized batches before contacting Ollama.
     let request_count = server.received_requests().await.unwrap().len();
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["semantic", "--embeddings"])
         .arg(&arrow)
         .arg("--ollama-url")
@@ -572,7 +574,7 @@ cases:
         })))
         .mount(&malformed_server)
         .await;
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["semantic", "--embeddings"])
         .arg(&arrow)
         .arg("--ollama-url")
@@ -594,7 +596,7 @@ async fn check_semantic_mcp(db: &Path, arrow: &Path, ollama_url: &str, baseline:
     use rmcp::{model::CallToolRequestParams, ServiceExt};
     use std::process::Stdio;
 
-    let mut child = tokio::process::Command::new(assert_cmd::cargo::cargo_bin("sct"))
+    let mut child = tokio::process::Command::from(loopback::sct_std())
         .args(["mcp", "--db"])
         .arg(db)
         .arg("--embeddings")
@@ -626,7 +628,7 @@ async fn check_semantic_mcp(db: &Path, arrow: &Path, ollama_url: &str, baseline:
 
 #[test]
 fn embed_rejects_an_unadapted_model_before_reading_input() {
-    let mut command = Command::cargo_bin("sct").unwrap();
+    let mut command = sct();
     command
         .args([
             "embed",
@@ -659,14 +661,14 @@ async fn semantic_search_reports_a_retired_concept_as_inactive() {
     let ndjson = tmp.path().join("syn.ndjson");
     let arrow = tmp.path().join("syn.arrow");
 
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["ndjson", "--rf2"])
         .arg(rf2_fixture())
         .args(["--include-inactive", "--output"])
         .arg(&ndjson);
     run(c).await.success();
 
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["embed", "--input"])
         .arg(&ndjson)
         .arg("--ollama-url")
@@ -678,7 +680,7 @@ async fn semantic_search_reports_a_retired_concept_as_inactive() {
     // Query text overlaps the retired concept's own document text ("Inactive
     // example disorder"), so under the hashed bag-of-words mock it ranks
     // first by cosine similarity - a real result, not a coincidence of order.
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["semantic", "--embeddings"])
         .arg(&arrow)
         .arg("--ollama-url")
@@ -697,7 +699,7 @@ async fn semantic_search_reports_a_retired_concept_as_inactive() {
     assert_eq!(top["active"], false);
 
     // The same query, rendered as text, carries the shared INACTIVE marker.
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["semantic", "--embeddings"])
         .arg(&arrow)
         .arg("--ollama-url")
@@ -709,7 +711,7 @@ async fn semantic_search_reports_a_retired_concept_as_inactive() {
         .stdout(predicate::str::contains("⚠ [INACTIVE]"));
 
     // A query matching only an active concept carries no marker.
-    let mut c = Command::cargo_bin("sct").unwrap();
+    let mut c = sct();
     c.args(["semantic", "--embeddings"])
         .arg(&arrow)
         .arg("--ollama-url")

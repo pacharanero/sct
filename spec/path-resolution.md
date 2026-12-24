@@ -51,6 +51,8 @@ When a command takes `--db` and the flag is *not* supplied, it walks the followi
 5. **Newest `*.db` in `$SCT_DATA_HOME/data/`** - auto-discovers `sct trud download --pipeline` output, which writes files like `snomedct-monolithrf2-production-20260701t120000z.db`. Newest by `mtime`.
 6. **Newest `*.db` in the working directory** - last resort. Build commands name their output after their input (see [Write paths](#write-paths-the-stem-propagates)), so a database you just built locally is `<release>.db`, which step 2's exact-name match does not see. This step keeps the zero-flag workflow working in a directory you have just built in.
 
+Steps 5 and 6 compare modification times within each directory. The lexicographically last filename wins a tie.
+
 Step 6 runs last deliberately: it cannot shadow a flag, env var, config entry, or canonically named file, so no resolution that succeeded before it existed changes behaviour. It only converts what used to be a "not found" error into a match.
 
 Explicit `--db <path>` always wins over the chain. The path may use `~` for `$HOME`.
@@ -67,8 +69,9 @@ The command exits non-zero with a message listing every path tried:
 No SNOMED CT database found. Searched (in order):
   --db <path>                              (not supplied)
   $SCT_DB                                  (not set)
-  ./snomed.db                              (does not exist)
-  ~/.local/share/sct/data/snomed.db        (does not exist)
+  ./snomed.db                              (not present)
+  config [paths]                           (unset)
+  ~/.local/share/sct/data/snomed.db        (not present)
   ~/.local/share/sct/data/*.db (newest)    (no matches)
   ./*.db (newest)                          (no matches)
 
@@ -81,7 +84,7 @@ Build one with:
 
 ## Embeddings resolution
 
-For `sct semantic` and `sct mcp --embeddings`, the same five-step chain applies with substitutions:
+For `sct semantic`, `sct search semantic`, `sct search hybrid` and `sct bench semantic`, an explicit `--embeddings` wins. Otherwise the same discovery order applies:
 
 1. `$SCT_EMBEDDINGS`
 2. `./snomed-embeddings.arrow`
@@ -90,7 +93,7 @@ For `sct semantic` and `sct mcp --embeddings`, the same five-step chain applies 
 5. Newest `*.arrow` in `$SCT_DATA_HOME/data/`
 6. Newest `*.arrow` in the working directory
 
-The filename `snomed-embeddings.arrow` is the existing default produced by `sct embed`.
+As with `$SCT_DB`, a missing `$SCT_EMBEDDINGS` target stops discovery. `sct mcp` requires `--embeddings <file>` to register its optional semantic search tool. It never enables that tool through discovery.
 
 ---
 
@@ -170,7 +173,7 @@ Rules:
 
 ### FST index lookup
 
-`sct fst search`, `sct sayt`, and `sct serve --fst` have never had an env var or config entry, and still do not. When `--index`/`--fst` is omitted they call `paths::find_fst_index(dir)`, which prefers `snomed.fst` in that directory and otherwise takes the newest `*.fst` there - the same two final steps as the `--db` chain. `dir` is the working directory for `fst search` and `sayt`, and the database's directory for `serve`. Without this, naming an index after its input would have made `sct fst build` followed by a bare `sct fst search` fail.
+When `--index` or `--fst` is omitted, `paths::find_fst_index(dir)` prefers `snomed.fst` in that directory and otherwise takes the newest `*.fst` there. `sct fst search`, `sct search fuzzy` and `sct sayt` look in the working directory. `sct serve` looks in the database's directory. These commands have no environment variable or config entry for the index.
 
 Two write locations remain - the working directory for one-shot runs, the data home for `sct trud` automation - and the read chain finds either.
 
@@ -235,7 +238,7 @@ The error message in `resolve_db` is the diagnostic block shown above. `tui.rs` 
 
 ### Testing
 
-`paths::resolve_db` is pure I/O against the filesystem and env. Tests use `tempfile::tempdir()` for the data home and scoped env mutations. Coverage targets:
+`tests/db-selection.rs` runs `sct lookup` and `sct semantic` in temporary directories with per-child environment settings. The preferred term in each result identifies the selected file. Coverage targets:
 
 - Every step of the chain wins in isolation (flag, env, cwd, config, data-home canonical, data-home newest, cwd newest)
 - The cwd-newest step never outranks a populated data home
@@ -244,7 +247,7 @@ The error message in `resolve_db` is the diagnostic block shown above. `tui.rs` 
 - `expand_tilde` round-trips `~/foo` and `~user/foo` (we currently only support `~/`; document the limitation)
 - Missing chain → error message contains every path tried
 
-The existing trud tests already use `unsafe { std::env::set_var }` (called out in roadmap as fragile). New tests inherit that pattern but the underlying race is unchanged.
+The older in-process environment tests in `paths` and `trud` share `ENV_LOCK`. Keep new discovery cases in child processes so they can run concurrently without changing the runner's environment.
 
 ---
 

@@ -3,44 +3,32 @@
 
 #![cfg(feature = "cli")]
 
-//! R112: database selection with competing local artefacts (`R99`).
-//!
-//! Five databases are built from the committed synthetic RF2 fixture, each
-//! with a distinguishable preferred term for 22298006 (Myocardial infarction).
-//! Every child process runs with explicit HOME, XDG and SCT settings, so the
-//! developer's or runner's own artefacts can never answer. Each case asserts
-//! which database answered through the `sct lookup` result itself, not through
-//! a resolver message, proving the documented precedence
-//! `--db` > `SCT_DB` > `./snomed.db` > `[paths].db` > the data-home `snomed.db`
-//! (see `spec/path-resolution.md`).
-//!
-//! The same marker technique proves which config file is read, how the data
-//! and config homes are derived from XDG settings and HOME, how the newest
-//! database is chosen, and the embeddings chain. Embeddings are built and
-//! queried against a local mock of Ollama's `/api/embed`.
+//! R112 and R99: prove the discovery order in `spec/path-resolution.md` through
+//! the results of `sct lookup` and `sct semantic`. Each candidate artefact has
+//! a distinct preferred term for the same concept from the synthetic RF2 release.
 
+mod loopback;
+
+use assert_cmd::Command;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
     time::{Duration, SystemTime},
 };
-use wiremock::matchers::{method, path as url_path};
-use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const CONCEPT: &str = "22298006";
 const TERM: &str = "Myocardial infarction";
 
-fn rf2_fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/rf2/SnomedCT_SyntheticTest_PRODUCTION_20260101T120000Z")
+fn marked(label: &str) -> String {
+    format!("{TERM} [{label}]")
 }
 
-/// A child `sct` process isolated from every ambient discovery input.
 fn sct(root: &Path, cwd: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sct"));
+    let mut command = loopback::sct();
     command
         .current_dir(cwd)
         .env("HOME", root.join("home"))
@@ -54,91 +42,70 @@ fn sct(root: &Path, cwd: &Path) -> Command {
     command
 }
 
-fn run_ok(command: &mut Command) -> Output {
-    let output = command.output().expect("run sct");
-    assert!(
-        output.status.success(),
-        "sct failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output
+struct Fixture {
+    root: tempfile::TempDir,
+    work: PathBuf,
+    concept: Value,
 }
 
-/// Create the isolated directories and the fixture NDJSON; return the working
-/// directory and the NDJSON path.
-fn set_up(root: &Path) -> (PathBuf, PathBuf) {
-    for dir in ["home", "xdg-config", "xdg-data", "work"] {
-        fs::create_dir_all(root.join(dir)).unwrap();
-    }
-    let ndjson = root.join("fixture.ndjson");
-    run_ok(
-        sct(root, root)
+impl Fixture {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["home", "xdg-config", "xdg-data", "work"] {
+            fs::create_dir(root.path().join(dir)).unwrap();
+        }
+        let rf2 = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/rf2/SnomedCT_SyntheticTest_PRODUCTION_20260101T120000Z");
+        let output = sct(root.path(), root.path())
             .args(["ndjson", "--rf2"])
-            .arg(rf2_fixture())
-            .args(["--locale", "en-GB", "--output"])
-            .arg(&ndjson),
-    );
-    (root.join("work"), ndjson)
-}
-
-fn marked(label: &str) -> String {
-    format!("{TERM} [{label} database]")
-}
-
-/// Write a copy of the fixture whose 22298006 preferred term names `label`.
-/// The provenance line is dropped because `sct sqlite` verifies the NDJSON
-/// content fingerprint, which no longer matches once a record changes.
-fn write_marked_ndjson(root: &Path, ndjson: &Path, label: &str) -> PathBuf {
-    let text = fs::read_to_string(ndjson).expect("read fixture ndjson");
-    let mut rewritten = String::new();
-    let mut replaced = 0;
-    for line in text.lines() {
-        let mut record: Value = serde_json::from_str(line).expect("parse fixture NDJSON row");
-        if record["_type"] == "sct_provenance" {
-            continue;
+            .arg(rf2)
+            .args(["--locale", "en-GB", "--output", "-"])
+            .assert()
+            .success();
+        let ndjson = std::str::from_utf8(&output.get_output().stdout).unwrap();
+        let mut matches = ndjson
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("fixture NDJSON"))
+            .filter(|row| row["id"] == CONCEPT);
+        let concept = matches.next().expect("fixture contains 22298006");
+        assert!(matches.next().is_none(), "duplicate {CONCEPT}");
+        assert_eq!(concept["preferred_term"], TERM);
+        Self {
+            work: root.path().join("work"),
+            root,
+            concept,
         }
-        if record["id"] == CONCEPT {
-            assert_eq!(record["preferred_term"], TERM);
-            record["preferred_term"] = Value::String(marked(label));
-            rewritten.push_str(&record.to_string());
-            replaced += 1;
-        } else {
-            rewritten.push_str(line);
-        }
-        rewritten.push('\n');
     }
-    assert_eq!(replaced, 1, "the fixture should contain {CONCEPT} once");
-    let source = root.join(format!("{label}.ndjson"));
-    fs::write(&source, rewritten).expect("write marked ndjson");
-    source
+
+    // Feed each builder just the marked row. The original provenance fingerprint
+    // would be invalid after editing, and a single hit keeps ranking out of scope.
+    fn builder(&self, action: &str, label: &str, output: &Path) -> Command {
+        let mut row = self.concept.clone();
+        row["preferred_term"] = marked(label).into();
+        fs::create_dir_all(output.parent().unwrap()).unwrap();
+        let mut command = sct(self.root.path(), self.root.path());
+        command
+            .args([action, "--ndjson", "-", "--output"])
+            .arg(output)
+            .write_stdin(format!("{row}\n"));
+        command
+    }
+
+    fn build_db(&self, label: &str, db: &Path) {
+        self.builder("sqlite", label, db).assert().success();
+    }
+
+    fn lookup(&self) -> Command {
+        let mut command = sct(self.root.path(), &self.work);
+        command.args(["lookup", CONCEPT, "--format", "json"]);
+        command
+    }
 }
 
-/// Build a database that answers with the preferred term `marked(label)`.
-fn build_marked_db(root: &Path, ndjson: &Path, label: &str, db: &Path) {
-    let source = write_marked_ndjson(root, ndjson, label);
-    fs::create_dir_all(db.parent().unwrap()).unwrap();
-    run_ok(
-        sct(root, root)
-            .args(["sqlite", "--ndjson"])
-            .arg(&source)
-            .arg("--output")
-            .arg(db),
-    );
-}
-
-/// Write a config file whose `[paths]` section sets `key` to `target`.
 fn write_paths_config(file: &Path, key: &str, target: &str) {
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     let config = BTreeMap::from([("paths", BTreeMap::from([(key, target)]))]);
-    fs::write(file, toml::to_string(&config).expect("serialize config")).unwrap();
-}
-
-fn write_config(root: &Path, db: Option<&Path>) {
-    let file = root.join("config/config.toml");
-    match db {
-        Some(path) => write_paths_config(&file, "db", utf8(path)),
-        None => fs::write(file, "").unwrap(),
-    }
+    fs::write(file, toml::to_string(&config).unwrap()).unwrap();
 }
 
 fn utf8(path: &Path) -> &str {
@@ -156,186 +123,133 @@ fn set_age(path: &Path, seconds: u64) {
         .unwrap();
 }
 
-/// Run `sct lookup 22298006 --format json [extra]` and return the preferred
-/// term of the database that answered.
-fn answering_term(command: &mut Command, db: Option<&Path>) -> String {
-    command.args(["lookup", CONCEPT, "--format", "json"]);
-    if let Some(db) = db {
-        command.arg("--db").arg(db);
-    }
-    let output = run_ok(command);
-    let concept: Value = serde_json::from_slice(&output.stdout).expect("lookup emits JSON");
+fn answer(command: &mut Command) -> Value {
+    let output = command.assert().success();
+    serde_json::from_slice(&output.get_output().stdout).expect("one JSON document")
+}
+
+#[track_caller]
+fn assert_lookup(command: &mut Command, label: &str) {
+    let concept = answer(command);
     assert_eq!(concept["id"], CONCEPT);
     assert_eq!(concept["fsn"], "Myocardial infarction (disorder)");
-    concept["preferred_term"]
-        .as_str()
-        .expect("preferred term")
-        .to_owned()
+    assert_eq!(concept["preferred_term"], marked(label));
+}
+
+fn refusal(command: &mut Command) -> String {
+    let output = command.assert().failure().stdout("");
+    String::from_utf8(output.get_output().stderr.clone()).expect("UTF-8 diagnostic")
+}
+
+fn assert_search_order(stderr: &str, steps: &[&str]) {
+    // Require a separate line for each location. Both globs end in the same suffix.
+    let mut lines = stderr.lines();
+    for step in steps {
+        assert!(
+            lines.any(|line| line.contains(step)),
+            "missing or out of order: {step:?} in {stderr}"
+        );
+    }
 }
 
 #[test]
 fn database_precedence_is_proved_by_the_answering_database() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let (work, ndjson) = set_up(root);
-
-    let flag_db = root.join("artefacts/flag.db");
-    let env_db = root.join("artefacts/env.db");
-    let cwd_db = work.join("snomed.db");
-    let config_db = root.join("artefacts/config's db.db");
-    let data_db = root.join("data/data/snomed.db");
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let flag = root.join("artefacts/flag.db");
+    let env = root.join("artefacts/env.db");
+    let cwd = fixture.work.join("snomed.db");
+    let config = root.join("artefacts/config's db.db");
+    let canonical = root.join("data/data/snomed.db");
     for (label, db) in [
-        ("flag", &flag_db),
-        ("env", &env_db),
-        ("cwd", &cwd_db),
-        ("config", &config_db),
-        ("data-home", &data_db),
+        ("flag", &flag),
+        ("env", &env),
+        ("cwd", &cwd),
+        ("config", &config),
+        ("data-home", &canonical),
     ] {
-        build_marked_db(root, &ndjson, label, db);
+        fixture.build_db(label, db);
     }
-    write_config(root, Some(&config_db));
+    let config_file = root.join("config/config.toml");
+    write_paths_config(&config_file, "db", utf8(&config));
 
-    // The isolated decoys stay out of the way: nothing else is discoverable.
-    assert!(!work.join("sct.toml").exists());
-
-    // 1. --db wins over every other source.
-    assert_eq!(
-        answering_term(sct(root, &work).env("SCT_DB", &env_db), Some(&flag_db)),
-        marked("flag")
+    assert_lookup(
+        fixture.lookup().env("SCT_DB", &env).arg("--db").arg(&flag),
+        "flag",
     );
+    assert_lookup(fixture.lookup().env("SCT_DB", &env), "env");
 
-    // 2. SCT_DB wins over ./snomed.db, config and the data home.
-    assert_eq!(
-        answering_term(sct(root, &work).env("SCT_DB", &env_db), None),
-        marked("env")
-    );
-
-    // A missing SCT_DB target fails loudly rather than falling through to the
-    // valid fallbacks still present.
+    // An explicit missing target must fail even with valid fallbacks.
     let missing = root.join("artefacts/missing.db");
-    let output = sct(root, &work)
-        .env("SCT_DB", &missing)
-        .args(["lookup", CONCEPT, "--format", "json"])
-        .output()
-        .expect("run sct");
-    assert!(!output.status.success(), "a missing SCT_DB must fail");
-    assert!(
-        output.stdout.is_empty(),
-        "stdout must be empty: {}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = refusal(fixture.lookup().env("SCT_DB", &missing));
     assert!(stderr.contains("$SCT_DB"), "{stderr}");
-    assert!(
-        stderr.contains(&missing.display().to_string()),
-        "the diagnostic should name the missing target: {stderr}"
-    );
+    assert!(stderr.contains(utf8(&missing)), "{stderr}");
 
-    // 3. ./snomed.db wins over config and the data home.
-    assert_eq!(answering_term(&mut sct(root, &work), None), marked("cwd"));
-
-    // 4. Config [paths].db wins over the data home.
-    fs::remove_file(&cwd_db).unwrap();
-    assert_eq!(
-        answering_term(&mut sct(root, &work), None),
-        marked("config")
-    );
-
-    // 5. With the higher-priority options gone, the data-home canonical DB wins.
-    write_config(root, None);
-    assert_eq!(
-        answering_term(&mut sct(root, &work), None),
-        marked("data-home")
-    );
+    assert_lookup(&mut fixture.lookup(), "cwd");
+    fs::remove_file(&cwd).unwrap();
+    assert_lookup(&mut fixture.lookup(), "config");
+    fs::remove_file(&config_file).unwrap();
+    assert_lookup(&mut fixture.lookup(), "data-home");
 }
 
 #[test]
 fn config_file_precedence_is_proved_by_the_answering_database() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let (work, ndjson) = set_up(root);
-
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
     let explicit = root.join("explicit.toml");
-    let project = work.join("sct.toml");
-    let config_home = root.join("config/config.toml");
-    let xdg = root.join("xdg-config/sct/config.toml");
-    let home = root.join("home/.config/sct/config.toml");
+    let project = fixture.work.join("sct.toml");
     for (label, file) in [
         ("explicit", &explicit),
         ("project", &project),
-        ("config-home", &config_home),
-        ("xdg", &xdg),
+        ("config-home", &root.join("config/config.toml")),
+        ("xdg", &root.join("xdg-config/sct/config.toml")),
     ] {
         let db = root.join(format!("artefacts/{label}.db"));
-        build_marked_db(root, &ndjson, label, &db);
+        fixture.build_db(label, &db);
         write_paths_config(file, "db", utf8(&db));
     }
     // A leading `~/` in a config value follows the child's HOME.
-    build_marked_db(root, &ndjson, "home", &root.join("home/snomed/home.db"));
+    fixture.build_db("home", &root.join("home/snomed/home.db"));
+    let home = root.join("home/.config/sct/config.toml");
     write_paths_config(&home, "db", "~/snomed/home.db");
-    build_marked_db(
-        root,
-        &ndjson,
-        "data-home",
-        &root.join("data/data/snomed.db"),
-    );
+    fixture.build_db("data-home", &root.join("data/data/snomed.db"));
 
-    // 1. SCT_CONFIG wins over every discovered config file.
-    assert_eq!(
-        answering_term(sct(root, &work).env("SCT_CONFIG", &explicit), None),
-        marked("explicit")
-    );
+    assert_lookup(fixture.lookup().env("SCT_CONFIG", &explicit), "explicit");
+    assert_lookup(&mut fixture.lookup(), "project");
 
-    // 2. ./sct.toml wins over the config home.
-    assert_eq!(
-        answering_term(&mut sct(root, &work), None),
-        marked("project")
-    );
-
-    // Files are not layered: a project config without [paths] hides the config
-    // home's [paths], so resolution moves on to the data home.
+    // Files are not layered: a project config without [paths] hides the
+    // config home's [paths], so resolution moves on to the data home.
     fs::write(&project, "[lookup]\nstrict_sctid_checksum = true\n").unwrap();
-    assert_eq!(
-        answering_term(&mut sct(root, &work), None),
-        marked("data-home")
-    );
+    assert_lookup(&mut fixture.lookup(), "data-home");
     fs::remove_file(&project).unwrap();
 
-    // 3. SCT_CONFIG_HOME, then XDG_CONFIG_HOME/sct, then HOME/.config/sct.
-    assert_eq!(
-        answering_term(&mut sct(root, &work), None),
-        marked("config-home")
-    );
-    assert_eq!(
-        answering_term(sct(root, &work).env_remove("SCT_CONFIG_HOME"), None),
-        marked("xdg")
-    );
-    assert_eq!(
-        answering_term(
-            sct(root, &work)
-                .env_remove("SCT_CONFIG_HOME")
-                .env_remove("XDG_CONFIG_HOME"),
-            None
-        ),
-        marked("home")
+    assert_lookup(&mut fixture.lookup(), "config-home");
+    assert_lookup(fixture.lookup().env_remove("SCT_CONFIG_HOME"), "xdg");
+    assert_lookup(
+        fixture
+            .lookup()
+            .env_remove("SCT_CONFIG_HOME")
+            .env_remove("XDG_CONFIG_HOME"),
+        "home",
     );
 }
 
 #[test]
 fn data_home_and_newest_database_are_proved_by_the_answering_database() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let (work, ndjson) = set_up(root);
-
-    // Release-named files, so no canonical `snomed.db` can answer. The newest
-    // file sorts first by name, so name order alone would choose wrongly.
-    let newest = root.join("data/data/a-newest.db");
-    let older = root.join("data/data/b-older.db");
-    let cwd = work.join("z-local.db");
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let data = root.join("data").join("data");
+    let canonical = data.join("snomed.db");
+    let newest = data.join("a-newest.db");
+    let older = data.join("b-older.db");
+    let local = fixture.work.join("a-local.db");
+    let other = fixture.work.join("z-local.db");
     for (label, db, age) in [
+        ("canonical", &canonical, 500),
         ("newest", &newest, 100),
         ("older", &older, 200),
-        ("cwd", &cwd, 0),
+        ("local", &local, 0),
+        ("other", &other, 300),
         ("xdg", &root.join("xdg-data/sct/data/release.db"), 300),
         (
             "home",
@@ -343,89 +257,95 @@ fn data_home_and_newest_database_are_proved_by_the_answering_database() {
             300,
         ),
     ] {
-        build_marked_db(root, &ndjson, label, db);
+        fixture.build_db(label, db);
         set_age(db, age);
     }
 
-    // SCT_DATA_HOME wins, and its newest file beats a newer one in the working
-    // directory.
-    assert_eq!(
-        answering_term(&mut sct(root, &work), None),
-        marked("newest")
-    );
-
-    // Equal modification times fall back to the file name, not directory order.
+    // The canonical name beats a newer release, which in turn beats a newer
+    // working-directory file. In both directories the newest name sorts first.
+    assert_lookup(&mut fixture.lookup(), "canonical");
+    fs::remove_file(&canonical).unwrap();
+    assert_lookup(&mut fixture.lookup(), "newest");
+    // At equal modification times the lexicographically last name wins.
     set_age(&older, 100);
-    assert_eq!(answering_term(&mut sct(root, &work), None), marked("older"));
+    assert_lookup(&mut fixture.lookup(), "older");
 
-    // Without SCT_DATA_HOME: XDG_DATA_HOME/sct, then HOME/.local/share/sct.
-    assert_eq!(
-        answering_term(sct(root, &work).env_remove("SCT_DATA_HOME"), None),
-        marked("xdg")
-    );
-    assert_eq!(
-        answering_term(
-            sct(root, &work)
-                .env_remove("SCT_DATA_HOME")
-                .env_remove("XDG_DATA_HOME"),
-            None
-        ),
-        marked("home")
+    assert_lookup(fixture.lookup().env_remove("SCT_DATA_HOME"), "xdg");
+    assert_lookup(
+        fixture
+            .lookup()
+            .env_remove("SCT_DATA_HOME")
+            .env_remove("XDG_DATA_HOME"),
+        "home",
     );
 
-    // The working directory's newest database is the last resort.
     fs::remove_file(&newest).unwrap();
     fs::remove_file(&older).unwrap();
-    assert_eq!(answering_term(&mut sct(root, &work), None), marked("cwd"));
+    assert_lookup(&mut fixture.lookup(), "local");
+    set_age(&local, 400);
+    assert_lookup(&mut fixture.lookup(), "other");
+    fs::remove_file(&local).unwrap();
+    fs::remove_file(&other).unwrap();
+    assert_search_order(
+        &refusal(&mut fixture.lookup()),
+        &[
+            "No SNOMED CT database found",
+            "--db <path>",
+            "$SCT_DB",
+            "./snomed.db",
+            "config [paths]",
+            utf8(&canonical),
+            &format!("{} (newest)", data.join("*.db").display()),
+            "./*.db (newest)",
+        ],
+    );
 }
 
-/// Answer `/api/embed` with one identical unit vector per input. Each
-/// embeddings file holds a single concept, so ranking plays no part.
-fn embed_response(request: &Request) -> ResponseTemplate {
-    let body: Value = serde_json::from_slice(&request.body).expect("embed request JSON");
-    let inputs = body["input"].as_array().expect("embed inputs").len();
+#[track_caller]
+fn assert_semantic(command: &mut Command, label: &str) {
+    let results = answer(command);
+    assert_eq!(results.as_array().expect("result array").len(), 1);
+    assert_eq!(results[0]["id"], CONCEPT);
+    assert_eq!(results[0]["preferred_term"], marked(label));
+}
+
+async fn refusal_before_ollama(command: &mut Command, server: &MockServer) -> String {
+    let before = server.received_requests().await.unwrap().len();
+    let stderr = refusal(command);
+    let after = server.received_requests().await.unwrap().len();
+    assert_eq!(
+        after, before,
+        "discovery failed but Ollama received a request"
+    );
+    stderr
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn embeddings_precedence_is_proved_by_the_answering_file() {
+    // The probe, single-concept build and query each need one unit vector.
+    let server = MockServer::start().await;
     let mut vector = vec![0f32; 768];
     vector[0] = 1.0;
-    ResponseTemplate::new(200)
-        .set_body_json(serde_json::json!({ "embeddings": vec![vector; inputs] }))
-}
+    Mock::given(method("POST"))
+        .and(path("/api/embed"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "embeddings": [vector]
+        })))
+        .mount(&server)
+        .await;
 
-#[test]
-fn embeddings_precedence_is_proved_by_the_answering_file() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
-    let server = runtime.block_on(async {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(url_path("/api/embed"))
-            .respond_with(embed_response)
-            .mount(&server)
-            .await;
-        server
-    });
-    let url = server.uri();
-    let requests = || {
-        runtime
-            .block_on(server.received_requests())
-            .expect("request recording")
-            .len()
-    };
-
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let (work, ndjson) = set_up(root);
-
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let data = root.join("data").join("data");
     let flag = root.join("artefacts/flag.arrow");
     let env = root.join("artefacts/env.arrow");
-    let cwd = work.join("snomed-embeddings.arrow");
+    let cwd = fixture.work.join("snomed-embeddings.arrow");
     let config = root.join("artefacts/config's embeddings.arrow");
-    let canonical = root.join("data/data/snomed-embeddings.arrow");
-    let newest = root.join("data/data/a-newest.arrow");
-    let older = root.join("data/data/b-older.arrow");
-    let cwd_newest = work.join("release-embeddings.arrow");
+    let canonical = data.join("snomed-embeddings.arrow");
+    let newest = data.join("a-newest.arrow");
+    let older = data.join("b-older.arrow");
+    let local = fixture.work.join("a-local.arrow");
+    let other = fixture.work.join("z-local.arrow");
     for (label, arrow, age) in [
         ("flag", &flag, 500),
         ("env", &env, 500),
@@ -434,109 +354,72 @@ fn embeddings_precedence_is_proved_by_the_answering_file() {
         ("canonical", &canonical, 500),
         ("newest", &newest, 100),
         ("older", &older, 200),
-        ("cwd-newest", &cwd_newest, 0),
+        ("local", &local, 0),
+        ("other", &other, 300),
     ] {
-        let source = write_marked_ndjson(root, &ndjson, label);
-        let concept = fs::read_to_string(&source)
-            .unwrap()
-            .lines()
-            .find(|line| line.contains(&marked(label)))
-            .expect("marked concept")
-            .to_owned();
-        fs::write(&source, concept + "\n").unwrap();
-        fs::create_dir_all(arrow.parent().unwrap()).unwrap();
-        run_ok(
-            sct(root, root)
-                .args(["embed", "--ollama-url", &url, "--input"])
-                .arg(&source)
-                .arg("--output")
-                .arg(arrow),
-        );
+        fixture
+            .builder("embed", label, arrow)
+            .arg("--ollama-url")
+            .arg(server.uri())
+            .assert()
+            .success();
         set_age(arrow, age);
     }
     let config_file = root.join("config/config.toml");
     write_paths_config(&config_file, "embeddings", utf8(&config));
 
-    let semantic = |command: &mut Command| {
+    let semantic = || {
+        let mut command = sct(root, &fixture.work);
         command
             .args(["semantic", "heart attack", "--format", "json"])
-            .args(["--no-provenance", "--ollama-url", &url])
-            .output()
-            .expect("run sct")
+            .args(["--no-provenance", "--ollama-url"])
+            .arg(server.uri());
+        command
     };
-    let answer = |command: &mut Command| {
-        let output = semantic(command);
-        assert!(
-            output.status.success(),
-            "sct semantic failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let results: Value = serde_json::from_slice(&output.stdout).expect("semantic emits JSON");
-        assert_eq!(results.as_array().expect("result array").len(), 1);
-        assert_eq!(results[0]["id"], CONCEPT);
-        results[0]["preferred_term"]
-            .as_str()
-            .expect("preferred term")
-            .to_owned()
-    };
-    // Discovery failures must be reported before any query leaves the process.
-    let refusal = |command: &mut Command| {
-        let before = requests();
-        let output = semantic(command);
-        assert!(!output.status.success(), "missing embeddings must fail");
-        assert!(
-            output.stdout.is_empty(),
-            "stdout must be empty: {}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-        assert_eq!(requests(), before, "no embedding request may be sent");
-        String::from_utf8(output.stderr).expect("UTF-8 stderr")
-    };
-
-    // 1-2. --embeddings, then SCT_EMBEDDINGS, win over everything discovered.
-    let mut flagged = sct(root, &work);
-    flagged.env("SCT_EMBEDDINGS", &env);
-    flagged.arg("semantic").arg("--embeddings").arg(&flag);
-    flagged.args(["heart attack", "--format", "json", "--no-provenance"]);
-    flagged.args(["--ollama-url", &url]);
-    let output = run_ok(&mut flagged);
-    let results: Value = serde_json::from_slice(&output.stdout).expect("semantic emits JSON");
-    assert_eq!(results[0]["preferred_term"], marked("flag"));
-    assert_eq!(
-        answer(sct(root, &work).env("SCT_EMBEDDINGS", &env)),
-        marked("env")
+    assert_semantic(
+        semantic()
+            .env("SCT_EMBEDDINGS", &env)
+            .arg("--embeddings")
+            .arg(&flag),
+        "flag",
     );
+    assert_semantic(semantic().env("SCT_EMBEDDINGS", &env), "env");
 
-    // A missing SCT_EMBEDDINGS target fails despite the valid fallbacks.
     let missing = root.join("artefacts/missing.arrow");
-    let stderr = refusal(sct(root, &work).env("SCT_EMBEDDINGS", &missing));
+    let stderr = refusal_before_ollama(semantic().env("SCT_EMBEDDINGS", &missing), &server).await;
     assert!(stderr.contains("$SCT_EMBEDDINGS"), "{stderr}");
     assert!(stderr.contains(utf8(&missing)), "{stderr}");
 
-    // 3-7. Remove each winner in turn to reveal the next rule.
-    assert_eq!(answer(&mut sct(root, &work)), marked("cwd"));
+    // Remove each winner in turn to reveal the next rule.
+    assert_semantic(&mut semantic(), "cwd");
     fs::remove_file(&cwd).unwrap();
-    assert_eq!(answer(&mut sct(root, &work)), marked("config"));
+    assert_semantic(&mut semantic(), "config");
     fs::remove_file(&config_file).unwrap();
-    assert_eq!(answer(&mut sct(root, &work)), marked("canonical"));
+    assert_semantic(&mut semantic(), "canonical");
     fs::remove_file(&canonical).unwrap();
-    assert_eq!(answer(&mut sct(root, &work)), marked("newest"));
+    assert_semantic(&mut semantic(), "newest");
+    set_age(&older, 100);
+    assert_semantic(&mut semantic(), "older");
     fs::remove_file(&newest).unwrap();
     fs::remove_file(&older).unwrap();
-    assert_eq!(answer(&mut sct(root, &work)), marked("cwd-newest"));
-    fs::remove_file(&cwd_newest).unwrap();
+    assert_semantic(&mut semantic(), "local");
+    set_age(&local, 400);
+    assert_semantic(&mut semantic(), "other");
+    fs::remove_file(&local).unwrap();
+    fs::remove_file(&other).unwrap();
 
-    // Nothing left: the diagnostic names each step that was tried.
-    let stderr = refusal(&mut sct(root, &work));
-    for step in [
-        "No embeddings file found",
-        "--embeddings <path>",
-        "$SCT_EMBEDDINGS",
-        "./snomed-embeddings.arrow",
-        "config [paths]",
-        "*.arrow (newest)",
-        "./*.arrow (newest)",
-    ] {
-        assert!(stderr.contains(step), "missing {step:?} in: {stderr}");
-    }
+    let stderr = refusal_before_ollama(&mut semantic(), &server).await;
+    assert_search_order(
+        &stderr,
+        &[
+            "No embeddings file found",
+            "--embeddings <path>",
+            "$SCT_EMBEDDINGS",
+            "./snomed-embeddings.arrow",
+            "config [paths]",
+            utf8(&canonical),
+            &format!("{} (newest)", data.join("*.arrow").display()),
+            "./*.arrow (newest)",
+        ],
+    );
 }
