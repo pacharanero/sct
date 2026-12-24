@@ -38,6 +38,8 @@ When `--db` is not supplied, `sct` walks this chain and uses the first match:
 5. **Newest `*.db`** in `$SCT_DATA_HOME/data/`
 6. **Newest `*.db`** in the current directory
 
+In steps 5 and 6, `sct` picks the file with the latest modification time in that directory. If times match, the last filename in lexicographic order wins.
+
 If `$SCT_DB` is set but points at a missing file, `sct` errors out rather than silently falling through - that almost always means a typo.
 
 Step 5 is the one that makes `sct trud download --pipeline` followed by `sct tui` (or `sct lookup`, or any other read-side command) Just Work.
@@ -46,7 +48,9 @@ Step 6 does the same for a database you just built by hand. Build commands name 
 
 ## Embeddings resolution (`--embeddings`)
 
-Same five-step chain, with `SCT_EMBEDDINGS` and `snomed-embeddings.arrow` substituted for their database equivalents.
+`sct semantic`, `sct search semantic`, `sct search hybrid` and `sct bench semantic` use the same order as databases. The equivalents are `$SCT_EMBEDDINGS`, `snomed-embeddings.arrow`, `[paths].embeddings` and `*.arrow`. A missing `$SCT_EMBEDDINGS` target stops discovery.
+
+`sct mcp` only enables semantic search when you pass `--embeddings <file>` explicitly.
 
 ## Config file resolution
 
@@ -56,7 +60,7 @@ The config file location is resolved as:
 2. **`./sct.toml`** in the current directory (project-local override)
 3. **`$SCT_CONFIG_HOME/config.toml`**
 
-If none exist, all sections default to empty.
+`sct` reads one file. A project `sct.toml` hides the global config even if the project file omits `[paths]`. If no file exists, all sections default to empty.
 
 ---
 

@@ -155,11 +155,18 @@ Judgement: **partial**.
 - CI does not set a repository-wide isolated data home; it relies on a clean hosted runner. That is useful operationally but is not an enforced hostile-environment test.
 - Multiple integration tests already isolate child processes. For example, `tests/empty-valuesets.rs` sets temporary `HOME`, `XDG_CONFIG_HOME`, and `SCT_DATA_HOME`, and `tests/codelist-boundaries.rs` uses equivalent temporary homes. Other suites set only `SCT_DATA_HOME`.
 - The common `tests/cli.rs` `sct()` helper does not scrub discovery variables globally.
-- `tests/db-selection.rs` (`R112`) builds five distinguishable databases from the synthetic RF2 fixture, each with a marked preferred term for 22298006, and runs `sct lookup 22298006 --format json` with explicit per-child `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `SCT_CONFIG_HOME` and `SCT_DATA_HOME`, with `SCT_CONFIG`, `SCT_DB` and `SCT_EMBEDDINGS` removed unless a case sets them. Asserting on the answering database's own result, it proves `--db` > `SCT_DB` > `./snomed.db` > `[paths].db` > the data-home `snomed.db`, and that a missing `SCT_DB` target fails with a diagnostic naming it and empty stdout while valid fallbacks exist. It does not cover newest-file tie-breaking, `./sct.toml` or `SCT_CONFIG` config discovery, the embeddings chain, or unexpected writes.
+- `tests/loopback/mod.rs` sets `NO_PROXY` for loopback addresses in child processes that use mock Ollama and TRUD servers. This keeps local requests away from an inherited proxy. It does not block outbound connections.
+- **Path discovery (`R112`, `R99`).** `tests/db-selection.rs` controls `HOME`, XDG and `SCT_*` discovery settings per child. It builds competing files from synthetic RF2 concept 22298006 (Myocardial infarction). Each file has a distinct preferred term, so `sct lookup` and `sct semantic` results identify the file used.
+  - `database_precedence_is_proved_by_the_answering_database` checks `--db` > `SCT_DB` > `./snomed.db` > `[paths].db` > the data-home `snomed.db`.
+  - `config_file_precedence_is_proved_by_the_answering_database` checks `SCT_CONFIG` > `./sct.toml` > `SCT_CONFIG_HOME` > `XDG_CONFIG_HOME/sct` > `HOME/.config/sct`. A project config without `[paths]` hides the config home's `[paths]`. A leading `~/` follows the child's `HOME`.
+  - `data_home_and_newest_database_are_proved_by_the_answering_database` checks `SCT_DATA_HOME` > `XDG_DATA_HOME/sct` > `HOME/.local/share/sct`. A canonical database beats a newer release, and the working directory's newest database comes last.
+  - `embeddings_precedence_is_proved_by_the_answering_file` checks the [embeddings order](path-resolution.md#embeddings-resolution) through `sct semantic`. Neither a missing `SCT_EMBEDDINGS` target nor an empty search sends a request to the mock Ollama server.
+  - Both file types have cases for equal modification times, competing working-directory files and failure with empty stdout. A missing environment override target must appear in the diagnostic even with valid fallbacks. An empty search must list every location in order.
+  - Gaps: unexpected writes, embeddings discovery by `search hybrid` and `bench semantic`, and a missing file named by `SCT_CONFIG`. The [config specification](path-resolution.md#config-file-resolution) leaves that last case open.
 
 ## Suggested sequence for the rest of `R99`
 
-1. Give the common CLI child helper a hermetic baseline. Explicit database precedence with conflicting environment/config/CWD artefacts is now covered by `tests/db-selection.rs`; config-file discovery and the embeddings chain are not.
+1. Isolate discovery settings in the common `tests/cli.rs` child helper.
 2. Derive a command database-access policy from dispatch, then extend the database comparison to the TUI and GUI, interactive `codelist search` and the remaining FHIR routes.
 3. Add a capability-driven unsupported-input/output matrix over real adapter surfaces and each command's advertised formats.
 4. Add a no-egress test for native SQLite/FST/SDK query paths and a maintainable inventory check for explicit network clients.
