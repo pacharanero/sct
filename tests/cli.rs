@@ -2719,3 +2719,76 @@ fn one_shot_readers_leave_a_delete_mode_database_unchanged() {
         "`sct tct` must change the database, or this test cannot detect writes"
     );
 }
+
+// --- YAML output for YAML 1.1 readers (R99) ----------------------------------
+
+fn read_yaml_1_1(bytes: &[u8]) -> serde_json::Value {
+    let config = noyalib::ParserConfig::new().version(noyalib::YamlVersion::V1_1);
+    noyalib::from_slice_with_config(bytes, &config).unwrap()
+}
+
+#[test]
+fn yaml_output_preserves_release_dates_ecl_operators_and_terms() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = build_db(dir.path());
+    let yaml = |args: &[&str]| {
+        let result = isolated_sct(dir.path())
+            .args(args)
+            .args(["--format", "yaml"])
+            .assert()
+            .success();
+        read_yaml_1_1(&result.get_output().stdout)
+    };
+    let path = db.to_str().unwrap();
+
+    let info = yaml(&["info", path]);
+    assert_eq!(info["release_date"], "2026-01-01");
+
+    let compressed = yaml(&[
+        "ecl", "compress", "44054006", "46635009", "73211009", "--db", path,
+    ]);
+    assert_eq!(compressed["ecl"], "<<73211009");
+    assert_eq!(compressed["include_operator"], "<<");
+    assert_eq!(compressed["exact"], true);
+
+    // Give a synthetic record the same spelling as the qualifier value "No".
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE concepts SET preferred_term = ?1 WHERE id = ?2",
+            ["No", "22298006"],
+        )
+        .unwrap();
+    let concept = yaml(&["lookup", "22298006", "--db", path]);
+    assert_eq!(concept["preferred_term"], "No");
+    assert_eq!(concept["active"], true);
+}
+
+#[test]
+fn diff_yaml_stdout_preserves_trailing_newlines_in_the_last_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::read_to_string(build_ndjson(dir.path())).unwrap();
+    let mut record = source
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|value| value["id"] == "22298006")
+        .unwrap();
+    // With a final |+ block, a newline added by println! becomes part of the value.
+    let hierarchy = "Clinical finding\n\n";
+    record["hierarchy"] = hierarchy.into();
+    record["preferred_term"] = "Off".into();
+    std::fs::write(dir.path().join("old.ndjson"), "").unwrap();
+    std::fs::write(dir.path().join("new.ndjson"), record.to_string() + "\n").unwrap();
+
+    let result = isolated_sct(dir.path())
+        .args(["diff", "--old", "old.ndjson", "--new", "new.ndjson"])
+        .args(["--format", "yaml"])
+        .assert()
+        .success();
+    assert_eq!(
+        read_yaml_1_1(&result.get_output().stdout),
+        serde_json::json!([{
+            "change": "added", "id": "22298006", "preferred_term": "Off", "hierarchy": hierarchy
+        }])
+    );
+}

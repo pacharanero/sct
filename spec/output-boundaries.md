@@ -22,12 +22,18 @@ The writer parses the serialised YAML and compares the complete typed `FrontMatt
 
 `noyalib` stores mapping keys as strings. Both `1:` and `"1":` can become the same key, so codelist readers and writers reject ambiguous keys throughout [sign-off records](../docs/commands/codelist.md#sign-offs). They reject non-core tags throughout the front-matter during parsing, before a tagged key can lose its tag or a tagged scalar can change type. Quoting and indentation may change on save.
 
+## YAML command output
+
+Use `OutputFormat::render` or `OutputFormat::print` for `--format yaml`. Both use `yaml::to_portable_string`, which `diff` also calls directly. The serializer quotes all string keys and values so YAML 1.1 readers such as PyYAML keep `No`, `2026-01-01` and `<<` as text. It escapes tabs and line breaks inside strings. The command adds the final newline outside the document's last value.
+
+The `.codelist` writer keeps its existing front-matter style. A YAML 1.1 reader may still interpret an unquoted front-matter date as a date.
+
 ## Command Audit
 
 | Surface | Boundary protection |
 |---|---|
 | `codelist` and its aliases; MCP codelist mutations; SDK codelist writes | Shared render/parse validation and atomic writes; field-aware CSV and Markdown exports |
-| `lexical`, `semantic`, `lookup`, `refset`, `proximal-primitives` | Single-line display fields; string identifier streams validated before result output; structured serializers unchanged |
+| `lexical`, `semantic`, `lookup`, `refset`, `proximal-primitives` | Single-line display fields; string identifier streams validated before result output; shared JSON and YAML serializers |
 | `lookup --owl` | Render checked constructors, concept SCTIDs and quoted literals. Omit labels that break pipe delimiters or line boundaries. Use `single_line` for unparsed text and member IDs. Preserve the raw expression and term map in JSON and YAML. |
 | `fst`, `sayt` | Numeric FST identifiers; single-line selection/label text; SAYT stdio uses JSON serialization |
 | `map` / `transcode` / `crosswalk` | CSV quoting and single-line TSV/text values; equivalents cells reject their internal delimiter in a code; JSON arrays preserve literal codes |
