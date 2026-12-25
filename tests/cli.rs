@@ -2719,3 +2719,50 @@ fn one_shot_readers_leave_a_delete_mode_database_unchanged() {
         "`sct tct` must change the database, or this test cannot detect writes"
     );
 }
+
+// --- YAML output for YAML 1.1 readers (R99) ----------------------------------
+
+/// PyYAML and other YAML 1.1 readers retype an unquoted `No`, `2026-01-01` or
+/// `<<`. Check the text each command emits, since a YAML 1.2 parser accepts
+/// both spellings.
+#[test]
+fn yaml_output_quotes_strings_that_yaml_1_1_readers_retype() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let db = build_db(dir.path());
+    let yaml = |args: &[&str]| -> String {
+        let result = isolated_sct(work.path())
+            .args(args)
+            .args(["--format", "yaml"])
+            .assert()
+            .success();
+        String::from_utf8(result.get_output().stdout.clone()).unwrap()
+    };
+    let path = db.to_str().unwrap();
+
+    let info = yaml(&["info", path]);
+    assert!(info.contains("\nrelease_date: \"2026-01-01\"\n"), "{info}");
+
+    let compressed = yaml(&[
+        "ecl", "compress", "44054006", "46635009", "73211009", "--db", path,
+    ]);
+    assert!(
+        compressed.contains("\necl: <<73211009\n"),
+        "unambiguous text stays unquoted: {compressed}"
+    );
+    assert!(
+        compressed.contains("\ninclude_operator: \"<<\"\n"),
+        "{compressed}"
+    );
+
+    // SNOMED CT has qualifier values whose terms are just "Yes" and "No".
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE concepts SET preferred_term = 'No' WHERE id = '22298006'",
+            [],
+        )
+        .unwrap();
+    let concept = yaml(&["lookup", "22298006", "--db", path]);
+    assert!(concept.contains("\npreferred_term: \"No\"\n"), "{concept}");
+}

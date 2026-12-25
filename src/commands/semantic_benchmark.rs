@@ -465,7 +465,7 @@ pub fn run(args: Args) -> Result<()> {
     let rendered = match format {
         OutputFormat::Text => render_text(&report),
         OutputFormat::Json => serde_json::to_string_pretty(&report)? + "\n",
-        OutputFormat::Yaml => crate::yaml::to_string(&report)?,
+        OutputFormat::Yaml => crate::yaml::to_portable_string(&report)?,
     };
     match args.output {
         Some(path) => {

@@ -22,6 +22,8 @@ The writer parses the serialised YAML and compares the complete typed `FrontMatt
 
 `noyalib` stores mapping keys as strings. Both `1:` and `"1":` can become the same key, so codelist readers and writers reject ambiguous keys throughout [sign-off records](../docs/commands/codelist.md#sign-offs). They reject non-core tags throughout the front-matter during parsing, before a tagged key can lose its tag or a tagged scalar can change type. Quoting and indentation may change on save.
 
+Command output from `--format yaml` uses `yaml::to_portable_string`. It quotes any string that a YAML 1.1 reader could treat as a boolean, null, number, date or merge key, such as `No`, `2026-01-01` or `<<`. It also quotes single-line text containing a tab, which PyYAML refuses unquoted. Use it for new YAML output. The codelist writer keeps its existing unquoted style, so a front-matter date can still become a date in a YAML 1.1 reader.
+
 ## Command Audit
 
 | Surface | Boundary protection |

@@ -49,7 +49,7 @@ impl OutputFormat {
         Ok(match self {
             Self::Text => None,
             Self::Json => Some(serde_json::to_string_pretty(value)?),
-            Self::Yaml => Some(crate::yaml::to_string(value)?),
+            Self::Yaml => Some(crate::yaml::to_portable_string(value)?),
         })
     }
 

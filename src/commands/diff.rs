@@ -170,7 +170,7 @@ pub fn run(args: Args) -> Result<()> {
             let serialized = if args.format == DiffFormat::Json {
                 serde_json::to_string_pretty(&diffs)?
             } else {
-                crate::yaml::to_string(&diffs)?
+                crate::yaml::to_portable_string(&diffs)?
             };
             match &args.output {
                 Some(p) => std::fs::write(p, serialized)
