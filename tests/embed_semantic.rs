@@ -266,7 +266,7 @@ async fn embed_then_semantic_surfaces_myocardial_infarction() {
     std::fs::write(
         &corpus,
         r#"version: 1
-name: synthetic-semantic-smoke
+name: "Off" # A YAML 1.1 reader would turn the bare name into false.
 cases:
   - id: synonym-heart-attack
     query: heart attack
@@ -300,7 +300,10 @@ cases:
     let json = benchmark("json", false).await.success();
     let report: serde_json::Value = serde_json::from_slice(&json.get_output().stdout).unwrap();
     let yaml = benchmark("yaml", false).await.success();
-    let decoded: serde_json::Value = noyalib::from_slice(&yaml.get_output().stdout).unwrap();
+    let config = noyalib::ParserConfig::new().version(noyalib::YamlVersion::V1_1);
+    let decoded: serde_json::Value =
+        noyalib::from_slice_with_config(&yaml.get_output().stdout, &config).unwrap();
+    assert_eq!(decoded["corpus"]["name"], "Off");
     for key in [
         "schema_version",
         "corpus",

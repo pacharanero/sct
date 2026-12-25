@@ -33,7 +33,7 @@ pub enum DiffFormat {
     Ndjson,
     /// A pretty JSON array of all diff records.
     Json,
-    /// A YAML list of all diff records.
+    /// A YAML list of all diff records with quoted strings.
     #[value(alias = "yml")]
     Yaml,
 }
@@ -167,15 +167,19 @@ pub fn run(args: Args) -> Result<()> {
             print_ndjson(&diffs, writer)
         }
         DiffFormat::Json | DiffFormat::Yaml => {
-            let serialized = if args.format == DiffFormat::Json {
+            let mut serialized = if args.format == DiffFormat::Json {
                 serde_json::to_string_pretty(&diffs)?
             } else {
                 crate::yaml::to_portable_string(&diffs)?
             };
+            // Keep JSON files byte-compatible. YAML files and stdout end in a newline.
+            if args.format == DiffFormat::Yaml || args.output.is_none() {
+                serialized.push('\n');
+            }
             match &args.output {
                 Some(p) => std::fs::write(p, serialized)
                     .with_context(|| format!("writing {}", p.display()))?,
-                None => println!("{serialized}"),
+                None => print!("{serialized}"),
             }
             Ok(())
         }

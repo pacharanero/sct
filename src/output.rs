@@ -19,7 +19,7 @@ pub enum OutputFormat {
     Text,
     /// Pretty JSON.
     Json,
-    /// YAML.
+    /// YAML with quoted strings for YAML 1.1 and 1.2 readers.
     #[value(alias = "yml")]
     Yaml,
 }
@@ -43,8 +43,8 @@ impl OutputFormat {
         matches!(self, Self::Json | Self::Yaml)
     }
 
-    /// Serialise `value` for the structured formats, or `None` for [`Text`](Self::Text)
-    /// (the caller renders its own human output).
+    /// Serialise `value` without a trailing newline for the structured formats,
+    /// or return `None` for [`Text`](Self::Text) so the caller can render it.
     pub fn render<T: serde::Serialize>(self, value: &T) -> anyhow::Result<Option<String>> {
         Ok(match self {
             Self::Text => None,
@@ -80,11 +80,18 @@ mod tests {
     #[test]
     fn yaml_keeps_text_distinct_from_numbers_booleans_and_nulls() {
         let value = serde_json::json!({
-            "id": "22298006", "text": ["001", "true", "null", "1e3", "2026-01-01", "", "a:\tb\r\n# c"],
+            "id": "22298006",
+            "text": [
+                "001", "true", "null", "1e3", "2026-01-01", "", "a:\tb\r\n# c",
+                "Yes", "No", "ON", "off", "12:30", "010", "1_000", "0b1_0", ".NaN"
+            ],
             "values": [true, null, 123, u64::MAX, 0.25]
         });
         let yaml = OutputFormat::Yaml.render(&value).unwrap().unwrap();
-        let decoded: serde_json::Value = crate::yaml::from_str(&yaml).unwrap();
-        assert_eq!(decoded, value);
+        for version in [noyalib::YamlVersion::V1_1, noyalib::YamlVersion::V1_2] {
+            let config = crate::yaml::parser_config().version(version);
+            let decoded: serde_json::Value = noyalib::from_str_with_config(&yaml, &config).unwrap();
+            assert_eq!(decoded, value, "{version:?}");
+        }
     }
 }
