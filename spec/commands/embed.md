@@ -364,6 +364,10 @@ Mean pooling over the final hidden states is the standard approach for sentence-
 
 Send each configured chunk as the `input` array of one `/api/embed` request. This avoids one HTTP round trip per concept while `--batch-size` keeps request and response memory bounded. Query-time stdin batches use the same endpoint: `sct semantic -` accepts at most 100 query strings, sends them in one input array, and scans the Arrow file once.
 
+Document and query embedding share `commands::ollama::embed`. The probe and every batch must return one vector per input, each with the profile's dimension. A short vector followed by a long one can shift values between concepts without changing the total length. Only validated batches enter the flat Arrow buffer, in response order. The builder waits for all batches and the model identity check before opening the output file. `--batch-size` must be positive, including for direct Rust calls.
+
+[Ollama documents unit-length vectors](https://docs.ollama.com/capabilities/embeddings). `checked_l2_norm` requires a finite sum of squares in `f32` of at least `1e-9`, the previous minimum cosine denominator applied to a vector compared with itself. This permits non-unit vectors while catching zero vectors and finite components that overflow when squared. Search applies the same check to stored rows, rejects null vectors or components and refuses a non-finite score before returning any results. These checks cannot establish that a server returned vectors in the requested order or detect every error in an older file.
+
 ---
 
 ## Future model candidates

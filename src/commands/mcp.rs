@@ -82,7 +82,8 @@ pub struct Args {
     #[arg(long, default_value = "nomic-embed-text")]
     pub model: String,
 
-    /// Ollama API base URL (used by `snomed_semantic_search`).
+    /// Ollama API base URL. A remote host receives the query text from
+    /// `snomed_semantic_search`.
     #[arg(long, default_value = "http://localhost:11434")]
     pub ollama_url: String,
 

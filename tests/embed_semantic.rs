@@ -25,6 +25,7 @@ use database::Snapshot;
 use loopback::sct;
 use predicates::prelude::*;
 use sct_rs::provenance::{self, COMPANION_HISTORY, COMPANION_PAYLOAD_REFSETS};
+use serde_json::json;
 use std::path::{Path, PathBuf};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -34,6 +35,14 @@ const DIM: usize = 768;
 fn rf2_fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/rf2/SnomedCT_SyntheticTest_PRODUCTION_20260101T120000Z")
+}
+
+/// Reserve an ephemeral loopback port without listening on it.
+fn unavailable_ollama() -> (tokio::net::TcpSocket, String) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    (socket, url)
 }
 
 /// Deterministic stand-in for a real embedding: hash each content token into a
@@ -84,8 +93,17 @@ impl Respond for EmbedResponder {
                     .collect()
             })
             .unwrap_or_default();
-        ResponseTemplate::new(200).set_body_json(serde_json::json!({ "embeddings": embeddings }))
+        ResponseTemplate::new(200).set_body_json(json!({ "embeddings": embeddings }))
     }
+}
+
+async fn reply_once(server: &MockServer, response: ResponseTemplate) {
+    Mock::given(method("POST"))
+        .and(path("/api/embed"))
+        .respond_with(response)
+        .expect(1)
+        .mount(server)
+        .await;
 }
 
 /// Run a blocking `assert_cmd` command off the async reactor.
@@ -128,14 +146,14 @@ async fn embed_then_semantic_surfaces_myocardial_infarction() {
         .await;
     Mock::given(method("GET"))
         .and(path("/api/version"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "version": "test-ollama"
         })))
         .mount(&server)
         .await;
     Mock::given(method("GET"))
         .and(path("/api/tags"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "models": [{
                 "name": "nomic-embed-text:latest",
                 "digest": "sha256:test-nomic"
@@ -173,9 +191,9 @@ async fn embed_then_semantic_surfaces_myocardial_infarction() {
         .arg(&fst);
     run(c).await.success();
 
-    // 3. Embed via the mocked Ollama endpoint -> Arrow file.
+    // 3. The 24 concepts span full batches and a shorter final batch.
     let mut c = sct();
-    c.args(["embed", "--input"])
+    c.args(["embed", "--batch-size", "5", "--input"])
         .arg(&ndjson)
         .arg("--ollama-url")
         .arg(server.uri())
@@ -502,6 +520,7 @@ cases:
     baseline.assert_unchanged("sct search hybrid -");
 
     // With Ollama unreachable it fails loudly instead of degrading ...
+    let (_socket, unavailable) = unavailable_ollama();
     let mut c = sct();
     c.args(["search", "hybrid", "--db"])
         .arg(&db)
@@ -509,10 +528,10 @@ cases:
         .arg(&fst)
         .arg("--embeddings")
         .arg(&arrow)
-        .args(["--ollama-url", "http://127.0.0.1:1", "heart attack"]);
+        .args(["--ollama-url", &unavailable, "heart attack"]);
     run(c)
         .await
-        .failure()
+        .code(1)
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains("does not fall back"));
     baseline.assert_unchanged("sct search hybrid (Ollama unreachable)");
@@ -527,7 +546,7 @@ cases:
         .arg(&arrow)
         .args([
             "--ollama-url",
-            "http://127.0.0.1:1",
+            &unavailable,
             "--dense-weight",
             "0",
             "--ids",
@@ -566,31 +585,6 @@ cases:
         server.received_requests().await.unwrap().len(),
         request_count
     );
-
-    // 8. A malformed multi-query Ollama response fails before structured
-    // stdout is written.
-    let malformed_server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/api/embed"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "embeddings": [vec![0.0f32; DIM]]
-        })))
-        .mount(&malformed_server)
-        .await;
-    let mut c = sct();
-    c.args(["semantic", "--embeddings"])
-        .arg(&arrow)
-        .arg("--ollama-url")
-        .arg(malformed_server.uri())
-        .args(["--format", "json", "-"])
-        .write_stdin("heart attack\ndiabetes\n");
-    run(c)
-        .await
-        .failure()
-        .stdout(predicate::str::is_empty())
-        .stderr(predicate::str::contains(
-            "returned 1 embeddings for 2 queries",
-        ));
 }
 
 /// R99: the optional tool needs the same Arrow file and mock as the CLI.
@@ -646,6 +640,269 @@ fn embed_rejects_an_unadapted_model_before_reading_input() {
             "is not supported by sct's model-aware adapters",
         ))
         .stderr(predicate::str::contains("embeddinggemma"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn embed_rejects_a_failed_probe_before_reading_concepts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let arrow = tmp.path().join("new.arrow");
+    for (response, expected) in [
+        (ResponseTemplate::new(404), "ollama pull embeddinggemma"),
+        (ResponseTemplate::new(503), "Ollama returned HTTP 503"),
+        (
+            ResponseTemplate::new(200).set_body_json(json!({"embeddings": [vec![0; DIM]]})),
+            "zero or near-zero norm",
+        ),
+    ] {
+        let server = MockServer::start().await;
+        reply_once(&server, response).await;
+        let mut c = sct();
+        c.args(["embed", "--input", "-", "--model", "embeddinggemma"])
+            .arg("--ollama-url")
+            .arg(server.uri())
+            .arg("--output")
+            .arg(&arrow)
+            .write_stdin("invalid NDJSON\n");
+        run(c)
+            .await
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains(expected))
+            .stderr(predicate::str::contains("Could not reach").not());
+        assert!(!arrow.exists());
+    }
+}
+
+/// Run the same two-input failures through the document and query paths.
+fn damaged_batches() -> impl Iterator<Item = (ResponseTemplate, &'static str)> {
+    let good = embed_text("heart attack");
+    let short = &good[..DIM - 1];
+    [
+        // The total length is unchanged, so only a per-vector check can see it.
+        (
+            json!([short, vec![0.5; DIM + 1]]),
+            "returned 767 dimensions for input 1",
+        ),
+        (json!([good, short]), "returned 767 dimensions for input 2"),
+        (json!([good]), "expected 2, received 1"),
+        // 1e300 overflows on conversion to f32, 1e30 only when squared.
+        (json!([good, vec![1e300; DIM]]), "non-finite squared norm"),
+        (json!([good, vec![1e30; DIM]]), "non-finite squared norm"),
+        (json!([good, vec![0; DIM]]), "zero or near-zero norm"),
+    ]
+    .into_iter()
+    .map(|(embeddings, expected)| {
+        let response = ResponseTemplate::new(200).set_body_json(json!({"embeddings": embeddings}));
+        (response, expected)
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn embed_refuses_damaged_batches_and_keeps_the_existing_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ndjson = tmp.path().join("syn.ndjson");
+    let mut c = sct();
+    c.args(["ndjson", "--rf2"])
+        .arg(rf2_fixture())
+        .arg("--output")
+        .arg(&ndjson);
+    run(c).await.success();
+
+    let arrow = tmp.path().join("existing.arrow");
+    std::fs::write(&arrow, b"previous build").unwrap();
+    let baseline = Snapshot::capture(tmp.path());
+    for (response, expected) in damaged_batches() {
+        let server = MockServer::start().await;
+        // Pass the probe and the first batch. Stop at the damaged second batch.
+        Mock::given(method("POST"))
+            .and(path("/api/embed"))
+            .respond_with(EmbedResponder)
+            .with_priority(1)
+            .up_to_n_times(2)
+            .expect(2)
+            .mount(&server)
+            .await;
+        reply_once(&server, response).await;
+
+        let mut c = sct();
+        c.args(["embed", "--batch-size", "2", "--input"])
+            .arg(&ndjson)
+            .arg("--ollama-url")
+            .arg(server.uri())
+            .arg("--output")
+            .arg(&arrow);
+        run(c)
+            .await
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains("embedding concepts 3 to 4"))
+            .stderr(predicate::str::contains(expected));
+        baseline.assert_unchanged(expected);
+    }
+}
+
+#[test]
+fn embed_rejects_a_zero_batch_size_as_a_usage_error() {
+    sct()
+        .args([
+            "embed",
+            "--ndjson",
+            "does-not-exist.ndjson",
+            "--batch-size",
+            "0",
+        ])
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr(predicate::str::contains("--batch-size"));
+}
+
+#[test]
+fn embed_rejects_zero_before_io_for_rust_callers() {
+    use sct_rs::commands::embed;
+
+    let error = embed::run(embed::Args {
+        input: PathBuf::new(),
+        model: "nomic-embed-text".into(),
+        ollama_url: String::new(),
+        output: None,
+        batch_size: 0,
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("--batch-size"), "{error}");
+}
+
+/// Write a small, pre-profile file independently of the current builder. A
+/// valid first row must never escape as a partial result if the second is bad.
+fn write_legacy_embeddings(path: &Path, last_component: Option<f32>) {
+    use arrow::array::{ArrayRef, FixedSizeListArray, StringArray};
+    use arrow::datatypes::Float32Type;
+    use arrow::ipc::writer::FileWriter;
+    use arrow::record_batch::RecordBatch;
+    use std::sync::Arc;
+
+    let first = embed_text("heart attack").into_iter().map(Some).collect();
+    let mut second = vec![Some(0.0); DIM];
+    second[DIM - 1] = last_component;
+    let vectors = [Some(first), Some(second)];
+    let values = FixedSizeListArray::from_iter_primitive::<Float32Type, _, _>(vectors, DIM as i32);
+    let ids = StringArray::from(vec!["22298006", "46635009"]);
+    let terms = StringArray::from(vec!["Myocardial infarction", "Type 1 diabetes mellitus"]);
+    let batch = RecordBatch::try_from_iter([
+        ("id", Arc::new(ids) as ArrayRef),
+        ("preferred_term", Arc::new(terms) as ArrayRef),
+        ("embedding", Arc::new(values) as ArrayRef),
+    ])
+    .unwrap();
+    let file = std::fs::File::create(path).unwrap();
+    let mut writer = FileWriter::try_new(file, &batch.schema()).unwrap();
+    writer.write(&batch).unwrap();
+    writer.finish().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn semantic_refuses_damaged_query_batches_before_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let arrow = tmp.path().join("syn.arrow");
+    write_legacy_embeddings(&arrow, Some(1.0));
+    for (response, expected) in damaged_batches() {
+        let server = MockServer::start().await;
+        reply_once(&server, response).await;
+        let mut c = sct();
+        c.args(["semantic", "--embeddings"])
+            .arg(&arrow)
+            .arg("--ollama-url")
+            .arg(server.uri())
+            .args(["--format", "json", "-"])
+            .write_stdin("heart attack\ndiabetes\n");
+        run(c)
+            .await
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains(expected));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn semantic_refuses_unusable_stored_vectors_before_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let arrow = tmp.path().join("syn.arrow");
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/embed"))
+        .respond_with(EmbedResponder)
+        .mount(&server)
+        .await;
+    let query = || {
+        let mut c = sct();
+        c.args(["semantic", "--embeddings"])
+            .arg(&arrow)
+            .arg("--ollama-url")
+            .arg(server.uri())
+            .args(["--ids", "--limit", "1", "heart attack"]);
+        run(c)
+    };
+    write_legacy_embeddings(&arrow, Some(1.0));
+    query().await.success().stdout("22298006\n");
+    for value in [0.0, f32::INFINITY, 1e30] {
+        write_legacy_embeddings(&arrow, Some(value));
+        query()
+            .await
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains("invalid embedding in Arrow row 2"));
+    }
+    write_legacy_embeddings(&arrow, None);
+    query()
+        .await
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains("null embedding or component"));
+}
+
+#[test]
+fn unreachable_ollama_fails_with_empty_stdout() {
+    let (_socket, url) = unavailable_ollama();
+    let tmp = tempfile::tempdir().unwrap();
+    let ndjson = tmp.path().join("syn.ndjson");
+    let arrow = tmp.path().join("existing.arrow");
+    let report = tmp.path().join("report.json");
+    std::fs::write(&ndjson, "").unwrap();
+    write_legacy_embeddings(&arrow, Some(1.0));
+    std::fs::write(&report, b"previous report").unwrap();
+    let baseline = Snapshot::capture(tmp.path());
+
+    let mut embed = sct();
+    embed
+        .args(["embed", "--input"])
+        .arg(&ndjson)
+        .arg("--output")
+        .arg(&arrow);
+    let mut semantic = sct();
+    semantic
+        .args(["semantic", "heart attack", "--embeddings"])
+        .arg(&arrow);
+    let mut search = sct();
+    search
+        .args(["search", "semantic", "heart attack", "--embeddings"])
+        .arg(&arrow);
+    let mut bench = sct();
+    bench
+        .args(["bench", "semantic", "--output"])
+        .arg(&report)
+        .arg("--embeddings")
+        .arg(&arrow);
+    for mut command in [embed, semantic, search, bench] {
+        command
+            .args(["--ollama-url", &url])
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains(format!(
+                "Could not reach Ollama at {url}"
+            )));
+        baseline.assert_unchanged("unreachable Ollama");
+    }
 }
 
 /// R11: a retired concept's status survives NDJSON -> Arrow (`sct embed`) ->

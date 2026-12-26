@@ -2,7 +2,7 @@
 
 Generate vector embeddings from a SNOMED CT NDJSON artefact and write an **Apache Arrow IPC file** for semantic vector search.
 
-Embeddings are produced by a local [Ollama](https://ollama.com) instance - no bundled model, no external API key. The Arrow IPC output can be queried in DuckDB, loaded into Python (PyArrow/Pandas), or imported into LanceDB or any Arrow-compatible vector store.
+[Ollama](https://ollama.com) runs locally by default. If you set `--ollama-url` to a remote host, it receives the [concept text](#embedding-text-format). Check that your licence permits this. You can query the Arrow IPC output in DuckDB, load it into Python (PyArrow/Pandas) or import it into LanceDB or another Arrow-compatible vector store.
 
 Ollama-backed `sct embed`, `sct semantic`, `sct search semantic`, `sct bench semantic`, and the semantic search tool enabled by `sct mcp --embeddings` require an external process. Release acquisition and URL codelist imports are the other explicit network clients; the native SDK, SQLite/FST, and non-semantic MCP query paths remain offline. The experimental GUI currently loads visual assets from public CDNs, tracked by `R38`/`GUI-2`.
 
@@ -23,7 +23,7 @@ sct embed --ndjson <NDJSON> [--output <FILE>] [--model <MODEL>] [--batch-size <N
 | `--ndjson <FILE>` | *(required)* | NDJSON file produced by `sct ndjson`. Use `-` for stdin. Accepts `--input` as an alias. |
 | `--output <FILE>` | *(input name + `-embeddings.arrow`)* | Output Arrow IPC file. `uk-monolith-42.ndjson` → `uk-monolith-42-embeddings.arrow`; stdin input gives `snomed-embeddings.arrow`. |
 | `--model <MODEL>` | `nomic-embed-text` | Supported profile: `nomic-embed-text` (or pinned `:v1.5`), `nomic-embed-text-v2-moe`, `qwen3-embedding:0.6b`, or `embeddinggemma`. Other models are rejected until correctly adapted. |
-| `--batch-size <N>` | `64` | Number of concepts to embed per Ollama API call. |
+| `--batch-size <N>` | `64` | Number of concepts to embed per Ollama API call. Must be at least 1. |
 | `--ollama-url <URL>` | `http://localhost:11434` | Ollama base URL. |
 
 ---
@@ -45,7 +45,7 @@ curl http://localhost:11434/api/embed \
   -d '{"model": "nomic-embed-text", "input": ["test"]}'
 ```
 
-If Ollama is not running when you run `sct embed`, you will see a helpful error with instructions to start it.
+`sct embed` probes the model, then checks each batch. It stops before creating or replacing the output file if an embedding request fails or Ollama returns the wrong number of vectors. It also rejects vectors with the wrong dimension, non-finite values or a norm too small or large for cosine scoring. A batch error reports the range of concepts and, when possible, the input position within that batch. Both start at 1.
 
 The newer Nomic v2 MoE profile is also supported, but is not the default or recommended over v1 until R15 measures it against the fixed clinical query set:
 
@@ -217,6 +217,6 @@ db.create_table("concepts", data=table, mode="overwrite")
 ## Notes
 
 - Embedding 837,930 concepts takes significant time on CPU (~30 min). A GPU or Apple Silicon machine will be much faster.
-- `nomic-embed-text` produces 768-dimensional float32 vectors. Other models with different dimensions will work automatically.
-- The complete dataset is held in memory during embedding. For limited RAM, use `--batch-size 16` or lower.
+- `nomic-embed-text` produces 768-dimensional float32 vectors. Each supported profile fixes its own dimension.
+- The build holds all concept records and one buffer of embedding values in memory. A smaller `--batch-size` reduces the memory needed for formatted text and each Ollama response. It does not reduce the size of the final Arrow column.
 - The `.arrow` file is also consumed by `sct mcp --embeddings` to expose `snomed_semantic_search` to AI clients.

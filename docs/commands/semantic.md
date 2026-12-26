@@ -117,7 +117,9 @@ A retired concept can rank highly - a semantic match does not care whether SNOME
 2. The `.arrow` file is scanned once; cosine similarity is computed between every query vector and each concept embedding.
 3. The top-N concepts for each query are printed in input order.
 
-The query is embedded using the same text template as `sct embed`, so the query vector lives in the same embedding space as the concept vectors. The search is entirely local - no network call beyond the Ollama process running on your machine.
+The model profile specifies [separate formats for queries and concepts](embed.md#embedding-text-format). The Arrow scan runs locally. If `--ollama-url` points to another machine, that machine receives the query text.
+
+If a query or stored vector cannot be scored, the command stops before printing any results, including `--ids`. For an invalid Arrow row, check the model and rebuild the file with `sct embed`. The checks cannot detect a server returning valid vectors in the wrong order.
 
 ---
 

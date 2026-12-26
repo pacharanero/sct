@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Marcus Baw and Baw Medical Ltd
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Model-specific document/query formatting for embedding retrieval.
+//! Model-specific document/query formatting and vector checks for embedding retrieval.
 
 use anyhow::Result;
 
@@ -97,9 +97,39 @@ pub fn compatible_models(stored: &str, requested: &str) -> bool {
     }
 }
 
+/// Use the same f32 arithmetic as the cosine scan. Even finite components
+/// can overflow when squared. Each vector must clear the minimum cosine
+/// denominator when compared with itself, or it could tie every score at zero.
+pub(super) fn checked_l2_norm(vector: &[f32]) -> Result<f32> {
+    let squared = vector.iter().map(|x| x * x).sum::<f32>();
+    anyhow::ensure!(
+        squared.is_finite(),
+        "non-finite squared norm (non-finite component or overflow)"
+    );
+    anyhow::ensure!(squared >= 1e-9, "zero or near-zero norm");
+    Ok(squared.sqrt())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vector_norm_must_support_cosine_scoring() {
+        assert_eq!(checked_l2_norm(&[3.0, 4.0]).unwrap(), 5.0);
+        assert!(checked_l2_norm(&[1e-4]).is_ok());
+        for value in [
+            0.0,
+            1e-5,
+            1e-30,
+            1e30,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            assert!(checked_l2_norm(&[0.0, value]).is_err(), "{value}");
+        }
+    }
 
     #[test]
     fn nomic_aliases_share_one_versioned_profile() {

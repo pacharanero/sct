@@ -4,8 +4,8 @@
 //! `sct embed` - Generate vector embeddings from a SNOMED CT NDJSON artefact
 //! and write an Apache Arrow IPC file for vector search.
 //!
-//! Embeddings are produced by an Ollama instance running locally.
-//! Default model: `nomic-embed-text` (768 dimensions, excellent for medical text).
+//! Ollama runs locally by default. The default model is `nomic-embed-text`
+//! (768 dimensions).
 //!
 //! Output format: Arrow IPC (`.arrow`) with columns:
 //!   id            - SCTID (UTF-8)
@@ -31,12 +31,13 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::ipc::writer::FileWriter;
 use arrow::record_batch::RecordBatch;
 use clap::Parser;
-use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::commands::embedding_profile::{self, EmbeddingProfile};
+use crate::commands::ollama;
 use crate::provenance::{self, Provenance};
 use crate::schema::ConceptRecord;
 
@@ -59,7 +60,7 @@ pub struct Args {
     #[arg(long, default_value = "nomic-embed-text")]
     pub model: String,
 
-    /// Ollama API base URL.
+    /// Ollama API base URL. A remote host receives the concept text.
     #[arg(long, default_value = "http://localhost:11434")]
     pub ollama_url: String,
 
@@ -72,24 +73,14 @@ pub struct Args {
     #[arg(long, short, value_parser = crate::paths::tilde_pathbuf)]
     pub output: Option<PathBuf>,
 
-    /// Number of concepts to embed per Ollama API call.
-    #[arg(long, default_value = "64")]
+    /// Number of concepts to embed per Ollama API call (at least 1).
+    #[arg(long, default_value = "64", value_parser = parse_batch_size)]
     pub batch_size: usize,
 }
 
-// ---------------------------------------------------------------------------
-// Ollama API types
-// ---------------------------------------------------------------------------
-
-#[derive(Serialize)]
-struct EmbedRequest<'a> {
-    model: &'a str,
-    input: &'a [String],
-}
-
-#[derive(Deserialize)]
-struct EmbedResponse {
-    embeddings: Vec<Vec<f32>>,
+/// Reject zero while parsing arguments: a batch must hold at least one concept.
+fn parse_batch_size(value: &str) -> Result<usize, std::num::ParseIntError> {
+    value.parse::<NonZeroUsize>().map(NonZeroUsize::get)
 }
 
 // ---------------------------------------------------------------------------
@@ -97,6 +88,8 @@ struct EmbedResponse {
 // ---------------------------------------------------------------------------
 
 pub fn run(args: Args) -> Result<()> {
+    // Rust callers can construct Args without going through clap.
+    anyhow::ensure!(args.batch_size > 0, "--batch-size must be at least 1");
     let profile = embedding_profile::resolve(&args.model)?;
     let output = crate::commands::resolve_output(
         args.output.as_deref(),
@@ -116,28 +109,13 @@ pub fn run(args: Args) -> Result<()> {
 
     let pb = crate::progress::spinner("Probing Ollama...");
 
-    // Probe Ollama with a single embedding to verify it is reachable and to
-    // discover the embedding dimension.
+    // Probe with one document so an unreachable server or wrong model fails
+    // before the input is read.
     let probe_text = profile.format_document("SNOMED CT concept");
-    let probe = call_ollama(&args.ollama_url, &args.model, &[probe_text]).context(
-        "Could not reach Ollama. Is it running?\n\
-             Start it with: ollama serve\n\
-             Then pull the model: ollama pull nomic-embed-text",
-    )?;
-    let dim = probe
-        .first()
-        .filter(|v| !v.is_empty())
-        .map(|v| v.len())
-        .context("Ollama returned an empty embedding on probe")?;
-    anyhow::ensure!(
-        dim == profile.expected_dimensions,
-        "model {} returned {dim} dimensions, but profile {} expects {}; \
-         check that the requested Ollama tag is correct",
-        args.model,
-        profile.id,
-        profile.expected_dimensions,
-    );
-    let initial_ollama_info = crate::commands::ollama::inspect(&args.ollama_url, &args.model);
+    ollama::embed(&args.ollama_url, &args.model, profile, &[probe_text])
+        .context("probing the Ollama embedding model")?;
+    let dim = profile.expected_dimensions;
+    let initial_ollama_info = ollama::inspect(&args.ollama_url, &args.model);
 
     pb.set_message(format!(
         "Ollama ready - model={}, dim={dim}. Reading concepts...",
@@ -165,25 +143,37 @@ pub fn run(args: Args) -> Result<()> {
     let bar = crate::progress::count_bar(concepts.len() as u64);
     bar.set_message(format!("Embedding (batches of {})", args.batch_size));
 
-    // Embed in batches
-    let mut all_embeddings: Vec<Vec<f32>> = Vec::with_capacity(concepts.len());
-    let texts: Vec<String> = concepts
-        .iter()
-        .map(|record| embed_text(profile, record))
-        .collect();
-
-    for (chunk_idx, chunk) in texts.chunks(args.batch_size).enumerate() {
-        let batch_vecs = call_ollama(&args.ollama_url, &args.model, chunk).with_context(|| {
-            format!(
-                "embedding batch starting at concept {}",
-                chunk_idx * args.batch_size
-            )
-        })?;
-        all_embeddings.extend(batch_vecs);
+    // Append each checked batch directly to the buffer Arrow will own. Only
+    // the current batch needs formatted texts and separate response vectors.
+    let mut values = Vec::new();
+    let value_count = concepts
+        .len()
+        .checked_mul(dim)
+        .context("too many embedding values")?;
+    values
+        .try_reserve_exact(value_count)
+        .context("allocating the embedding buffer")?;
+    for (index, chunk) in concepts.chunks(args.batch_size).enumerate() {
+        let texts: Vec<_> = chunk
+            .iter()
+            .map(|record| embed_text(profile, record))
+            .collect();
+        let vectors =
+            ollama::embed(&args.ollama_url, &args.model, profile, &texts).with_context(|| {
+                let offset = index * args.batch_size;
+                format!(
+                    "embedding concepts {} to {}",
+                    offset + 1,
+                    offset + chunk.len()
+                )
+            })?;
+        for vector in vectors {
+            values.extend(vector);
+        }
         bar.inc(chunk.len() as u64);
     }
 
-    let final_ollama_info = crate::commands::ollama::inspect(&args.ollama_url, &args.model);
+    let final_ollama_info = ollama::inspect(&args.ollama_url, &args.model);
     let model_digest = match (
         initial_ollama_info.model_digest.as_deref(),
         final_ollama_info.model_digest.as_deref(),
@@ -209,8 +199,8 @@ pub fn run(args: Args) -> Result<()> {
 
     write_arrow(
         &concepts,
-        &all_embeddings,
-        dim,
+        values,
+        profile,
         &output,
         prov.as_ref(),
         &args.model,
@@ -257,45 +247,21 @@ fn embed_text(profile: EmbeddingProfile, r: &ConceptRecord) -> String {
     profile.format_document(&body)
 }
 
-/// POST a batch of texts to the Ollama `/api/embed` endpoint.
-fn call_ollama(base_url: &str, model: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-    let url = format!("{}/api/embed", base_url.trim_end_matches('/'));
-    let body = EmbedRequest {
-        model,
-        input: texts,
-    };
-    let resp: EmbedResponse = ureq::post(&url)
-        .header("Content-Type", "application/json")
-        .send_json(&body)
-        .map_err(|e| anyhow::anyhow!("Ollama request failed: {e}"))?
-        .into_body()
-        .read_json()
-        .context("parsing Ollama response")?;
-    Ok(resp.embeddings)
-}
-
-/// Write an Arrow IPC file with columns: id, preferred_term, hierarchy, embedding.
+/// Write an Arrow IPC file with columns: id, preferred_term, hierarchy, active, embedding.
 /// Provenance (if known), the embedding model, and the text scheme are attached
 /// to the schema-level metadata so `sct semantic` can cite the source release
 /// and refuse to search with a mismatched model (same-dimension model swaps
 /// produce silently garbage similarity scores otherwise).
 fn write_arrow(
     concepts: &[ConceptRecord],
-    embeddings: &[Vec<f32>],
-    dim: usize,
+    values: Vec<f32>,
+    profile: EmbeddingProfile,
     path: &Path,
     prov: Option<&Provenance>,
     model: &str,
     model_digest: Option<&str>,
 ) -> Result<()> {
-    let profile = embedding_profile::resolve(model)?;
-    anyhow::ensure!(
-        concepts.len() == embeddings.len(),
-        "concept count ({}) != embedding count ({})",
-        concepts.len(),
-        embeddings.len()
-    );
-
+    let dim = profile.expected_dimensions as i32;
     let item_field = Arc::new(Field::new("item", DataType::Float32, false));
     let schema = Schema::new(vec![
         Field::new("id", DataType::Utf8, false),
@@ -304,7 +270,7 @@ fn write_arrow(
         Field::new("active", DataType::Boolean, false),
         Field::new(
             "embedding",
-            DataType::FixedSizeList(item_field.clone(), dim as i32),
+            DataType::FixedSizeList(item_field.clone(), dim),
             false,
         ),
     ]);
@@ -322,10 +288,14 @@ fn write_arrow(
     let hierarchies = StringArray::from_iter_values(concepts.iter().map(|c| c.hierarchy.as_str()));
     let active = BooleanArray::from_iter(concepts.iter().map(|c| Some(c.active)));
 
-    // Flatten all embedding vectors into a single Float32 array
-    let flat: Vec<f32> = embeddings.iter().flat_map(|v| v.iter().copied()).collect();
-    let flat_array = Arc::new(Float32Array::from(flat));
-    let embedding_array = FixedSizeListArray::new(item_field, dim as i32, flat_array, None);
+    let embedding_array = FixedSizeListArray::try_new_with_length(
+        item_field,
+        dim,
+        Arc::new(Float32Array::from(values)),
+        None,
+        concepts.len(),
+    )
+    .context("building the Arrow embedding column")?;
 
     let batch = RecordBatch::try_new(
         schema.clone(),

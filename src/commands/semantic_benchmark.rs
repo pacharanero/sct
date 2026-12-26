@@ -35,7 +35,7 @@ pub struct Args {
     #[arg(long, default_value = "nomic-embed-text")]
     pub model: String,
 
-    /// Ollama API base URL.
+    /// Ollama API base URL. A remote host receives the benchmark queries.
     #[arg(long, default_value = "http://localhost:11434")]
     pub ollama_url: String,
 
