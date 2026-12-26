@@ -13,7 +13,7 @@
 //!   sct semantic --embeddings snomed-embeddings.arrow "beta blocker" --model nomic-embed-text
 
 use anyhow::{Context, Result};
-use arrow::array::{AsArray, StringArray};
+use arrow::array::{Array, AsArray, StringArray};
 use arrow::datatypes::Float32Type;
 use arrow::ipc::reader::FileReader;
 use arrow::record_batch::RecordBatch;
@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use crate::commands::batch::{self, BatchItem, LineMode};
-use crate::commands::embedding_profile;
+use crate::commands::embedding_profile::{self, checked_l2_norm};
 use crate::format::{ConceptFields, ConceptFormat};
 use crate::output::OutputFormat;
 use crate::provenance::{self, OutputMode, Provenance, ProvenanceFlags};
@@ -47,7 +47,7 @@ pub struct Args {
     #[arg(long, default_value = "nomic-embed-text")]
     pub model: String,
 
-    /// Ollama API base URL.
+    /// Ollama API base URL. A remote host receives the query text.
     #[arg(long, default_value = "http://localhost:11434")]
     pub ollama_url: String,
 
@@ -374,11 +374,10 @@ fn semantic_search_many_inner(
     include_terms: bool,
 ) -> Result<Vec<Vec<ScoredConcept>>> {
     validate_limit(limit)?;
-    validate_query_count(queries.len())?;
-    if queries.is_empty() {
+    let query_vecs = embed_queries_many(ollama_url, model, queries)?;
+    if query_vecs.is_empty() {
         return Ok(Vec::new());
     }
-    let query_vecs = embed_queries_many(ollama_url, model, queries)?;
     Ok(
         search_embedding_vectors(embeddings, model, &query_vecs, limit, include_terms, &[])?
             .results,
@@ -395,7 +394,11 @@ pub(crate) fn embed_queries_many(
         return Ok(Vec::new());
     }
     let profile = embedding_profile::resolve(model)?;
-    embed_queries(ollama_url, model, profile, queries)
+    let formatted: Vec<_> = queries
+        .iter()
+        .map(|query| profile.format_query(query))
+        .collect();
+    crate::commands::ollama::embed(ollama_url, model, profile, &formatted)
 }
 
 pub(crate) fn search_embedding_vectors(
@@ -440,7 +443,10 @@ pub(crate) fn search_embedding_vectors(
         embeddings,
     )?;
 
-    let query_norms: Vec<f32> = query_vecs.iter().map(|vector| l2_norm(vector)).collect();
+    let query_norms = query_vecs
+        .iter()
+        .map(|vector| checked_l2_norm(vector))
+        .collect::<Result<Vec<_>>>()?;
     let mut results: Vec<BinaryHeap<RankedConcept>> =
         (0..query_vecs.len()).map(|_| BinaryHeap::new()).collect();
     let mut required: HashSet<&str> = required_ids.iter().map(String::as_str).collect();
@@ -449,7 +455,6 @@ pub(crate) fn search_embedding_vectors(
 
     for batch in reader {
         let batch = batch.context("reading Arrow batch")?;
-        vector_count += batch.num_rows();
 
         let ids = batch
             .column_by_name("id")
@@ -507,23 +512,31 @@ pub(crate) fn search_embedding_vectors(
             .values()
             .as_primitive_opt::<Float32Type>()
             .context("embedding values are not Float32")?;
+        anyhow::ensure!(
+            list.null_count() == 0 && flat.null_count() == 0,
+            "Arrow file contains a null embedding or component; rebuild with `sct embed`"
+        );
 
         let flat_slice = flat.values();
 
         for i in 0..batch.num_rows() {
             let start = i * stored_dim;
-            let end = start + stored_dim;
-            if end > flat_slice.len() {
-                break;
-            }
-            let stored = &flat_slice[start..end];
+            let stored = flat_slice
+                .get(start..start + stored_dim)
+                .context("incomplete Arrow embedding column")?;
+            let stored_norm = checked_l2_norm(stored).with_context(|| {
+                format!(
+                    "invalid embedding in Arrow row {}; rebuild with `sct embed`",
+                    vector_count + i + 1
+                )
+            })?;
             required.remove(ids.value(i));
-            let stored_norm = l2_norm(stored);
             let active = active_col.is_none_or(|col| col.value(i));
             for ((query_vec, query_norm), top) in
                 query_vecs.iter().zip(&query_norms).zip(results.iter_mut())
             {
                 let score = cosine_similarity(stored, query_vec, stored_norm, *query_norm);
+                anyhow::ensure!(score.is_finite(), "non-finite cosine similarity");
                 push_ranked(
                     top,
                     score,
@@ -534,6 +547,7 @@ pub(crate) fn search_embedding_vectors(
                 );
             }
         }
+        vector_count += batch.num_rows();
     }
 
     let results = results
@@ -559,22 +573,9 @@ pub(crate) fn search_embedding_vectors(
 // ---------------------------------------------------------------------------
 
 pub fn embed_query(base_url: &str, model: &str, query: &str) -> Result<Vec<f32>> {
-    let profile = embedding_profile::resolve(model)?;
-    let mut embeddings = embed_queries(base_url, model, profile, &[query.to_string()])?;
-    Ok(embeddings.pop().unwrap_or_default())
-}
-
-fn embed_queries(
-    base_url: &str,
-    model: &str,
-    profile: embedding_profile::EmbeddingProfile,
-    queries: &[String],
-) -> Result<Vec<Vec<f32>>> {
-    let formatted: Vec<String> = queries
-        .iter()
-        .map(|query| profile.format_query(query))
-        .collect();
-    crate::commands::ollama::embed(base_url, model, profile, &formatted)
+    embed_queries_many(base_url, model, &[query.to_owned()])?
+        .pop()
+        .context("Ollama returned no query embedding")
 }
 
 /// Resolve the `active` column of `batch`, or `None` if it is absent - an
@@ -720,18 +721,10 @@ fn check_text_scheme(stored: Option<&str>, path: &Path) -> Result<()> {
     }
 }
 
-fn l2_norm(v: &[f32]) -> f32 {
-    v.iter().map(|x| x * x).sum::<f32>().sqrt()
-}
-
+/// Both norms have already passed `checked_l2_norm`.
 fn cosine_similarity(a: &[f32], b: &[f32], a_norm: f32, b_norm: f32) -> f32 {
     let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
-    let denom = a_norm * b_norm;
-    if denom < 1e-9 {
-        0.0
-    } else {
-        dot / denom
-    }
+    dot / (a_norm * b_norm)
 }
 
 #[cfg(test)]
@@ -769,7 +762,7 @@ mod tests {
     #[test]
     fn cosine_identical_vectors() {
         let v = vec![1.0f32, 2.0, 3.0];
-        let norm = l2_norm(&v);
+        let norm = checked_l2_norm(&v).unwrap();
         let score = cosine_similarity(&v, &v, norm, norm);
         assert!((score - 1.0).abs() < 1e-5);
     }
@@ -778,16 +771,10 @@ mod tests {
     fn cosine_orthogonal_vectors() {
         let a = vec![1.0f32, 0.0, 0.0];
         let b = vec![0.0f32, 1.0, 0.0];
-        let a_norm = l2_norm(&a);
-        let b_norm = l2_norm(&b);
+        let a_norm = checked_l2_norm(&a).unwrap();
+        let b_norm = checked_l2_norm(&b).unwrap();
         let score = cosine_similarity(&a, &b, a_norm, b_norm);
         assert!(score.abs() < 1e-5);
-    }
-
-    #[test]
-    fn l2_norm_basic() {
-        let v = vec![3.0f32, 4.0];
-        assert!((l2_norm(&v) - 5.0).abs() < 1e-5);
     }
 
     fn batch_without_active_column() -> RecordBatch {

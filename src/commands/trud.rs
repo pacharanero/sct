@@ -1113,8 +1113,7 @@ fn run_pipeline_if_requested(
             output: Some(arrow_path),
             batch_size: 64,
         }) {
-            eprintln!("Warning: sct embed skipped - {e}");
-            eprintln!("  (Is Ollama running? Start with: ollama serve)");
+            eprintln!("Warning: sct embed skipped - {e:#}");
         }
     }
 

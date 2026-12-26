@@ -7,7 +7,7 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::commands::embedding_profile::EmbeddingProfile;
+use crate::commands::embedding_profile::{checked_l2_norm, EmbeddingProfile};
 
 #[derive(Serialize)]
 struct EmbedRequest<'a> {
@@ -20,9 +20,8 @@ struct EmbedResponse {
     embeddings: Vec<Vec<f32>>,
 }
 
-/// Embed `inputs`, which must already carry the profile's formatting. Returns
-/// one finite vector of the profile's dimension per input, in input order, or
-/// an error if Ollama's response does not have that shape.
+/// Embed inputs already formatted for the profile. Ollama supplies the order;
+/// we can check the count, dimensions and norms, but cannot detect a permutation.
 pub(crate) fn embed(
     base_url: &str,
     model: &str,
@@ -36,13 +35,7 @@ pub(crate) fn embed(
             model,
             input: inputs,
         })
-        .map_err(|e| {
-            anyhow::anyhow!(
-                "Could not reach Ollama at {base_url}: {e}\n\
-                 Ensure Ollama is running: ollama serve\n\
-                 Pull the model if needed: ollama pull {model}"
-            )
-        })?
+        .map_err(|error| request_error(error, base_url, model))?
         .into_body()
         .read_json()
         .context("parsing Ollama response")?;
@@ -50,8 +43,39 @@ pub(crate) fn embed(
     Ok(response.embeddings)
 }
 
-/// Check every vector, not only the first: the Arrow writer stores vectors
-/// end to end, so one wrong length would shift every later concept's values.
+fn request_error(error: ureq::Error, base_url: &str, model: &str) -> anyhow::Error {
+    match error {
+        ureq::Error::StatusCode(404) => anyhow::anyhow!(
+            "Ollama returned HTTP 404 for model {model}. Check --ollama-url and, \
+             if the model is missing, run `ollama pull {model}` on the server."
+        ),
+        ureq::Error::StatusCode(code) => {
+            anyhow::anyhow!("Ollama returned HTTP {code} for model {model}")
+        }
+        ureq::Error::BadUri(_) => anyhow::anyhow!("invalid Ollama URL; check --ollama-url"),
+        _ => {
+            let endpoint = origin(base_url).unwrap_or_else(|| "the configured endpoint".into());
+            anyhow::anyhow!(
+                "Could not reach Ollama at {endpoint} for model {model}: {error}\n\
+                 Check --ollama-url or start a local server with `ollama serve`."
+            )
+        }
+    }
+}
+
+/// Keep URL credentials, paths and query parameters out of diagnostics.
+fn origin(base_url: &str) -> Option<String> {
+    let uri = base_url.parse::<ureq::http::Uri>().ok()?;
+    let scheme = uri.scheme_str()?;
+    let host = uri.host()?;
+    Some(match uri.port() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    })
+}
+
+/// The Arrow writer stores vectors end to end. A short vector followed by
+/// a long one can shift values between concepts without changing the total.
 fn check_embeddings(
     embeddings: &[Vec<f32>],
     model: &str,
@@ -60,7 +84,7 @@ fn check_embeddings(
 ) -> Result<()> {
     anyhow::ensure!(
         embeddings.len() == expected_count,
-        "Ollama returned {} embeddings for {expected_count} inputs",
+        "Ollama embedding count mismatch: expected {expected_count}, received {}",
         embeddings.len(),
     );
     for (position, embedding) in embeddings.iter().enumerate() {
@@ -73,11 +97,12 @@ fn check_embeddings(
             profile.id,
             profile.expected_dimensions,
         );
-        anyhow::ensure!(
-            embedding.iter().all(|value| value.is_finite()),
-            "Ollama returned a non-finite value for input {} of {expected_count}",
-            position + 1,
-        );
+        checked_l2_norm(embedding).with_context(|| {
+            format!(
+                "Ollama returned an invalid embedding for input {} of {expected_count}",
+                position + 1
+            )
+        })?;
     }
     Ok(())
 }
@@ -155,18 +180,28 @@ mod tests {
     use crate::commands::embedding_profile;
 
     #[test]
+    fn ollama_diagnostics_name_only_the_origin() {
+        let url = "https://user:example@localhost:11434/private?key=example";
+        assert_eq!(origin(url).as_deref(), Some("https://localhost:11434"));
+        assert_eq!(
+            origin("http://[::1]/ollama").as_deref(),
+            Some("http://[::1]")
+        );
+    }
+
+    #[test]
     fn embeddings_must_match_the_inputs_and_profile() {
         let model = "nomic-embed-text";
         let profile = embedding_profile::resolve(model).unwrap();
         let good = vec![0.5; profile.expected_dimensions];
         let check = |vectors: &[Vec<f32>]| {
-            check_embeddings(vectors, model, profile, 2).map_err(|e| e.to_string())
+            check_embeddings(vectors, model, profile, 2).map_err(|e| format!("{e:#}"))
         };
         assert_eq!(check(&[good.clone(), good.clone()]), Ok(()));
 
         for vectors in [vec![], vec![good.clone()], vec![good.clone(); 3]] {
             let error = check(&vectors).unwrap_err();
-            assert!(error.contains("embeddings for 2 inputs"), "{error}");
+            assert!(error.contains("expected 2, received"), "{error}");
         }
         for length in [0, good.len() - 1, good.len() + 1] {
             let error = check(&[good.clone(), vec![0.5; length]]).unwrap_err();
@@ -177,7 +212,10 @@ mod tests {
             let mut bad = good.clone();
             *bad.last_mut().unwrap() = value;
             let error = check(&[good.clone(), bad]).unwrap_err();
-            assert!(error.contains("non-finite value for input 2"), "{error}");
+            assert!(
+                error.contains("input 2 of 2: non-finite squared norm"),
+                "{error}"
+            );
         }
     }
 
