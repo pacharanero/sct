@@ -31,8 +31,8 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::ipc::writer::FileWriter;
 use arrow::record_batch::RecordBatch;
 use clap::Parser;
-use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -72,24 +72,14 @@ pub struct Args {
     #[arg(long, short, value_parser = crate::paths::tilde_pathbuf)]
     pub output: Option<PathBuf>,
 
-    /// Number of concepts to embed per Ollama API call.
-    #[arg(long, default_value = "64")]
+    /// Number of concepts to embed per Ollama API call (at least 1).
+    #[arg(long, default_value = "64", value_parser = parse_batch_size)]
     pub batch_size: usize,
 }
 
-// ---------------------------------------------------------------------------
-// Ollama API types
-// ---------------------------------------------------------------------------
-
-#[derive(Serialize)]
-struct EmbedRequest<'a> {
-    model: &'a str,
-    input: &'a [String],
-}
-
-#[derive(Deserialize)]
-struct EmbedResponse {
-    embeddings: Vec<Vec<f32>>,
+/// Reject zero while parsing arguments: a batch must hold at least one concept.
+fn parse_batch_size(value: &str) -> Result<usize, std::num::ParseIntError> {
+    value.parse::<NonZeroUsize>().map(NonZeroUsize::get)
 }
 
 // ---------------------------------------------------------------------------
@@ -116,27 +106,11 @@ pub fn run(args: Args) -> Result<()> {
 
     let pb = crate::progress::spinner("Probing Ollama...");
 
-    // Probe Ollama with a single embedding to verify it is reachable and to
-    // discover the embedding dimension.
+    // Probe with one document so an unreachable server or wrong model fails
+    // before the input is read.
     let probe_text = profile.format_document("SNOMED CT concept");
-    let probe = call_ollama(&args.ollama_url, &args.model, &[probe_text]).context(
-        "Could not reach Ollama. Is it running?\n\
-             Start it with: ollama serve\n\
-             Then pull the model: ollama pull nomic-embed-text",
-    )?;
-    let dim = probe
-        .first()
-        .filter(|v| !v.is_empty())
-        .map(|v| v.len())
-        .context("Ollama returned an empty embedding on probe")?;
-    anyhow::ensure!(
-        dim == profile.expected_dimensions,
-        "model {} returned {dim} dimensions, but profile {} expects {}; \
-         check that the requested Ollama tag is correct",
-        args.model,
-        profile.id,
-        profile.expected_dimensions,
-    );
+    crate::commands::ollama::embed(&args.ollama_url, &args.model, profile, &[probe_text])?;
+    let dim = profile.expected_dimensions;
     let initial_ollama_info = crate::commands::ollama::inspect(&args.ollama_url, &args.model);
 
     pb.set_message(format!(
@@ -173,12 +147,14 @@ pub fn run(args: Args) -> Result<()> {
         .collect();
 
     for (chunk_idx, chunk) in texts.chunks(args.batch_size).enumerate() {
-        let batch_vecs = call_ollama(&args.ollama_url, &args.model, chunk).with_context(|| {
-            format!(
-                "embedding batch starting at concept {}",
-                chunk_idx * args.batch_size
-            )
-        })?;
+        let batch_vecs =
+            crate::commands::ollama::embed(&args.ollama_url, &args.model, profile, chunk)
+                .with_context(|| {
+                    format!(
+                        "embedding batch starting at concept {}",
+                        chunk_idx * args.batch_size
+                    )
+                })?;
         all_embeddings.extend(batch_vecs);
         bar.inc(chunk.len() as u64);
     }
@@ -255,23 +231,6 @@ fn embed_text(profile: EmbeddingProfile, r: &ConceptRecord) -> String {
         )
     };
     profile.format_document(&body)
-}
-
-/// POST a batch of texts to the Ollama `/api/embed` endpoint.
-fn call_ollama(base_url: &str, model: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-    let url = format!("{}/api/embed", base_url.trim_end_matches('/'));
-    let body = EmbedRequest {
-        model,
-        input: texts,
-    };
-    let resp: EmbedResponse = ureq::post(&url)
-        .header("Content-Type", "application/json")
-        .send_json(&body)
-        .map_err(|e| anyhow::anyhow!("Ollama request failed: {e}"))?
-        .into_body()
-        .read_json()
-        .context("parsing Ollama response")?;
-    Ok(resp.embeddings)
 }
 
 /// Write an Arrow IPC file with columns: id, preferred_term, hierarchy, embedding.

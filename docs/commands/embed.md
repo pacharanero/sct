@@ -23,7 +23,7 @@ sct embed --ndjson <NDJSON> [--output <FILE>] [--model <MODEL>] [--batch-size <N
 | `--ndjson <FILE>` | *(required)* | NDJSON file produced by `sct ndjson`. Use `-` for stdin. Accepts `--input` as an alias. |
 | `--output <FILE>` | *(input name + `-embeddings.arrow`)* | Output Arrow IPC file. `uk-monolith-42.ndjson` → `uk-monolith-42-embeddings.arrow`; stdin input gives `snomed-embeddings.arrow`. |
 | `--model <MODEL>` | `nomic-embed-text` | Supported profile: `nomic-embed-text` (or pinned `:v1.5`), `nomic-embed-text-v2-moe`, `qwen3-embedding:0.6b`, or `embeddinggemma`. Other models are rejected until correctly adapted. |
-| `--batch-size <N>` | `64` | Number of concepts to embed per Ollama API call. |
+| `--batch-size <N>` | `64` | Number of concepts to embed per Ollama API call. Must be at least 1. |
 | `--ollama-url <URL>` | `http://localhost:11434` | Ollama base URL. |
 
 ---
@@ -46,6 +46,8 @@ curl http://localhost:11434/api/embed \
 ```
 
 If Ollama is not running when you run `sct embed`, you will see a helpful error with instructions to start it.
+
+`sct embed` also stops, without writing or replacing the output file, if Ollama returns the wrong number of vectors for a batch, a vector of the wrong length or a value that is not finite.
 
 The newer Nomic v2 MoE profile is also supported, but is not the default or recommended over v1 until R15 measures it against the fixed clinical query set:
 
@@ -217,6 +219,6 @@ db.create_table("concepts", data=table, mode="overwrite")
 ## Notes
 
 - Embedding 837,930 concepts takes significant time on CPU (~30 min). A GPU or Apple Silicon machine will be much faster.
-- `nomic-embed-text` produces 768-dimensional float32 vectors. Other models with different dimensions will work automatically.
+- `nomic-embed-text` produces 768-dimensional float32 vectors. Each supported profile fixes its own dimension.
 - The complete dataset is held in memory during embedding. For limited RAM, use `--batch-size 16` or lower.
 - The `.arrow` file is also consumed by `sct mcp --embeddings` to expose `snomed_semantic_search` to AI clients.

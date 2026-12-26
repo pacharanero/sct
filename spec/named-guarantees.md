@@ -63,7 +63,7 @@ Judgement: **partial**.
 
 - **Gap - native-query no-egress test.** No integration test runs the SQLite/FST query matrix or non-semantic MCP tools in a network-denied sandbox or against a tripwire proxy and proves success without outbound attempts. Loopback listeners must be distinguished from outbound Internet access.
 - **Gap - network-client inventory drift.** No test constrains HTTP client construction to the explicit surfaces above. A source-policy test may be useful, but it must account for listener `TcpStream` use and dependencies rather than blindly grep for socket words.
-- **Gap - explicit client failure shape.** `tests/embed_semantic.rs` checks empty stdout, diagnostic stderr and a nonzero exit for `search hybrid` when Ollama is unreachable. Extend this check to URL codelist import and the other Ollama-backed commands.
+- **Explicit client failure shape (`R99`).** `tests/embed_semantic.rs` checks empty stdout, diagnostic stderr and exit code 1 for `embed`, `semantic` and `search hybrid` when Ollama is unreachable. `embed_refuses_damaged_batches_and_keeps_the_existing_file` checks the same shape when Ollama passes the initial probe and then returns a missing vector, a vector of the wrong length, a value moved between neighbouring vectors or a value too large for `f32`. An existing output file must be unchanged. **Gap:** `bench semantic`, `search semantic` and URL codelist import have no equivalent test.
 - **Gap - remote Ollama disclosure.** The endpoint is user-configurable and may be non-loopback; current help does not distinguish that from the default local Ollama topology.
 - **Gap - experimental GUI egress.** The CDN dependency must be removed and verified before GUI queries can join the offline guarantee.
 

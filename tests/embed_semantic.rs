@@ -589,7 +589,7 @@ cases:
         .failure()
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains(
-            "returned 1 embeddings for 2 queries",
+            "returned 1 embeddings for 2 inputs",
         ));
 }
 
@@ -646,6 +646,155 @@ fn embed_rejects_an_unadapted_model_before_reading_input() {
             "is not supported by sct's model-aware adapters",
         ))
         .stderr(predicate::str::contains("embeddinggemma"));
+}
+
+/// Answers the one-text probe correctly, then damages the first vectors of every
+/// larger batch. The build must notice after the probe has passed.
+struct DamagedBatchResponder(fn(&mut Vec<serde_json::Value>));
+
+impl Respond for DamagedBatchResponder {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+        let mut embeddings: Vec<serde_json::Value> = body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|text| serde_json::json!(embed_text(text.as_str().unwrap())))
+            .collect();
+        if embeddings.len() > 1 {
+            (self.0)(&mut embeddings);
+        }
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({ "embeddings": embeddings }))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn embed_refuses_damaged_batches_and_keeps_the_existing_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ndjson = tmp.path().join("syn.ndjson");
+    let mut c = sct();
+    c.args(["ndjson", "--rf2"])
+        .arg(rf2_fixture())
+        .arg("--output")
+        .arg(&ndjson);
+    run(c).await.success();
+
+    type Damage = fn(&mut Vec<serde_json::Value>);
+    let cases: [(&str, Damage, &str); 4] = [
+        // The total length is unchanged, so only a per-vector check can see it.
+        (
+            "value moved between neighbours",
+            |vectors| {
+                let moved = vectors[0].as_array_mut().unwrap().pop().unwrap();
+                vectors[1].as_array_mut().unwrap().insert(0, moved);
+            },
+            "returned 767 dimensions for input 1",
+        ),
+        (
+            "short vector",
+            |vectors| {
+                vectors[1].as_array_mut().unwrap().pop();
+            },
+            "returned 767 dimensions for input 2",
+        ),
+        (
+            "missing vector",
+            |vectors| {
+                vectors.pop();
+            },
+            "embeddings for",
+        ),
+        // Valid JSON, but too large for the stored f32.
+        (
+            "overflowing value",
+            |vectors| vectors[0][0] = serde_json::json!(1e300),
+            "non-finite value for input 1",
+        ),
+    ];
+
+    for (name, damage, expected) in cases {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/embed"))
+            .respond_with(DamagedBatchResponder(damage))
+            .mount(&server)
+            .await;
+        let arrow = tmp.path().join("existing.arrow");
+        std::fs::write(&arrow, b"previous build").unwrap();
+
+        let mut c = sct();
+        c.args(["embed", "--input"])
+            .arg(&ndjson)
+            .arg("--ollama-url")
+            .arg(server.uri())
+            .arg("--output")
+            .arg(&arrow);
+        let result = run(c).await;
+        let output = result.get_output();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+        assert!(output.stdout.is_empty(), "{name}: stdout must be empty");
+        assert!(
+            stderr.contains("embedding batch starting at concept 0") && stderr.contains(expected),
+            "{name}: {stderr}"
+        );
+        assert_eq!(
+            std::fs::read(&arrow).unwrap(),
+            b"previous build",
+            "{name}: the existing file must survive"
+        );
+    }
+}
+
+#[test]
+fn embed_rejects_a_zero_batch_size_as_a_usage_error() {
+    sct()
+        .args([
+            "embed",
+            "--ndjson",
+            "does-not-exist.ndjson",
+            "--batch-size",
+            "0",
+        ])
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr(predicate::str::contains("--batch-size"));
+}
+
+/// The unreachable-server contract for `sct embed` and `sct semantic`: exit 1,
+/// nothing on stdout and the address on stderr, with any existing file intact.
+#[test]
+fn unreachable_ollama_fails_with_empty_stdout() {
+    // Port 9 (discard) is never served by these tests.
+    let url = "http://127.0.0.1:9";
+    let tmp = tempfile::tempdir().unwrap();
+    let ndjson = tmp.path().join("syn.ndjson");
+    let arrow = tmp.path().join("existing.arrow");
+    std::fs::write(&ndjson, "").unwrap();
+    std::fs::write(&arrow, b"previous build").unwrap();
+
+    let mut embed = sct();
+    embed
+        .args(["embed", "--ollama-url", url, "--input"])
+        .arg(&ndjson)
+        .arg("--output")
+        .arg(&arrow);
+    let mut semantic = sct();
+    semantic
+        .args(["semantic", "heart attack", "--ollama-url", url])
+        .arg("--embeddings")
+        .arg(&arrow);
+    for mut command in [embed, semantic] {
+        command
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains(format!(
+                "Could not reach Ollama at {url}"
+            )));
+    }
+    assert_eq!(std::fs::read(&arrow).unwrap(), b"previous build");
 }
 
 /// R11: a retired concept's status survives NDJSON -> Arrow (`sct embed`) ->

@@ -121,21 +121,6 @@ impl Ord for RankedConcept {
 }
 
 // ---------------------------------------------------------------------------
-// Ollama request/response
-// ---------------------------------------------------------------------------
-
-#[derive(Serialize)]
-struct EmbedRequest<'a> {
-    model: &'a str,
-    input: &'a [String],
-}
-
-#[derive(serde::Deserialize)]
-struct EmbedResponse {
-    embeddings: Vec<Vec<f32>>,
-}
-
-// ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
 
@@ -585,53 +570,11 @@ fn embed_queries(
     profile: embedding_profile::EmbeddingProfile,
     queries: &[String],
 ) -> Result<Vec<Vec<f32>>> {
-    let url = format!("{}/api/embed", base_url.trim_end_matches('/'));
     let formatted: Vec<String> = queries
         .iter()
         .map(|query| profile.format_query(query))
         .collect();
-    let body = EmbedRequest {
-        model,
-        input: &formatted,
-    };
-    let resp: EmbedResponse = ureq::post(&url)
-        .header("Content-Type", "application/json")
-        .send_json(&body)
-        .map_err(|e| {
-            anyhow::anyhow!(
-                "Could not reach Ollama at {base_url}: {e}\n\
-                 Ensure Ollama is running: ollama serve\n\
-                 Pull the model if needed: ollama pull {model}"
-            )
-        })?
-        .into_body()
-        .read_json()
-        .context("parsing Ollama response")?;
-
-    anyhow::ensure!(
-        resp.embeddings.len() == queries.len(),
-        "Ollama returned {} embeddings for {} queries",
-        resp.embeddings.len(),
-        queries.len()
-    );
-    let dimension = resp.embeddings.first().map(Vec::len).unwrap_or_default();
-    anyhow::ensure!(
-        dimension == profile.expected_dimensions,
-        "model {model} returned {dimension} dimensions, but profile {} expects {}",
-        profile.id,
-        profile.expected_dimensions,
-    );
-    for embedding in &resp.embeddings {
-        anyhow::ensure!(
-            embedding.len() == dimension,
-            "Ollama returned embeddings with inconsistent dimensions"
-        );
-        anyhow::ensure!(
-            embedding.iter().all(|value| value.is_finite()),
-            "Ollama returned a non-finite embedding value"
-        );
-    }
-    Ok(resp.embeddings)
+    crate::commands::ollama::embed(base_url, model, profile, &formatted)
 }
 
 /// Resolve the `active` column of `batch`, or `None` if it is absent - an

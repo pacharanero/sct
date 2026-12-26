@@ -364,6 +364,8 @@ Mean pooling over the final hidden states is the standard approach for sentence-
 
 Send each configured chunk as the `input` array of one `/api/embed` request. This avoids one HTTP round trip per concept while `--batch-size` keeps request and response memory bounded. Query-time stdin batches use the same endpoint: `sct semantic -` accepts at most 100 query strings, sends them in one input array, and scans the Arrow file once.
 
+Document and query embedding share one client, `commands::ollama::embed`. It requires one vector per input, each with the profile's dimension and only finite values. The Arrow writer stores vectors end to end, so a short vector followed by a long one would otherwise shift values between concepts without changing the total length. A failed check stops the build before the output file is opened.
+
 ---
 
 ## Future model candidates
