@@ -9,6 +9,7 @@
 //! naming, and command exit codes - that the in-process unit and end-to-end
 //! tests do not exercise across the actual binary boundary.
 
+mod child;
 mod database;
 
 use assert_cmd::Command;
@@ -17,7 +18,7 @@ use predicates::prelude::*;
 use std::path::PathBuf;
 
 fn sct() -> Command {
-    Command::cargo_bin("sct").expect("sct binary builds")
+    child::sct()
 }
 
 /// The committed synthetic RF2 Snapshot fixture (licence-free, generated).

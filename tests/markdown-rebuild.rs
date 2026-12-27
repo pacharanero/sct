@@ -3,12 +3,14 @@
 
 #![cfg(feature = "cli")]
 
+mod child;
+
 use sct_rs::commands::ndjson;
 use sct_rs::schema::ConceptRecord;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 const MI: &str = "22298006";
 const MI_FILE: &str = "clinical-finding/22298006.md";
@@ -37,7 +39,7 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
 }
 
 fn export(root: &Path, input: &Path, output: Option<&Path>, mode: &str) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sct"));
+    let mut command = child::sct_std();
     command
         .current_dir(root)
         .env_remove("SCT_CONFIG")

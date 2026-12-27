@@ -5,6 +5,8 @@
 
 //! #133: an empty enumerated ValueSet must not mean the whole SNOMED system.
 
+mod child;
+
 use sct_rs::{
     commands::{ndjson, sqlite},
     sdk,
@@ -74,7 +76,7 @@ fn fixture() -> (tempfile::TempDir, PathBuf, BTreeSet<String>) {
 }
 
 fn cli(dir: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sct"));
+    let mut command = child::sct_std();
     command
         .current_dir(dir)
         .env("HOME", dir)

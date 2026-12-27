@@ -212,7 +212,7 @@ Every doc comment on a `#[derive(Parser)]` struct, `#[derive(Subcommand)]` enum 
 ## 8. Tests
 
 - Unit tests for query logic go in a `#[cfg(test)] mod tests` block at the bottom of the command file, using an in-memory SQLite DB (`Connection::open_in_memory()`) with a hand-built schema. See `src/commands/refset.rs` for the pattern.
-- For end-to-end tests that exercise the real binary, use `assert_cmd` in `tests/`. See `tests/cli.rs` and `tests/end_to_end.rs` for patterns.
+- For end-to-end tests that exercise the real binary, start it with `child::sct()` from `tests/child/mod.rs`, which hides your own `sct` settings and files. See `tests/cli.rs` for patterns.
 - For tests that need a real DB built from the committed fixture, use the `build()` helper in `tests/end_to_end.rs`.
 - Cross-check concept queries against known concepts: 22298006 = Myocardial infarction, 46635009 = Type 1 diabetes mellitus, 73211009 = Diabetes mellitus.
 

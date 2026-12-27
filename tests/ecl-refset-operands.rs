@@ -6,6 +6,8 @@
 //! ECL §6.1 memberOf selects active membership records, independently of
 //! whether the reference set's metadata concept is loaded.
 
+mod child;
+
 #[cfg(feature = "serve")]
 use rusqlite::{Connection, OpenFlags};
 use sct_rs::commands::{ndjson, sqlite};
@@ -113,7 +115,7 @@ fn membership_does_not_require_a_loaded_refset_concept() {
                     let mut actual = sdk.expand(&expression).unwrap();
                     actual.sort();
                     assert_eq!(actual, expected, "SDK {context}");
-                    let output = std::process::Command::new(env!("CARGO_BIN_EXE_sct"))
+                    let output = child::sct_std()
                         .args(["ecl", "expand", &expression, "--db"])
                         .arg(&db)
                         .output()

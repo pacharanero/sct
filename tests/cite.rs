@@ -3,6 +3,8 @@
 
 #![cfg(feature = "cli")]
 
+mod child;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -16,7 +18,7 @@ use sct_rs::provenance::{self, Provenance};
 use serde::Deserialize;
 
 fn sct() -> Command {
-    Command::cargo_bin("sct").expect("sct binary builds")
+    child::sct()
 }
 
 fn fixture_dir() -> PathBuf {
@@ -213,7 +215,7 @@ fn cite_handles_a_closed_output_pipe_without_a_panic() {
 
     let dir = tempfile::tempdir().unwrap();
     let db = build_db(dir.path());
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_sct"))
+    let mut child = child::sct_std()
         .args(["cite", "--db"])
         .arg(&db)
         .stdout(Stdio::piped())

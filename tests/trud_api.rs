@@ -11,7 +11,7 @@
 //! tests never exercised: `fetch_releases` (list), the `check` exit-2 signal,
 //! and download with SHA-256 verification (match and mismatch).
 
-mod loopback;
+mod child;
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -60,7 +60,7 @@ async fn mount_releases(server: &MockServer, body: serde_json::Value) {
 
 /// An `sct` command wired to the mock TRUD API via per-process env overrides.
 fn sct_trud(base: &str, health: &str) -> Command {
-    let mut c = loopback::sct();
+    let mut c = child::sct();
     c.env("SCT_TRUD_API_BASE", base)
         .env("SCT_TRUD_HEALTH_URL", health)
         .env("TRUD_API_KEY", KEY);
@@ -178,7 +178,8 @@ async fn download_verifies_sha256() {
     let out = tempfile::tempdir().unwrap();
     let health = format!("{}/health", server.uri());
     let mut cmd = sct_trud(&server.uri(), &health);
-    cmd.args(["trud", "download", "--item", ITEM, "--output-dir"])
+    cmd.env("SCT_DATA_HOME", out.path())
+        .args(["trud", "download", "--item", ITEM, "--output-dir"])
         .arg(out.path());
     run(cmd).await.success();
 
@@ -211,9 +212,11 @@ async fn download_rejects_sha256_mismatch() {
         .await;
 
     let out = tempfile::tempdir().unwrap();
+    let data_home = tempfile::tempdir().unwrap();
     let health = format!("{}/health", server.uri());
     let mut cmd = sct_trud(&server.uri(), &health);
-    cmd.args(["trud", "download", "--item", ITEM, "--output-dir"])
+    cmd.env("SCT_DATA_HOME", data_home.path())
+        .args(["trud", "download", "--item", ITEM, "--output-dir"])
         .arg(out.path());
     run(cmd)
         .await
@@ -266,7 +269,8 @@ async fn download_replaces_a_stale_local_file_that_fails_checksum() {
 
     let health = format!("{}/health", server.uri());
     let mut cmd = sct_trud(&server.uri(), &health);
-    cmd.args(["trud", "download", "--item", ITEM, "--output-dir"])
+    cmd.env("SCT_DATA_HOME", out.path())
+        .args(["trud", "download", "--item", ITEM, "--output-dir"])
         .arg(out.path());
     run(cmd)
         .await
@@ -300,7 +304,8 @@ async fn download_rejects_traversal_in_archive_filename() {
     let out = parent.path().join("releases");
     let health = format!("{}/health", server.uri());
     let mut cmd = sct_trud(&server.uri(), &health);
-    cmd.args(["trud", "download", "--item", ITEM, "--output-dir"])
+    cmd.env("SCT_DATA_HOME", parent.path())
+        .args(["trud", "download", "--item", ITEM, "--output-dir"])
         .arg(&out);
     run(cmd)
         .await
@@ -320,7 +325,7 @@ async fn download_rejects_traversal_in_archive_filename() {
 /// subcommands, but for `auth` it would only trigger the "env var shadows the
 /// config" warning.
 fn sct_auth(base: &str, config_home: &std::path::Path) -> Command {
-    let mut c = loopback::sct();
+    let mut c = child::sct();
     c.env("SCT_TRUD_API_BASE", base)
         .env("SCT_CONFIG_HOME", config_home)
         .env_remove("TRUD_API_KEY")

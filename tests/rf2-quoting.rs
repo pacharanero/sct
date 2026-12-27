@@ -5,9 +5,11 @@
 
 //! Issue #137: literal RF2 quotes survive canonical and structured output.
 
+mod child;
+
 use sct_rs::commands::{ndjson, sqlite};
 use serde_json::Value;
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, path::PathBuf};
 
 #[test]
 fn quoted_terms_survive_rf2_ndjson_sqlite_and_structured_lookup() {
@@ -107,7 +109,7 @@ fn quoted_terms_survive_rf2_ndjson_sqlite_and_structured_lookup() {
     ).unwrap();
     assert_terms(&serde_json::from_str(&stored).unwrap());
     for format in ["json", "yaml"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_sct"))
+        let output = child::sct_std()
             .env("SCT_DATA_HOME", dir.path())
             .args(["lookup", "22298006", "--db"])
             .arg(&db)

@@ -3,7 +3,8 @@
 
 #![cfg(feature = "cli")]
 
-use assert_cmd::cargo::cargo_bin;
+mod child;
+
 use rmcp::model::{
     object as arguments, CacheScope, CallToolRequestParams, ClientCapabilities, Implementation,
     InitializeRequestParams, ProtocolVersion,
@@ -16,7 +17,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
@@ -59,7 +60,7 @@ fn build_db_with(transitive_closure: bool, refsets: RefsetMode) -> (tempfile::Te
 }
 
 fn tokio_mcp_command(db: &Path, codelist_root: &Path) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(cargo_bin("sct"));
+    let mut command = tokio::process::Command::from(child::sct_std());
     command
         .arg("mcp")
         .arg("--db")
@@ -589,7 +590,7 @@ struct RawServer {
 
 impl RawServer {
     fn spawn(db: &Path, codelist_root: &Path) -> Self {
-        let mut child = Command::new(cargo_bin("sct"))
+        let mut child = child::sct_std()
             .arg("mcp")
             .arg("--db")
             .arg(db)
@@ -788,7 +789,7 @@ async fn unread_stdout_applies_end_to_end_backpressure() {
 }
 
 fn run_rejected_input(db: &Path, codelist_root: &Path, input: &[u8]) -> String {
-    let mut child = Command::new(cargo_bin("sct"))
+    let mut child = child::sct_std()
         .arg("mcp")
         .arg("--db")
         .arg(db)

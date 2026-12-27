@@ -5,12 +5,13 @@
 
 //! Issue #132: history binds to its subexpression, not an enclosing refinement.
 
+mod child;
+
 use rusqlite::{Connection, OpenFlags};
 use sct_rs::commands::{ndjson, sqlite};
 use sct_rs::sdk::Snomed;
 use std::error::Error;
 use std::path::PathBuf;
-use std::process::Command;
 
 const MI: &[&str] = &["22298006"];
 const WITH_HISTORY: &[&str] = &["22298006", "9468002"];
@@ -122,7 +123,7 @@ fn history_binding_sdk_and_cli() {
                 sdk.expand(expression).map_err(|e| e.to_string()),
                 expected,
             );
-            let output = Command::new(env!("CARGO_BIN_EXE_sct"))
+            let output = child::sct_std()
                 .args(["ecl", "expand", expression, "--format", "json", "--db"])
                 .arg(&db)
                 .current_dir(dir.path())
@@ -230,7 +231,7 @@ fn group_boundaries_preserved_across_interfaces() {
             }
             let codelist = dir.path().join(format!("group-{split}.codelist"));
             let run = |args: &[&str]| {
-                Command::new(env!("CARGO_BIN_EXE_sct"))
+                child::sct_std()
                     .args(args)
                     .current_dir(dir.path())
                     .env("SCT_DATA_HOME", dir.path())
@@ -292,7 +293,7 @@ fn nested_groups_are_rejected_by_sdk_and_cli() {
         let (dir, db) = build(tct);
         let sdk = Snomed::open(&db).unwrap();
         let codelist = dir.path().join("grouped.codelist");
-        let created = Command::new(env!("CARGO_BIN_EXE_sct"))
+        let created = child::sct_std()
             .args(["codelist", "new"])
             .arg(&codelist)
             .args(["--title", "Grouped refinement guard", "--no-edit"])
@@ -337,7 +338,7 @@ fn nested_groups_are_rejected_by_sdk_and_cli() {
                 }
             }
 
-            let output = Command::new(env!("CARGO_BIN_EXE_sct"))
+            let output = child::sct_std()
                 .args(["ecl", "expand", expression, "--format", "json", "--db"])
                 .arg(&db)
                 .current_dir(dir.path())
@@ -364,7 +365,7 @@ fn nested_groups_are_rejected_by_sdk_and_cli() {
                 ));
             }
 
-            let output = Command::new(env!("CARGO_BIN_EXE_sct"))
+            let output = child::sct_std()
                 .args(["codelist", "add"])
                 .arg(&codelist)
                 .args(["--ecl", expression, "--db"])
