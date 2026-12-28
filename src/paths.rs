@@ -46,6 +46,13 @@ pub const RELEASES_SUBDIR: &str = "releases";
 /// Sub-directory under `$SCT_DATA_HOME` for built artefacts.
 pub const DATA_SUBDIR: &str = "data";
 
+/// Keep walkdir 2's limit on open directories. Walkdir 3 otherwise keeps a
+/// descriptor for every ancestor, which can exhaust the process file limit.
+/// Callers must propagate traversal errors to avoid reporting partial results.
+pub(crate) fn walk_tree(root: &Path) -> walkdir::WalkDir {
+    walkdir::WalkDir::new(root).max_open(10).follow_links(false)
+}
+
 /// Canonical filenames a user (or future `sct trud --link-latest`) may place
 /// inside the data dir for predictable discovery.
 const CANONICAL_DB: &str = "snomed.db";

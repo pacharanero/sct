@@ -370,6 +370,74 @@ fn active_language_member_replaces_old_component() {
 }
 
 #[test]
+fn missing_extension_cannot_replace_an_existing_bundle_with_just_the_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("concepts.ndjson");
+    fs::write(&output, "previous output\n").unwrap();
+    let error = ndjson::run(ndjson::Args {
+        rf2_dirs: vec![fixture(), dir.path().join("missing-extension")],
+        locale: "en-GB".into(),
+        output: Some(output.clone()),
+        include_inactive: false,
+        refsets: RefsetMode::All,
+    })
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("missing-extension"));
+    assert_eq!(fs::read_to_string(output).unwrap(), "previous output\n");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn zip_includes_files_beside_a_single_top_level_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("release.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+    let base = fixture();
+    for entry in walkdir::WalkDir::new(&base) {
+        let entry = entry.unwrap();
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let relative = entry.path().strip_prefix(&base).unwrap();
+        let name = if relative == Path::new(DESCRIPTION) {
+            Path::new(entry.file_name())
+        } else {
+            relative
+        };
+        zip.start_file_from_path(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::copy(&mut fs::File::open(entry.path()).unwrap(), &mut zip).unwrap();
+    }
+    drop(zip.finish().unwrap());
+
+    let extracted = build(&[archive], false);
+    assert_eq!(
+        extracted.record(MI)["preferred_term"],
+        "Myocardial infarction"
+    );
+    extracted.assert_same(&build(&[base], false));
+}
+
+#[cfg(unix)]
+#[test]
+fn discovery_follows_the_supplied_root_but_skips_links_inside_the_release() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base");
+    copy_tree(&fixture(), &base);
+    // Run this test with a 32-file soft limit to exercise the directory bound.
+    let deep = base.join("d/".repeat(50));
+    fs::create_dir_all(&deep).unwrap();
+    let descriptions = base.join(DESCRIPTION);
+    fs::rename(&descriptions, deep.join(descriptions.file_name().unwrap())).unwrap();
+    symlink(dir.path(), base.join("loop")).unwrap();
+    let root = dir.path().join("current");
+    symlink(&base, &root).unwrap();
+    build(&[root], false).assert_same(&build(&[fixture()], false));
+}
+
+#[test]
 fn loading_full_base_twice_is_idempotent_and_deterministic() {
     for include_inactive in [false, true] {
         let base = fixture();

@@ -2064,7 +2064,7 @@ fn tool_codelist_list(args: &Value, root: &CodelistRoot) -> Result<String> {
     let base = root.resolve_existing_directory(dir)?;
 
     let mut entries: Vec<Value> = Vec::new();
-    for entry in walkdir::WalkDir::new(&base).follow_links(false).into_iter() {
+    for entry in crate::paths::walk_tree(&base).follow_root_links(false) {
         let entry = entry.with_context(|| format!("walking {}", root.display(&base)))?;
         if !entry.file_type().is_file()
             || entry.path().extension().and_then(|x| x.to_str()) != Some("codelist")
@@ -4045,10 +4045,15 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("outside.codelist"), "").unwrap();
         symlink(outside.path(), directory.path().join("linked")).unwrap();
         let root = CodelistRoot::new(directory.path()).unwrap();
 
         assert!(root.resolve_new_file("linked/example.codelist").is_err());
+        assert_eq!(
+            tool_codelist_list(&json!({}), &root).unwrap(),
+            "No .codelist files found in ."
+        );
     }
 
     // Windows equivalents of the two Unix-gated tests above. `candidate()` walks

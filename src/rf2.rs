@@ -12,7 +12,6 @@ use anyhow::{Context, Result};
 use indicatif::{ProgressBar, ProgressBarIter};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use walkdir::WalkDir;
 
 use crate::schema::{
     AttributeValueRefsetMember, ComplexMapRefsetMember, ExtendedMapRefsetMember,
@@ -232,11 +231,8 @@ pub struct Rf2Files {
 pub fn discover_rf2_files(rf2_dir: &Path) -> Result<Rf2Files> {
     let mut files = Rf2Files::default();
 
-    for entry in WalkDir::new(rf2_dir)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(|e| e.ok())
-    {
+    for entry in crate::paths::walk_tree(rf2_dir) {
+        let entry = entry?;
         if !entry.file_type().is_file() {
             continue;
         }
