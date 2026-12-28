@@ -91,24 +91,15 @@ fn stream_records_to(dataset: &Rf2Dataset, args: &Args, writer: &mut impl Write)
 }
 
 pub fn run(args: Args) -> Result<()> {
-    // --- Resolve each --rf2 path, extracting ZIPs to temp dirs as needed ---
-    // _temp_dirs keeps the TempDir values alive until we finish writing output.
-    let mut _temp_dirs: Vec<tempfile::TempDir> = Vec::new();
-    let mut resolved_dirs: Vec<PathBuf> = Vec::new();
-    for path in &args.rf2_dirs {
-        let (dir, maybe_tmp) = maybe_extract_zip(path)?;
-        if let Some(tmp) = maybe_tmp {
-            _temp_dirs.push(tmp);
-        }
-        resolved_dirs.push(dir);
-    }
-
-    // --- Discover RF2 files across all supplied directories ---
+    // Scan in layer order and keep extracted files alive until the build finishes.
+    let mut temp_dirs = Vec::new();
     let mut all_files = crate::rf2::Rf2Files::default();
-    for dir in &resolved_dirs {
-        eprintln!("Scanning {}", dir.display());
+    for path in &args.rf2_dirs {
+        let (dir, temp) = maybe_extract_zip(path)?;
+        temp_dirs.extend(temp);
+        eprintln!("Scanning {}", path.display());
         let found =
-            discover_rf2_files(dir).with_context(|| format!("scanning {}", dir.display()))?;
+            discover_rf2_files(&dir).with_context(|| format!("scanning {}", path.display()))?;
         all_files.concept_files.extend(found.concept_files);
         all_files.description_files.extend(found.description_files);
         all_files
@@ -766,46 +757,24 @@ pub fn slugify_path(path: &std::path::Path) -> String {
     slug.trim_matches('-').to_string()
 }
 
-/// If `path` has a `.zip` extension, extract the archive to a temporary directory
-/// and return the path to use (the single top-level subdirectory, if any) together
-/// with the `TempDir` handle that the caller must keep alive.
-///
-/// If `path` is already a directory, return it as-is with no `TempDir`.
-fn maybe_extract_zip(path: &PathBuf) -> Result<(PathBuf, Option<tempfile::TempDir>)> {
-    let is_zip = path
+/// Scan from the extraction root: Snapshot files can sit beside a directory.
+fn maybe_extract_zip(path: &Path) -> Result<(PathBuf, Option<tempfile::TempDir>)> {
+    if !path
         .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case("zip"))
-        .unwrap_or(false);
-
-    if !is_zip {
-        return Ok((path.clone(), None));
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        return Ok((path.to_path_buf(), None));
     }
 
     eprintln!("Extracting {} ...", path.display());
     let tmp = tempfile::tempdir().context("creating temporary extraction directory")?;
     extract_zip(path, tmp.path()).with_context(|| format!("extracting {}", path.display()))?;
 
-    // If the archive contains exactly one top-level directory, use that -
-    // SNOMED CT ZIPs normally contain a single directory named after the release.
-    let top_dirs: Vec<_> = std::fs::read_dir(tmp.path())
-        .context("reading extraction directory")?
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().is_dir())
-        .collect();
-
-    let rf2_dir = if top_dirs.len() == 1 {
-        top_dirs[0].path()
-    } else {
-        tmp.path().to_path_buf()
-    };
-
-    eprintln!("Extracted to {}", rf2_dir.display());
-    Ok((rf2_dir, Some(tmp)))
+    Ok((tmp.path().to_path_buf(), Some(tmp)))
 }
 
 /// Extract a ZIP archive to `dest`, guarding against path traversal.
-fn extract_zip(zip_path: &PathBuf, dest: &Path) -> Result<()> {
+fn extract_zip(zip_path: &Path, dest: &Path) -> Result<()> {
     let file =
         std::fs::File::open(zip_path).with_context(|| format!("opening {}", zip_path.display()))?;
     let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file))
