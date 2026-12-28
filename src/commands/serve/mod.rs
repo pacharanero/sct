@@ -64,7 +64,7 @@ pub struct Args {
     #[arg(long, value_parser = crate::paths::tilde_pathbuf)]
     pub db: Option<PathBuf>,
 
-    /// TCP port to listen on.
+    /// TCP port to listen on (0 lets the OS choose a free port).
     #[arg(long, default_value_t = 8080)]
     pub port: u16,
 
@@ -184,6 +184,9 @@ pub fn run(args: Args) -> Result<()> {
             );
         }
     }
+    let addr = listener
+        .local_addr()
+        .context("reading bound listener address")?;
     eprintln!(
         "sct serve: FHIR R4 terminology server on http://{addr}{base}\n  database: {}\n  try: curl 'http://{addr}{base}/metadata'",
         db.display()

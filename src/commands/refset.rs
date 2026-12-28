@@ -228,12 +228,18 @@ pub struct ProfileArgs {
 // ---------------------------------------------------------------------------
 
 pub fn run(args: Args) -> Result<()> {
+    dispatch(args).run()
+}
+
+#[doc(hidden)]
+pub fn dispatch(args: Args) -> super::dispatch::Invocation {
+    use super::dispatch::DatabaseAccess::ReadOnly;
     match args.command {
-        Command::List(a) => run_list(a),
-        Command::Info(a) => run_info(a),
-        Command::Members(a) => run_members(a),
-        Command::Compare(a) => run_compare(a),
-        Command::Profile(a) => run_profile(a),
+        Command::List(a) => ReadOnly.bind(a, run_list),
+        Command::Info(a) => ReadOnly.bind(a, run_info),
+        Command::Members(a) => ReadOnly.bind(a, run_members),
+        Command::Compare(a) => ReadOnly.bind(a, run_compare),
+        Command::Profile(a) => ReadOnly.bind(a, run_profile),
     }
 }
 

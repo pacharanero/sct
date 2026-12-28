@@ -189,6 +189,8 @@ The [interactive views](spec/owl.md#interactive-concept-views) read each definit
 
 For SCT-H06, `workers_keep_admission_skip_cancelled_jobs_and_recover_from_panics` checks the single-worker queue under cancellation and failure. `database_overload_is_refused_and_recovers` and `run_db_blocking_interrupts_queries_at_the_deadline` check overload refusal, expired work and SQL interruption. A worker failure must not become a negative terminology result.
 
+The [read-only query tests](spec/named-guarantees.md#1-read-only-database-queries) check known answers and compare synthetic database files across terminal sessions, GUI API requests and FHIR operations. `fhir_routes_leave_the_database_and_codelists_unchanged` also checks method refusals under `/fhir`. These comparisons cannot rule out transient writes. The strict directory checks use DELETE journal mode; the sidecar policy for default WAL builds remains open.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

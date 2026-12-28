@@ -284,18 +284,37 @@ pub struct ImportArgs {
 }
 
 pub fn run(args: Args) -> Result<()> {
+    dispatch(args).run()
+}
+
+#[doc(hidden)]
+pub fn dispatch(args: Args) -> super::dispatch::Invocation {
+    use super::dispatch::DatabaseAccess::{NoDatabase, ReadOnly};
     match args.command {
-        Verb::New(a) => cmd_new(a),
-        Verb::Add(a) => cmd_add(a),
-        Verb::Remove(a) => cmd_remove(a),
-        Verb::Validate(a) => cmd_validate(a),
-        Verb::Stats(a) => cmd_stats(a),
-        Verb::Diff(a) => cmd_diff(a),
-        Verb::Export(a) => cmd_export(a),
-        Verb::Include(a) => cmd_include(a),
-        Verb::Resolve(a) => cmd_resolve(a),
-        Verb::Search(a) => cmd_search(a),
-        Verb::Import(a) => cmd_import(a),
+        Verb::New(a) => NoDatabase.bind(a, cmd_new),
+        Verb::Add(a) => ReadOnly.bind(a, cmd_add),
+        Verb::Remove(a) => NoDatabase.bind(a, cmd_remove),
+        Verb::Validate(a) => ReadOnly.bind(a, cmd_validate),
+        Verb::Stats(a) => ReadOnly.bind(a, cmd_stats),
+        Verb::Diff(a) => NoDatabase.bind(a, cmd_diff),
+        Verb::Export(mut a) => {
+            a.include_maps = a
+                .include_maps
+                .into_iter()
+                .map(|t| t.trim().to_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect();
+            let access = if a.format == "ecl" || !a.include_maps.is_empty() {
+                ReadOnly
+            } else {
+                NoDatabase
+            };
+            access.bind(a, cmd_export)
+        }
+        Verb::Include(a) => NoDatabase.bind(a, cmd_include),
+        Verb::Resolve(a) => NoDatabase.bind(a, cmd_resolve),
+        Verb::Search(a) => ReadOnly.bind(a, cmd_search),
+        Verb::Import(a) => NoDatabase.bind(a, cmd_import),
     }
 }
 
@@ -1922,13 +1941,7 @@ fn cmd_export(args: ExportArgs) -> Result<()> {
         .map(|m| (m.id.as_str(), m.term.as_str()))
         .collect();
 
-    let terminologies: Vec<String> = args
-        .include_maps
-        .iter()
-        .map(|t| t.trim().to_lowercase())
-        .filter(|t| !t.is_empty())
-        .collect();
-
+    let terminologies = args.include_maps;
     if !terminologies.is_empty() && args.format == "opencodelists-csv" {
         bail!("--include-maps is not supported for opencodelists-csv (fixed schema: code,term)");
     }

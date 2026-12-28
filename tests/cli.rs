@@ -12,6 +12,18 @@
 mod child;
 mod database;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "cli/interactive.rs"]
+mod interactive;
+
+#[cfg(feature = "gui")]
+#[path = "child/server.rs"]
+mod server;
+
+#[cfg(feature = "gui")]
+#[path = "cli/gui.rs"]
+mod gui;
+
 use assert_cmd::Command;
 use child::sct;
 use database::Snapshot;

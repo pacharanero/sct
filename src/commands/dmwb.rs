@@ -45,9 +45,17 @@ pub enum DmwbCommand {
 }
 
 pub fn run(args: Args) -> Result<()> {
+    dispatch(args).run()
+}
+
+#[doc(hidden)]
+pub fn dispatch(args: Args) -> super::dispatch::Invocation {
+    use super::dispatch::DatabaseAccess::NoDatabase;
     match args.command {
-        DmwbCommand::Tables { mdb } => tables(&mdb),
-        DmwbCommand::Dump { mdb, table, limit } => dump(&mdb, &table, limit),
+        DmwbCommand::Tables { mdb } => NoDatabase.bind(mdb, |mdb| tables(&mdb)),
+        DmwbCommand::Dump { mdb, table, limit } => {
+            NoDatabase.bind(mdb, move |mdb| dump(&mdb, &table, limit))
+        }
     }
 }
 

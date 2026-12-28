@@ -366,11 +366,18 @@ fn builtin_editions() -> HashMap<&'static str, BuiltinEdition> {
 // ---------------------------------------------------------------------------
 
 pub fn run(args: Args) -> Result<()> {
+    dispatch(args).run()
+}
+
+#[doc(hidden)]
+pub fn dispatch(args: Args) -> super::dispatch::Invocation {
+    use super::dispatch::DatabaseAccess::{NoDatabase, Pipeline};
     match args.subcommand {
-        TrudCommand::Auth(a) => run_auth(a),
-        TrudCommand::List(a) => run_list(a),
-        TrudCommand::Check(a) => run_check(a),
-        TrudCommand::Download(a) => run_download(a),
+        TrudCommand::Auth(a) => NoDatabase.bind(a, run_auth),
+        TrudCommand::List(a) => NoDatabase.bind(a, run_list),
+        TrudCommand::Check(a) => NoDatabase.bind(a, run_check),
+        TrudCommand::Download(a) if a.builds_database() => Pipeline.bind(a, run_download),
+        TrudCommand::Download(a) => NoDatabase.bind(a, run_download),
     }
 }
 
@@ -842,10 +849,15 @@ fn run_check(args: CheckArgs) -> Result<()> {
 // sct trud download
 // ---------------------------------------------------------------------------
 
+impl DownloadArgs {
+    fn builds_database(&self) -> bool {
+        self.pipeline || self.pipeline_full || self.multi_terminology
+    }
+}
+
 fn run_download(mut args: DownloadArgs) -> Result<()> {
     let config = load_config();
     if args.multi_terminology {
-        args.pipeline = true;
         args.include_inactive = true;
         args.refsets = super::ndjson::RefsetMode::All;
         args.with_read2 = true;
@@ -865,14 +877,14 @@ fn run_download(mut args: DownloadArgs) -> Result<()> {
     std::fs::create_dir_all(&data_dir)
         .with_context(|| format!("creating data directory {}", data_dir.display()))?;
 
-    if item_id == 9 && (args.pipeline || args.pipeline_full) {
+    if item_id == 9 && args.builds_database() {
         anyhow::bail!(
             "TRUD item 9 is not an RF2 release and cannot use --pipeline. \
              To import Read v2 into an existing database, run: \
              sct read2 import --archive <item9.zip> --db <snomed.db>"
         );
     }
-    if args.with_read2 && !args.pipeline && !args.pipeline_full {
+    if args.with_read2 && !args.builds_database() {
         anyhow::bail!("--with-read2 requires --pipeline, --pipeline-full, or --multi-terminology");
     }
 
@@ -1022,7 +1034,7 @@ fn run_download(mut args: DownloadArgs) -> Result<()> {
         .map_err(|e| e.error)
         .with_context(|| format!("persisting verified download to {}", dest.display()))?;
     println!("✓ Saved: {}", dest.display());
-    if args.pipeline || args.pipeline_full {
+    if args.builds_database() {
         println!("  Built artefacts will go to: {}", data_dir.display());
     }
 
@@ -1062,7 +1074,7 @@ fn run_pipeline_if_requested(
     zip_path: &Path,
     data_dir: &Path,
 ) -> Result<Option<PathBuf>> {
-    if !args.pipeline && !args.pipeline_full {
+    if !args.builds_database() {
         return Ok(None);
     }
 

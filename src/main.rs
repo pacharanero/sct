@@ -147,45 +147,138 @@ fn reset_sigpipe() {}
 
 fn main() -> Result<()> {
     reset_sigpipe();
-    let cli = Cli::parse();
-    match cli.command {
-        Command::Ndjson(args) => commands::ndjson::run(args),
-        Command::Sqlite(args) => commands::sqlite::run(args),
-        Command::Parquet(args) => commands::parquet::run(args),
-        Command::Markdown(args) => commands::markdown::run(args),
-        Command::Fst(args) => commands::fst::run(args),
-        Command::Sayt(args) => commands::sayt::run(args),
-        Command::Ecl(args) => commands::ecl::run(args),
-        Command::Scg(args) => commands::scg::run(args),
-        Command::Diagram(args) => commands::diagram::run(args),
-        Command::Mcp(args) => commands::mcp::run(args),
-        Command::Embed(args) => commands::embed::run(args),
-        Command::Info(args) => commands::info::run(args),
-        Command::Cite(args) => commands::cite::run(args),
-        Command::Diff(args) => commands::diff::run(args),
-        Command::Codelist(args) => commands::codelist::run(args),
-        Command::Refset(args) => commands::refset::run(args),
-        Command::Read2(args) => commands::read2::run(args),
-        Command::Tct(args) => commands::tct::run(args),
-        Command::Map(args) => commands::map::run(args),
-        Command::Trud(args) => commands::trud::run(args),
-        Command::Paths(args) => commands::paths::run(args),
-        Command::Bench(args) => commands::bench::run(args),
-        Command::Lookup(args) => commands::lookup::run(args),
-        Command::History(args) => commands::history::run(args),
-        Command::ProximalPrimitives(args) => commands::proximal_primitives::run(args),
-        Command::Lexical(args) => commands::lexical::run(args),
-        Command::Semantic(args) => commands::semantic::run(args),
-        Command::Search(args) => commands::search::run(args),
-        Command::Completions(args) => commands::completions::run(args, Cli::command()),
-        Command::Size(args) => commands::size::run(args),
+    dispatch(Cli::parse().command).run()
+}
+
+fn dispatch(command: Command) -> commands::dispatch::Invocation {
+    use commands::dispatch::DatabaseAccess::*;
+    match command {
+        Command::Ndjson(args) => NoDatabase.bind(args, commands::ndjson::run),
+        Command::Sqlite(args) => Write.bind(args, commands::sqlite::run),
+        Command::Parquet(args) => NoDatabase.bind(args, commands::parquet::run),
+        Command::Markdown(args) => NoDatabase.bind(args, commands::markdown::run),
+        Command::Fst(args) => commands::fst::dispatch(args),
+        Command::Sayt(args) => NoDatabase.bind(args, commands::sayt::run),
+        Command::Ecl(args) => commands::ecl::dispatch(args),
+        Command::Scg(args) => NoDatabase.bind(args, commands::scg::run),
+        Command::Diagram(args) => ReadOnly.bind(args, commands::diagram::run),
+        Command::Mcp(args) => ReadOnly.bind(args, commands::mcp::run),
+        Command::Embed(args) => NoDatabase.bind(args, commands::embed::run),
+        Command::Info(args) => commands::info::dispatch(args),
+        Command::Cite(args) => ReadOnly.bind(args, commands::cite::run),
+        Command::Diff(args) => NoDatabase.bind(args, commands::diff::run),
+        Command::Codelist(args) => commands::codelist::dispatch(args),
+        Command::Refset(args) => commands::refset::dispatch(args),
+        Command::Read2(args) => commands::read2::dispatch(args),
+        Command::Tct(args) => Write.bind(args, commands::tct::run),
+        Command::Map(args) => ReadOnly.bind(args, commands::map::run),
+        Command::Trud(args) => commands::trud::dispatch(args),
+        Command::Paths(args) => NoDatabase.bind(args, commands::paths::run),
+        Command::Bench(args) => commands::bench::dispatch(args),
+        Command::Lookup(args) => ReadOnly.bind(args, commands::lookup::run),
+        Command::History(args) => ReadOnly.bind(args, commands::history::run),
+        Command::ProximalPrimitives(args) => {
+            ReadOnly.bind(args, commands::proximal_primitives::run)
+        }
+        Command::Lexical(args) => ReadOnly.bind(args, commands::lexical::run),
+        Command::Semantic(args) => NoDatabase.bind(args, commands::semantic::run),
+        Command::Search(args) => commands::search::dispatch(args),
+        Command::Completions(args) => commands::completions::dispatch(args, Cli::command()),
+        Command::Size(args) => commands::size::dispatch(args),
         #[cfg(feature = "tui")]
-        Command::Tui(args) => commands::tui::run(args),
+        Command::Tui(args) => ReadOnly.bind(args, commands::tui::run),
         #[cfg(feature = "gui")]
-        Command::Gui(args) => commands::gui::run(args),
+        Command::Gui(args) => ReadOnly.bind(args, commands::gui::run),
         #[cfg(feature = "serve")]
-        Command::Serve(args) => commands::serve::run(args),
+        Command::Serve(args) => ReadOnly.bind(args, commands::serve::run),
         #[cfg(feature = "dmwb")]
-        Command::Dmwb(args) => commands::dmwb::run(args),
+        Command::Dmwb(args) => commands::dmwb::dispatch(args),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use commands::dispatch::DatabaseAccess::{self, *};
+
+    fn check(args: &[&str], expected: DatabaseAccess) {
+        let cli = Cli::try_parse_from(std::iter::once("sct").chain(args.iter().copied()))
+            .unwrap_or_else(|error| panic!("sct {}: {error}", args.join(" ")));
+        assert_eq!(
+            dispatch(cli.command).database,
+            expected,
+            "sct {}",
+            args.join(" ")
+        );
+    }
+
+    /// Walk the compiled feature set. A new leaf with --db is a reader unless
+    /// explicitly reviewed here; a new writer must never pass by default.
+    #[test]
+    fn every_leaf_declares_its_database_access() {
+        fn visit<'a>(command: &'a clap::Command, path: &mut Vec<&'a str>) {
+            if command.has_subcommands() {
+                for child in command.get_subcommands() {
+                    path.push(child.get_name());
+                    visit(child, path);
+                    path.pop();
+                }
+                return;
+            }
+            let has_db = command.get_arguments().any(|a| a.get_long() == Some("db"));
+            let expected = match path.as_slice() {
+                ["sqlite"] | ["tct"] | ["read2", "import"] => Write,
+                ["size"] => PromptToWrite,
+                ["bench", "semantic"] | ["codelist", "export"] => NoDatabase,
+                _ if has_db => ReadOnly,
+                _ => NoDatabase,
+            };
+            let mut args = path.clone();
+            let flags: Vec<_> = command
+                .get_arguments()
+                .filter(|a| a.is_required_set())
+                .filter_map(|a| a.get_long().map(|name| format!("--{name}")))
+                .collect();
+            for flag in &flags {
+                args.extend([flag, "sample"]);
+            }
+            for _ in command.get_positionals().filter(|a| a.is_required_set()) {
+                args.push(if path == &["info"] {
+                    "sample.ndjson"
+                } else {
+                    "22298006"
+                });
+            }
+            check(&args, expected);
+        }
+        visit(&Cli::command(), &mut Vec::new());
+    }
+
+    #[test]
+    fn database_access_tracks_the_selected_mode() {
+        for (args, expected) in [
+            ("info sample.db", ReadOnly),
+            ("info sample.arrow", NoDatabase),
+            ("bench", ReadOnly),
+            ("bench --pipeline rf2", Pipeline),
+            (
+                "bench semantic --db sample.db --index sample.fst --prefer-exact",
+                ReadOnly,
+            ),
+            ("completions bash", NoDatabase),
+            ("size --format json", ReadOnly),
+            ("size --format yaml", ReadOnly),
+            ("size --format json --build-tct", Write),
+            ("size --build-tct", Write),
+            ("trud download --pipeline", Pipeline),
+            ("trud download --pipeline-full", Pipeline),
+            ("trud download --multi-terminology", Pipeline),
+            ("codelist export list --db sample.db", NoDatabase),
+            ("codelist export list --include-maps icd10", ReadOnly),
+            ("valueset export list --format ecl", ReadOnly),
+            ("search hybrid example --dense-weight 0", ReadOnly),
+        ] {
+            check(&args.split_whitespace().collect::<Vec<_>>(), expected);
+        }
     }
 }

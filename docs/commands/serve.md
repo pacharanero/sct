@@ -21,7 +21,7 @@ sct serve [--db <FILE>] [--port <PORT>] [--host <HOST>] [--fhir-base <PATH>] [--
 | Flag | Default | Description |
 |---|---|---|
 | `--db <FILE>` | discovered (see [Path resolution](../path-resolution.md)) | SQLite database produced by `sct sqlite`. |
-| `--port <PORT>` | `8080` | TCP port to listen on. |
+| `--port <PORT>` | `8080` | TCP port to listen on. Use `0` to let the OS choose a free port. The startup message shows the bound URL. |
 | `--host <HOST>` | `127.0.0.1` | Address to bind. Use `0.0.0.0` to accept remote connections. The server has no authentication, so binding beyond a loopback address (`127.0.0.0/8`, `::1`, `localhost`) prints a startup warning - put your own network or auth controls in front before doing so. |
 | `--fhir-base <PATH>` | `/` | Base path for all routes. Set to `/fhir` for Ontoserver-compatible URLs. |
 | `--public-url <URL>` | bound listener URL | Externally reachable absolute HTTP(S) FHIR base URL used in metadata, derived ValueSet canonicals, and search-result `fullUrl` values. Credentials, invalid ports, queries, fragments, and dot path segments are rejected. Set this when binding a wildcard address or running behind a reverse proxy, for example `https://fhir.example.org/fhir`. |

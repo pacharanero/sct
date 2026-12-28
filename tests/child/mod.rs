@@ -45,3 +45,14 @@ pub fn sct_std() -> std::process::Command {
 pub fn sct() -> assert_cmd::Command {
     sct_std().into()
 }
+
+/// Reap a long-lived test process even when an assertion unwinds.
+#[allow(dead_code)]
+pub struct Process(pub std::process::Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}

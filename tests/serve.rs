@@ -10,6 +10,10 @@
 
 mod child;
 mod database;
+#[path = "serve/read-only.rs"]
+mod read_only;
+#[path = "child/server.rs"]
+mod server;
 
 use database::Snapshot;
 use rusqlite::Connection;
@@ -19,6 +23,7 @@ use sct_rs::commands::serve::{
 };
 use sct_rs::commands::sqlite;
 use serde_json::Value;
+use server::Server;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -3338,23 +3343,13 @@ fn http_expand_property_round_trip() {
     assert!(matches!(err, ureq::Error::StatusCode(400)));
 }
 
-/// Kills the spawned `sct serve` process even if an assertion fails first.
-struct ServeProcess(std::process::Child);
-
-impl Drop for ServeProcess {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// R106 / `SCT-H06`: the FHIR HTTP surface refuses resource mutations and
 /// leaves the terminology untouched.
 ///
 /// Runs the real `sct serve` binary (so it can be stopped, which the
 /// in-process `serve_listener` harness cannot) over the synthetic fixture with
 /// a codelist directory, and sends `PUT`, `PATCH`, `DELETE` and resource-level
-/// `POST` (FHIR create) to every `CodeSystem`/`ValueSet` collection and
+/// `POST` (FHIR create) to every `CodeSystem`/`ValueSet`/`ConceptMap` collection and
 /// instance route the server exposes, plus the same methods as `batch` and
 /// `transaction` Bundle entries. Every attempt must be refused (`405` with an
 /// `Allow` header that offers only `GET`/`HEAD` at the route level; `400` per
@@ -3377,12 +3372,15 @@ fn http_non_wal_resource_mutation_refusal_creates_no_sidecars() {
 }
 
 fn mutation_resource(route: &str) -> Value {
+    let route = route.trim_start_matches('/');
     if route.starts_with("CodeSystem") {
         serde_json::json!({
             "resourceType": "CodeSystem", "id": "sct", "status": "retired",
             "url": "http://snomed.info/sct", "content": "complete",
             "concept": [{"code": "22298006", "display": "Tampered display"}]
         })
+    } else if route.starts_with("ConceptMap") {
+        serde_json::json!({"resourceType": "ConceptMap", "id": "ctv3-to-snomed", "status": "retired"})
     } else {
         serde_json::json!({"resourceType": "ValueSet", "id": "diabetes", "status": "retired"})
     }
@@ -3399,100 +3397,46 @@ fn assert_resource_mutation_refusal(use_wal: bool) {
     let data_home = tempfile::tempdir().unwrap();
     let codelists_before = Snapshot::capture(codelists.path());
 
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let mut server = ServeProcess(
+    let server = Server::start(
         child::sct_std()
             .arg("serve")
             .arg("--db")
             .arg(&db)
             .arg("--codelists")
             .arg(codelists.path())
-            .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+            .args(["--host", "127.0.0.1"])
             .args(["--pool-size", "2"])
-            .env("SCT_DATA_HOME", data_home.path())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::inherit())
-            .spawn()
-            .unwrap(),
+            .env("SCT_DATA_HOME", data_home.path()),
     );
-    let base = format!("http://127.0.0.1:{port}");
-    let lookup = format!("{base}/CodeSystem/$lookup?system=http://snomed.info/sct&code=22298006");
-    let before: Value = serde_json::from_str(&get_with_retry(&lookup)).unwrap();
+    let lookup = "/CodeSystem/$lookup?system=http://snomed.info/sct&code=22298006";
+    let before = server.json(lookup, None);
     assert_eq!(param_str(&before, "display"), Some("Myocardial infarction"));
 
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(5)))
-        // Early method refusals need not consume the request body or keep the
-        // connection alive. Test each refusal on a fresh connection rather
-        // than depending on client/server keep-alive timing.
-        .max_idle_connections_per_host(0)
-        .build()
-        .into();
     let routes = [
-        "CodeSystem",
-        "CodeSystem/sct",
-        "CodeSystem?url=http://snomed.info/sct",
-        "ValueSet",
-        "ValueSet/diabetes",
-        "ValueSet?url=http://example.org/x",
+        "/CodeSystem",
+        "/CodeSystem/sct",
+        "/CodeSystem?url=http://snomed.info/sct",
+        "/ValueSet",
+        "/ValueSet/diabetes",
+        "/ValueSet?url=http://example.org/x",
+        "/ConceptMap",
+        "/ConceptMap/ctv3-to-snomed",
+        "/ConceptMap?_id=ctv3-to-snomed",
     ];
     // Confirm the instance routes are real resources, so the refusals below
     // are about the method, not a missing target.
-    for read in ["CodeSystem/sct", "ValueSet/diabetes"] {
-        let resp = agent.get(format!("{base}/{read}")).call().unwrap();
-        assert_eq!(resp.status(), 200, "GET {read}");
-        resp.into_body().read_to_vec().unwrap();
+    for read in [
+        "/CodeSystem/sct",
+        "/ValueSet/diabetes",
+        "/ConceptMap/ctv3-to-snomed",
+    ] {
+        assert_eq!(
+            server.json(read, None)["id"],
+            read.rsplit('/').next().unwrap()
+        );
     }
     for route in routes {
-        let url = format!("{base}/{route}");
-        let payload = mutation_resource(route).to_string();
-        for method in ["PUT", "PATCH", "DELETE", "POST"] {
-            // The server can return 405 from the headers alone. Ask before
-            // uploading so a late body write cannot race that response and
-            // abort the socket on Windows. Never retry a mutation.
-            let resp = match method {
-                "PUT" => agent
-                    .put(&url)
-                    .header("Expect", "100-continue")
-                    .header("Content-Type", "application/fhir+json")
-                    .send(payload.as_str()),
-                "PATCH" => agent
-                    .patch(&url)
-                    .header("Expect", "100-continue")
-                    .header("Content-Type", "application/json-patch+json")
-                    .send(r#"[{"op":"replace","path":"/status","value":"retired"}]"#),
-                "POST" => agent
-                    .post(&url)
-                    .header("Expect", "100-continue")
-                    .header("Content-Type", "application/fhir+json")
-                    .send(payload.as_str()),
-                "DELETE" => agent.delete(&url).call(),
-                other => panic!("unhandled mutation method {other}"),
-            }
-            .unwrap_or_else(|error| panic!("{method} {route}: {error}"));
-            assert_eq!(resp.status(), 405, "{method} {route} must be refused");
-            let allow = resp
-                .headers()
-                .get("allow")
-                .unwrap_or_else(|| panic!("{method} {route}: 405 without Allow"))
-                .to_str()
-                .unwrap();
-            let allowed: std::collections::BTreeSet<&str> =
-                allow.split(',').map(str::trim).collect();
-            assert_eq!(
-                allowed,
-                std::collections::BTreeSet::from(["GET", "HEAD"]),
-                "{method} {route}: unexpected Allow: {allow}"
-            );
-            resp.into_body()
-                .read_to_vec()
-                .unwrap_or_else(|error| panic!("reading {method} {route}: {error}"));
-        }
+        read_only::refuse_mutations(&server, route, &["GET", "HEAD"]);
     }
 
     // The same mutations smuggled through a Bundle are refused per entry.
@@ -3505,7 +3449,13 @@ fn assert_resource_mutation_refusal(use_wal: bool) {
         let entries: Vec<Value> = ["PUT", "PATCH", "DELETE", "POST"]
             .iter()
             .flat_map(|method| {
-                ["CodeSystem/sct", "ValueSet/diabetes", "ValueSet"].map(|url| {
+                [
+                    "CodeSystem/sct",
+                    "ValueSet/diabetes",
+                    "ValueSet",
+                    "ConceptMap/ctv3-to-snomed",
+                ]
+                .map(|url| {
                     let mut entry =
                         serde_json::json!({ "request": { "method": method, "url": url } });
                     if include_resource {
@@ -3518,14 +3468,7 @@ fn assert_resource_mutation_refusal(use_wal: bool) {
         let count = entries.len();
         let bundle =
             serde_json::json!({ "resourceType": "Bundle", "type": kind, "entry": entries });
-        let resp = agent
-            .post(format!("{base}/"))
-            .header("Content-Type", "application/fhir+json")
-            .send(bundle.to_string())
-            .unwrap();
-        assert_eq!(resp.status(), 200, "{kind} envelope");
-        let body: Value =
-            serde_json::from_str(&resp.into_body().read_to_string().unwrap()).unwrap();
+        let body = server.json("/", Some(&bundle));
         let responses = body["entry"].as_array().unwrap();
         assert_eq!(responses.len(), count);
         for entry in responses {
@@ -3544,23 +3487,15 @@ fn assert_resource_mutation_refusal(use_wal: bool) {
     }
 
     // Standard POST terminology operations are deliberately still supported.
-    let resp = agent
-        .post(format!("{base}/CodeSystem/$lookup"))
-        .header("Content-Type", "application/fhir+json")
-        .send(
-            r#"{"resourceType":"Parameters","parameter":[
-                {"name":"system","valueUri":"http://snomed.info/sct"},
-                {"name":"code","valueCode":"22298006"}]}"#,
-        )
-        .unwrap();
-    assert_eq!(resp.status(), 200);
-    let posted: Value = serde_json::from_str(&resp.into_body().read_to_string().unwrap()).unwrap();
+    let params = serde_json::json!({"resourceType":"Parameters","parameter":[
+        {"name":"system","valueUri":"http://snomed.info/sct"},
+        {"name":"code","valueCode":"22298006"}]});
+    let posted = server.json("/CodeSystem/$lookup", Some(&params));
     assert_eq!(param_str(&posted, "display"), Some("Myocardial infarction"));
-    let after: Value = serde_json::from_str(&get_with_retry(&lookup)).unwrap();
+    let after = server.json(lookup, None);
     assert_eq!(after, before);
 
-    server.0.kill().unwrap();
-    server.0.wait().unwrap();
+    server.stop();
 
     codelists_before.assert_unchanged("sct serve");
     let mut db_after = Snapshot::capture(dir.path());

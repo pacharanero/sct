@@ -100,9 +100,15 @@ struct SearchArgs {
 }
 
 pub fn run(args: Args) -> Result<()> {
+    dispatch(args).run()
+}
+
+#[doc(hidden)]
+pub fn dispatch(args: Args) -> super::dispatch::Invocation {
+    use super::dispatch::DatabaseAccess::NoDatabase;
     match args.command {
-        FstCommand::Build(a) => build(a),
-        FstCommand::Search(a) => search(a),
+        FstCommand::Build(a) => NoDatabase.bind(a, build),
+        FstCommand::Search(a) => NoDatabase.bind(a, search),
     }
 }
 

@@ -173,49 +173,71 @@ pub enum BenchCommand {
 }
 
 pub fn run(args: Args) -> Result<()> {
-    if let Some(BenchCommand::Semantic(mut semantic)) = args.command {
-        anyhow::ensure!(
-            args.db.is_none()
-                && !args.full
-                && args.pipeline.is_none()
-                && args.samples.is_none()
-                && args.baseline.is_none(),
-            "--db, --full, --pipeline, --samples, and --baseline apply only to the performance benchmark"
-        );
-        anyhow::ensure!(
-            args.profiles.is_none(),
-            "--profiles applies only to the performance benchmark"
-        );
-        anyhow::ensure!(
-            semantic.warmup.is_none() || args.warmup.is_none(),
-            "--warmup was supplied both before and after the semantic subcommand"
-        );
-        if semantic.warmup.is_none() {
-            semantic.warmup = args.warmup;
+    dispatch(args).run()
+}
+
+#[doc(hidden)]
+pub fn dispatch(mut args: Args) -> super::dispatch::Invocation {
+    use super::dispatch::DatabaseAccess::{NoDatabase, Pipeline, ReadOnly};
+    match args.command.take() {
+        Some(BenchCommand::Semantic(semantic)) => {
+            let access = if semantic.db.is_some() {
+                ReadOnly
+            } else {
+                NoDatabase
+            };
+            access.bind(args, move |args| run_semantic(args, *semantic))
         }
-        semantic.no_provenance |= args.no_provenance;
-        anyhow::ensure!(
-            semantic.output.is_none() || args.output.is_none(),
-            "--output was supplied both before and after the semantic subcommand"
-        );
-        semantic.output = semantic.output.or(args.output);
-        anyhow::ensure!(
-            !matches!(args.format, BenchFormat::Markdown | BenchFormat::Html),
-            "sct bench semantic supports text, json, and yaml output"
-        );
-        anyhow::ensure!(
-            semantic.format.is_none() || args.format == BenchFormat::Text,
-            "--format was supplied both before and after the semantic subcommand"
-        );
-        if semantic.format.is_none() {
-            semantic.format = Some(match args.format {
-                BenchFormat::Text => crate::output::OutputFormat::Text,
-                BenchFormat::Json => crate::output::OutputFormat::Json,
-                BenchFormat::Markdown | BenchFormat::Html => unreachable!("rejected above"),
-            });
-        }
-        return crate::commands::semantic_benchmark::run(*semantic);
+        None if args.pipeline.is_some() => Pipeline.bind(args, run_performance),
+        None => ReadOnly.bind(args, run_performance),
     }
+}
+
+fn run_semantic(args: Args, mut semantic: super::semantic_benchmark::Args) -> Result<()> {
+    anyhow::ensure!(
+        args.db.is_none()
+            && !args.full
+            && args.pipeline.is_none()
+            && args.samples.is_none()
+            && args.baseline.is_none(),
+        "--db, --full, --pipeline, --samples, and --baseline apply only to the performance benchmark"
+    );
+    anyhow::ensure!(
+        args.profiles.is_none(),
+        "--profiles applies only to the performance benchmark"
+    );
+    anyhow::ensure!(
+        semantic.warmup.is_none() || args.warmup.is_none(),
+        "--warmup was supplied both before and after the semantic subcommand"
+    );
+    if semantic.warmup.is_none() {
+        semantic.warmup = args.warmup;
+    }
+    semantic.no_provenance |= args.no_provenance;
+    anyhow::ensure!(
+        semantic.output.is_none() || args.output.is_none(),
+        "--output was supplied both before and after the semantic subcommand"
+    );
+    semantic.output = semantic.output.or(args.output);
+    anyhow::ensure!(
+        !matches!(args.format, BenchFormat::Markdown | BenchFormat::Html),
+        "sct bench semantic supports text, json, and yaml output"
+    );
+    anyhow::ensure!(
+        semantic.format.is_none() || args.format == BenchFormat::Text,
+        "--format was supplied both before and after the semantic subcommand"
+    );
+    if semantic.format.is_none() {
+        semantic.format = Some(match args.format {
+            BenchFormat::Text => crate::output::OutputFormat::Text,
+            BenchFormat::Json => crate::output::OutputFormat::Json,
+            BenchFormat::Markdown | BenchFormat::Html => unreachable!("rejected above"),
+        });
+    }
+    crate::commands::semantic_benchmark::run(semantic)
+}
+
+fn run_performance(args: Args) -> Result<()> {
     let samples = args.samples.unwrap_or(if args.full {
         FULL_SAMPLES
     } else {
