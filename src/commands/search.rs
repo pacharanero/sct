@@ -63,11 +63,17 @@ enum Command {
 }
 
 pub fn run(args: Args) -> Result<()> {
+    dispatch(args).run()
+}
+
+#[doc(hidden)]
+pub fn dispatch(args: Args) -> super::dispatch::Invocation {
+    use super::dispatch::DatabaseAccess::{NoDatabase, ReadOnly};
     match args.command {
-        Command::Lexical(a) => super::lexical::run(a),
-        Command::Semantic(a) => super::semantic::run(a),
-        Command::Fuzzy(a) => run_fuzzy(a),
-        Command::Hybrid(a) => super::hybrid::run(a),
+        Command::Lexical(a) => ReadOnly.bind(a, super::lexical::run),
+        Command::Semantic(a) => NoDatabase.bind(a, super::semantic::run),
+        Command::Fuzzy(a) => NoDatabase.bind(a, run_fuzzy),
+        Command::Hybrid(a) => ReadOnly.bind(a, super::hybrid::run),
     }
 }
 

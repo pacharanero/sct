@@ -30,6 +30,7 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
+use super::dispatch::DatabaseAccess;
 use crate::humanize::{fmt_count, plural_count};
 use crate::output::OutputFormat;
 
@@ -155,6 +156,23 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> Result<()> {
+    dispatch(args).run()
+}
+
+#[doc(hidden)]
+pub fn dispatch(args: Args) -> super::dispatch::Invocation {
+    // Text mode can offer a build. Check the actual terminals at the prompt.
+    let access = if args.build_tct {
+        DatabaseAccess::Write
+    } else if args.format.is_structured() {
+        DatabaseAccess::ReadOnly
+    } else {
+        DatabaseAccess::PromptToWrite
+    };
+    access.bind(args, move |args| run_size(args, access))
+}
+
+fn run_size(args: Args, access: DatabaseAccess) -> Result<()> {
     let db_path = crate::paths::resolve_db(args.db.as_deref())?.path;
     let mut conn = crate::commands::open_db_readonly(&db_path, None)?;
 
@@ -174,14 +192,9 @@ pub fn run(args: Args) -> Result<()> {
     // CTE, which is punishingly slow rooted at (or near) the SNOMED CT root.
     // Offer to build the TCT first - once, interactively - so the command is
     // actually usable. Machine output (`--format json`/`yaml`) never prompts.
-    if !has_tct {
-        let allow_prompt = !args.format.is_structured();
-        if (args.build_tct || allow_prompt)
-            && maybe_build_tct(&db_path, &conn, args.build_tct, allow_prompt)?
-        {
-            drop(conn);
-            conn = crate::commands::open_db_readonly(&db_path, None)?;
-        }
+    if !has_tct && maybe_build_tct(&db_path, &conn, access)? {
+        drop(conn);
+        conn = crate::commands::open_db_readonly(&db_path, None)?;
     }
 
     let _snapshot = crate::ecl::eval::ReadSnapshot::begin(&conn)?;
@@ -377,21 +390,13 @@ fn sample_avg_row_bytes(
 ///
 /// Returns `Ok(true)` if a TCT was made usable, so the caller should reopen the
 /// database and re-run the estimate against it. This writes to the
-/// database, so it only happens with explicit consent: either `--build-tct`
-/// (`force`), or a "yes" to the interactive prompt. On a non-interactive shell
-/// without `force` it does nothing and returns `Ok(false)`, leaving the caller
-/// on the slow recursive-CTE path.
-fn maybe_build_tct(
-    db_path: &Path,
-    conn: &Connection,
-    force: bool,
-    allow_prompt: bool,
-) -> Result<bool> {
+/// database only with `--build-tct` or consent at an interactive prompt.
+/// Otherwise the caller uses the recursive CTE.
+fn maybe_build_tct(db_path: &Path, conn: &Connection, access: DatabaseAccess) -> Result<bool> {
     use std::io::{IsTerminal, Write};
 
-    if !force {
-        // Only prompt on an interactive terminal (and never for machine output).
-        if !allow_prompt || !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+    if access == DatabaseAccess::PromptToWrite {
+        if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
             return Ok(false);
         }
         eprintln!(
@@ -409,14 +414,17 @@ fn maybe_build_tct(
         std::io::stderr().flush().ok();
 
         let mut answer = String::new();
-        std::io::stdin()
+        let bytes = std::io::stdin()
             .read_line(&mut answer)
             .context("reading confirmation from stdin")?;
         let answer = answer.trim().to_ascii_lowercase();
-        if !(answer.is_empty() || answer == "y" || answer == "yes") {
+        // Enter accepts the displayed default; EOF (Ctrl-D) gives no consent.
+        if bytes == 0 || !matches!(answer.as_str(), "" | "y" | "yes") {
             eprintln!("Continuing without a usable TCT - this may be slow.");
             return Ok(false);
         }
+    } else if access != DatabaseAccess::Write {
+        return Ok(false);
     }
 
     // A TCT is a write; the read-only connection can't build it. Open a

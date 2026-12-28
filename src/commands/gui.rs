@@ -13,6 +13,7 @@
 //!   GET /api/children/:id     → immediate IS-A children (JSON)
 //!   GET /api/parents/:id      → direct parents (JSON)
 //!   GET /api/hierarchy        → list of top-level hierarchy names (JSON)
+//!   GET /api/graph/:id        → concept with its parents and children (JSON)
 //!   GET /api/size/:id         → size estimate for a concept (JSON)
 //!
 //! Requires the `gui` Cargo feature: `cargo build --features gui`
@@ -46,7 +47,7 @@ pub struct Args {
     #[arg(long, value_parser = crate::paths::tilde_pathbuf)]
     pub db: Option<PathBuf>,
 
-    /// TCP port to listen on (default 8420).
+    /// TCP port to listen on (0 lets the OS choose a free port).
     #[arg(long, default_value_t = 8420)]
     pub port: u16,
 
@@ -117,7 +118,7 @@ async fn serve(
         .await
         .with_context(|| format!("binding to 127.0.0.1:{}", port))?;
 
-    let url = format!("http://127.0.0.1:{}", port);
+    let url = format!("http://{}", listener.local_addr()?);
     eprintln!("sct gui: listening on {}  (Ctrl-C to stop)", url);
 
     if !no_open {

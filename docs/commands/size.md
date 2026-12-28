@@ -35,9 +35,9 @@ When `sct size` detects that no usable TCT is available, it offers to build one 
 Build a TCT now (increases the database on disk by approx. ~2.1 MB)? [Y/n]
 ```
 
-If an existing TCT is unusable, the prompt instead asks whether to rebuild or repair it. Answering "yes" (or just pressing Enter) rebuilds a legacy/partial table or repairs a marked table's generated indexes, then proceeds with the fast estimate. Answering "no" continues with the slow recursive CTE and prints the canonical missing-TCT guidance to stderr.
+If an existing TCT is unusable, the prompt asks whether to rebuild or repair it. Answering "yes" (or pressing Enter) rebuilds a legacy/partial table or repairs a marked table's generated indexes, then proceeds with the fast estimate. Answering "no" or sending EOF (Ctrl-D on Unix) leaves the database unchanged and continues with the slow recursive CTE.
 
-The prompt is skipped (and the slow path used) when:
+The prompt is skipped when:
 
 - `--format json` or `--format yaml` is given (machine output must not be polluted)
 - stdin or stderr is not a terminal (CI, scripts, pipes)

@@ -103,9 +103,15 @@ struct CompressArgs {
 }
 
 pub fn run(args: Args) -> Result<()> {
+    dispatch(args).run()
+}
+
+#[doc(hidden)]
+pub fn dispatch(args: Args) -> super::dispatch::Invocation {
+    use super::dispatch::DatabaseAccess::ReadOnly;
     match args.command {
-        EclCommand::Expand(a) => expand(a),
-        EclCommand::Compress(a) => compress(a),
+        EclCommand::Expand(a) => ReadOnly.bind(a, expand),
+        EclCommand::Compress(a) => ReadOnly.bind(a, compress),
     }
 }
 

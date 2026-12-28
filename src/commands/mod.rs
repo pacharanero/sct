@@ -9,6 +9,8 @@ pub mod completions;
 pub mod crosswalk;
 pub mod diagram;
 pub mod diff;
+#[doc(hidden)]
+pub mod dispatch;
 #[cfg(feature = "dmwb")]
 pub mod dmwb;
 pub mod ecl;

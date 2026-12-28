@@ -38,22 +38,32 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> Result<()> {
-    let path = &args.file;
-    anyhow::ensure!(
-        path.exists(),
-        "file not found: {}",
-        single_line(&path.to_string_lossy())
-    );
+    dispatch(args).run()
+}
 
-    match path.extension().and_then(|e| e.to_str()) {
-        Some("ndjson") => info_ndjson(path, args.format),
-        Some("db") => info_db(path, args.format),
-        Some("arrow") => info_arrow(path, args.format),
-        other => anyhow::bail!(
-            "unrecognised file extension {:?}; expected .ndjson, .db, or .arrow",
-            other
-        ),
-    }
+#[doc(hidden)]
+pub fn dispatch(args: Args) -> super::dispatch::Invocation {
+    use super::dispatch::DatabaseAccess::{NoDatabase, ReadOnly};
+    type Inspect = fn(&Path, OutputFormat) -> Result<()>;
+    let (access, inspect): (_, Inspect) = match args.file.extension().and_then(|e| e.to_str()) {
+        Some("ndjson") => (NoDatabase, info_ndjson),
+        Some("db") => (ReadOnly, info_db),
+        Some("arrow") => (NoDatabase, info_arrow),
+        _ => (NoDatabase, |path, _| {
+            anyhow::bail!(
+                "unrecognised file extension {:?}; expected .ndjson, .db, or .arrow",
+                path.extension().and_then(|e| e.to_str())
+            )
+        }),
+    };
+    access.bind(args, move |args| {
+        anyhow::ensure!(
+            args.file.exists(),
+            "file not found: {}",
+            single_line(&args.file.to_string_lossy())
+        );
+        inspect(&args.file, args.format)
+    })
 }
 
 // ---------------------------------------------------------------------------

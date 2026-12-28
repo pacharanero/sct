@@ -69,13 +69,19 @@ pub struct ImportSummary {
 }
 
 pub fn run(args: Args) -> Result<()> {
+    dispatch(args).run()
+}
+
+#[doc(hidden)]
+pub fn dispatch(args: Args) -> super::dispatch::Invocation {
+    use super::dispatch::DatabaseAccess::Write;
     match args.subcommand {
-        Read2Command::Import(a) => {
+        Read2Command::Import(a) => Write.bind(a, |a| {
             let db = crate::paths::resolve_db(a.db.as_deref())?.path;
             let summary = import_archive(&db, &a.archive)?;
             print_summary(&db, &a.archive, &summary);
             Ok(())
-        }
+        }),
     }
 }
 

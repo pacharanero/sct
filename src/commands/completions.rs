@@ -43,9 +43,15 @@ pub enum CompletionCommand {
     },
 }
 
-pub fn run(args: Args, mut cmd: Command) -> Result<()> {
+pub fn run(args: Args, cmd: Command) -> Result<()> {
+    dispatch(args, cmd).run()
+}
+
+#[doc(hidden)]
+pub fn dispatch(args: Args, cmd: Command) -> super::dispatch::Invocation {
+    use super::dispatch::DatabaseAccess::NoDatabase;
     match args.command {
-        Some(CompletionCommand::Install { shell, dir }) => {
+        Some(CompletionCommand::Install { shell, dir }) => NoDatabase.bind(cmd, move |mut cmd| {
             let shell = shell.or_else(detect_shell).ok_or_else(|| {
                 anyhow!("could not detect shell; pass --shell bash|zsh|fish|powershell|elvish")
             })?;
@@ -54,8 +60,9 @@ pub fn run(args: Args, mut cmd: Command) -> Result<()> {
                 .unwrap_or_else(|| default_completion_dir(shell))?;
             write_completion(shell, &mut cmd, &dir)?;
             print_install_note(shell, &dir);
-        }
-        None => {
+            Ok(())
+        }),
+        None => NoDatabase.bind(cmd, move |mut cmd| {
             let shell = args
                 .shell
                 .ok_or_else(|| anyhow!("missing shell; try `sct completions install`"))?;
@@ -64,9 +71,9 @@ pub fn run(args: Args, mut cmd: Command) -> Result<()> {
             } else {
                 generate(shell, &mut cmd, "sct", &mut std::io::stdout());
             }
-        }
+            Ok(())
+        }),
     }
-    Ok(())
 }
 
 fn write_completion(shell: Shell, cmd: &mut Command, dir: &Path) -> Result<PathBuf> {

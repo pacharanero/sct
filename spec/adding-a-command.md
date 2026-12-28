@@ -70,7 +70,7 @@ pub enum Command {
 }
 ```
 
-See `src/commands/refset.rs` for a full worked example with subcommands, shared helpers, and the `run()` dispatch pattern.
+See `src/commands/refset.rs` for a command family. Its `dispatch()` binds each subcommand to a handler and a database access policy. `run()` calls `dispatch(args).run()` so library callers use the same path.
 
 ## 3. Wire into main.rs and commands/mod.rs
 
@@ -95,8 +95,10 @@ pub mod serve;
 ```
 
 ```rust
-Command::<Name>(args) => commands::<name>::run(args),
+Command::<Name>(args) => ReadOnly.bind(args, commands::<name>::run),
 ```
+
+Choose `ReadOnly` for a SQLite reader or `NoDatabase` for a command that never opens the terminology database. For a command family or mode-dependent access, delegate to `commands::<name>::dispatch(args)` and bind the handler where you select the mode. Keep I/O inside the handler: the policy tests inspect dispatch without executing it. See [database access](named-guarantees.md#1-read-only-database-queries) for writer exceptions and the synthetic fixture checks.
 
 Follow the ordering convention: build/pipeline commands first (`ndjson`, `sqlite`, `parquet`, `markdown`, `fst`), then query commands (`ecl`, `lookup`, `lexical`, `refset`, `map`, `diagram`), then utility (`info`, `diff`, `completions`, `paths`), then interactive (`tui`, `gui`, `sayt`, `serve`, `mcp`). Feature-gated commands go at the end of the enum.
 
@@ -234,7 +236,7 @@ Every doc comment on a `#[derive(Parser)]` struct, `#[derive(Subcommand)]` enum 
 - [ ] Data on stdout, hints on stderr
 - [ ] SQL uses bound parameters (no user values in `format!`)
 - [ ] `run()` returns `anyhow::Result<()>`
-- [ ] Wired into `src/main.rs` (enum variant + dispatch arm)
+- [ ] Wired into `src/main.rs` (enum variant + dispatch arm) with a database policy for each mode
 - [ ] Wired into `src/commands/mod.rs` (`pub mod <name>;`)
 - [ ] Completions verified (`sct completions bash | grep <name>`)
 - [ ] Docs page created (`docs/commands/<name>.md`)

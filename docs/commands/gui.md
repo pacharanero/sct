@@ -19,7 +19,7 @@ sct gui [--db <PATH>] [--port <PORT>] [--no-open] [--dev-html <FILE>]
 | Flag | Default | Description |
 |---|---|---|
 | `--db <PATH>` | discovered (see [Path resolution](../path-resolution.md)) | SQLite database produced by `sct sqlite`. |
-| `--port <PORT>` | `8420` | TCP port to listen on. |
+| `--port <PORT>` | `8420` | TCP port to listen on. Use `0` to let the OS choose a free port. The startup message shows the bound URL. |
 | `--no-open` | *(flag)* | Start the server but do not open a browser window. |
 | `--dev-html <FILE>` | *(embedded UI)* | Development only: serve the UI from this HTML file instead of the version embedded in the binary. Changes are visible on browser refresh without recompiling. |
 
