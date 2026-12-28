@@ -12,6 +12,7 @@ sct bench [--db <PATH>] [--profiles <LIST>] [--full] [--pipeline <RF2>]
           [--baseline <PATH>] [--no-provenance]
 
 sct bench semantic [--embeddings <ARROW>] [--model <MODEL>] [--corpus <YAML>]
+                   [--db <PATH> --index <FST> [--prefer-exact]]
                    [--limit <N>] [--warmup <N>] [--format <text|json|yaml>]
 ```
 
@@ -91,11 +92,18 @@ Dense-only reports retain schema version 1. Comparison reports use schema versio
 
 #### Exact-term controls
 
-Add `--prefer-exact` to a comparison with `--db` and `--index` to test the [hybrid preference](search.md#hybrid-experimental-weighted-fusion). Compare the same corpus and depth with and without the flag. Check that the source rankings match before attributing changes to the preference. Check individual cases for regressions even if the top-1 rate improves.
+Add `--prefer-exact` to the comparison above to measure the [hybrid preference](search.md#hybrid-experimental-weighted-fusion) against ordinary fusion in one run. Both use the same dense, lexical and fuzzy rankings, weights and cutoff. This requires an FST with stored terms and a positive `--fuzzy-weight`. There is no extra Ollama request or Arrow scan.
+
+The text report shows `hybrid` and `+ exact` in the results table and lists changed matches. A change from `#2` to `>100` means the first expected hit fell out of the first 100 results. Check individual cases even when the overall hit rate stays the same.
+
+In JSON and YAML, `comparison.strategies.hybrid` still reports the selected policy. With `--prefer-exact`, `comparison.exact_preference` adds:
+
+- `baseline`: ordinary hybrid metrics, metrics by class and ranked cases. `baseline_policy` and `baseline_fusion_ns` describe that run.
+- `changes`: case IDs where the first expected hit changed rank or SCTID. The `baseline_rank` and `preferred_rank` fields start at 1. A `null` rank and matched ID mean no expected concept was found within the cutoff.
 
 Can a strategy retrieve a concept when the query is its preferred term? For a separate control corpus, take the distinct `expected_ids` from the guideline corpus and look up each active concept's `preferred_term` in the same release. Use one case per SCTID, with a unique `id`, that term as `query`, the single SCTID in `expected_ids` and `classes: [exact-term]`. Keep the generated terms and ranked results local. Use a local Ollama endpoint for licensed queries.
 
-Repeat the comparison with `--corpus` pointing to the controls, the same model and `--limit 100` for both runs. Compare `metrics_by_class` for each strategy. The class labels come from the supplied corpus. The benchmark does not infer clinical intent or assume that a preferred term uniquely identifies a concept. Keep the two scores separate: exact terms are much easier than the original clinical queries.
+Repeat the paired comparison with `--corpus` pointing to the controls, the same model and `--limit 100`. Compare `metrics_by_class` for each strategy. The class labels come from the supplied corpus. The benchmark does not infer clinical intent or assume that a preferred term uniquely identifies a concept. Keep the two scores separate: exact terms are much easier than the original clinical queries.
 
 Hierarchy operations reach the CLI through `sct ecl expand`, which is the CLI's expression of exactly those relations: `<!` for children, `>` for ancestors, and `<<left AND right` for subsumption (non-empty precisely when `left` subsumes `right`).
 

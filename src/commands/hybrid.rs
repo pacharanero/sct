@@ -170,9 +170,13 @@ impl FusionPolicy {
                 self.fuzzy_weight > 0.0,
                 "--prefer-exact requires a positive --fuzzy-weight"
             );
-            self.prefer_exact = true;
-            self.method = "unique-preferred-term-then-weighted-rrf-v1";
         }
+        self.prefer_exact = enabled;
+        self.method = if enabled {
+            "unique-preferred-term-then-weighted-rrf-v1"
+        } else {
+            FUSION_METHOD
+        };
         Ok(self)
     }
 

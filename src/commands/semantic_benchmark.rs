@@ -15,6 +15,7 @@ use crate::commands::hybrid::{
     verify_same_content, ComparisonCandidate, FusionPolicy, RetrievalStrategy,
 };
 use crate::commands::semantic::{self, ScoredConcept};
+use crate::format::single_line;
 use crate::index::Index;
 use crate::output::OutputFormat;
 use crate::sdk::Snomed;
@@ -70,7 +71,8 @@ pub struct Args {
     #[arg(long, default_value = "1.0")]
     pub fuzzy_weight: f64,
 
-    /// Apply hybrid search's unique active preferred-term priority to the comparison.
+    /// Prefer unique active preferred terms in hybrid search and compare against
+    /// ordinary fusion on the same source rankings. Requires --db and --index.
     #[arg(long, requires_all = ["db", "index"])]
     pub prefer_exact: bool,
 
@@ -233,6 +235,49 @@ struct ComparisonReport {
     policy: FusionPolicy,
     timings_ns: BTreeMap<RetrievalStrategy, u64>,
     strategies: BTreeMap<RetrievalStrategy, StrategyEvaluation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exact_preference: Option<ExactPreferenceComparison>,
+}
+
+/// The selected policy stays in `strategies.hybrid` for existing consumers.
+#[derive(Debug, Serialize)]
+struct ExactPreferenceComparison {
+    baseline_policy: FusionPolicy,
+    baseline_fusion_ns: u64,
+    baseline: StrategyEvaluation,
+    changes: Vec<MatchChange>,
+}
+
+#[derive(Debug, Serialize)]
+struct MatchChange {
+    id: String,
+    baseline_rank: Option<usize>,
+    baseline_matched_id: Option<String>,
+    preferred_rank: Option<usize>,
+    preferred_matched_id: Option<String>,
+}
+
+/// Compare the first expected hit, including a change of target at the same
+/// rank when the corpus allows more than one answer.
+fn changed_matches(
+    baseline: &StrategyEvaluation,
+    preferred: &StrategyEvaluation,
+) -> Vec<MatchChange> {
+    baseline
+        .cases
+        .iter()
+        .zip(&preferred.cases)
+        .filter(|(before, after)| {
+            before.rank != after.rank || before.matched_id != after.matched_id
+        })
+        .map(|(before, after)| MatchChange {
+            id: before.id.clone(),
+            baseline_rank: before.rank,
+            baseline_matched_id: before.matched_id.clone(),
+            preferred_rank: after.rank,
+            preferred_matched_id: after.matched_id.clone(),
+        })
+        .collect()
 }
 
 #[derive(Debug, Serialize)]
@@ -283,6 +328,10 @@ pub fn run(args: Args) -> Result<()> {
     anyhow::ensure!(
         args.db.is_some() == args.index.is_some(),
         "--db and --index must be supplied together to compare retrieval strategies"
+    );
+    anyhow::ensure!(
+        !args.prefer_exact || args.db.is_some(),
+        "--prefer-exact requires --db and --index"
     );
     let policy = FusionPolicy::new(
         args.rrf_k,
@@ -644,13 +693,13 @@ fn render_text(report: &Report) -> String {
     let mut output = format!(
         "sct bench semantic {}\n\n  Corpus     {} v{} ({} cases)\n  Artefact   {}, {} vectors x {} dimensions\n  Model      {}\n  Strategy   {}\n  Cutoff     {}\n\n",
         report.run.sct_version,
-        report.corpus.name,
+        single_line(&report.corpus.name),
         report.corpus.version,
         report.corpus.case_count,
-        report.artifact.file,
+        single_line(&report.artifact.file),
         report.artifact.vector_count,
         report.artifact.dimensions,
-        report.policy.query_model,
+        single_line(&report.policy.query_model),
         report.policy.strategy,
         report.policy.result_cutoff,
     );
@@ -713,21 +762,25 @@ fn render_text(report: &Report) -> String {
     if let Some(comparison) = &report.comparison {
         output.push_str("\n  Retrieval comparison\n");
         output.push_str("    strategy      top 1    top 5   top 10      MRR\n");
-        for strategy in [
-            RetrievalStrategy::Dense,
-            RetrievalStrategy::Lexical,
-            RetrievalStrategy::Fuzzy,
-            RetrievalStrategy::Hybrid,
-        ] {
-            let metrics = &comparison.strategies[&strategy].metrics;
+        let mut row = |label: &str, metrics: &RankingMetrics| {
             output.push_str(&format!(
                 "    {:<10} {:>7.1}% {:>7.1}% {:>7.1}% {:>8.4}\n",
-                strategy.label(),
+                label,
                 metrics.top_1_rate * 100.0,
                 metrics.top_5_rate * 100.0,
                 metrics.top_10_rate * 100.0,
                 metrics.mean_reciprocal_rank_at_cutoff,
             ));
+        };
+        for (strategy, evaluation) in &comparison.strategies {
+            if let (RetrievalStrategy::Hybrid, Some(pair)) =
+                (strategy, &comparison.exact_preference)
+            {
+                row("hybrid", &pair.baseline.metrics);
+                row("+ exact", &evaluation.metrics);
+            } else {
+                row(strategy.label(), &evaluation.metrics);
+            }
         }
         output.push_str(&format!(
             "\n    Hybrid uses weighted RRF (k={}; dense={}, lexical={}, fuzzy={})\n",
@@ -736,8 +789,26 @@ fn render_text(report: &Report) -> String {
             comparison.policy.lexical_weight,
             comparison.policy.fuzzy_weight,
         ));
+        if let Some(pair) = &comparison.exact_preference {
+            output.push_str(&format!(
+                "    Changed matches with --prefer-exact: {} (ordinary -> preferred)\n",
+                pair.changes.len()
+            ));
+            let display = |rank: Option<usize>, id: &Option<String>| match (rank, id) {
+                (Some(rank), Some(id)) => format!("#{rank} ({id})"),
+                _ => format!(">{}", report.policy.result_cutoff),
+            };
+            for change in &pair.changes {
+                output.push_str(&format!(
+                    "      {}: {} -> {}\n",
+                    single_line(&change.id),
+                    display(change.baseline_rank, &change.baseline_matched_id),
+                    display(change.preferred_rank, &change.preferred_matched_id)
+                ));
+            }
+        }
     }
-    output.push_str("  Cases\n");
+    output.push_str("  Dense cases\n");
     for case in &report.cases {
         let rank = case
             .rank
@@ -745,7 +816,9 @@ fn render_text(report: &Report) -> String {
             .unwrap_or_else(|| format!(">{}", report.policy.result_cutoff));
         output.push_str(&format!(
             "    {:<28} {:>6}  {}\n",
-            case.id, rank, case.query
+            single_line(&case.id),
+            rank,
+            single_line(&case.query)
         ));
     }
     output.push_str(&format!(
@@ -835,24 +908,41 @@ fn build_comparison(
                 .collect()
         })
         .collect();
-    let fusion_started = Instant::now();
-    let hybrid_results: Vec<Vec<ComparisonCandidate>> = dense_candidates
-        .iter()
-        .zip(&lexical_results)
-        .zip(&fuzzy_results)
-        .zip(cases)
-        .map(|(((dense, lexical), fuzzy), case)| {
-            policy.rank(&index, &case.query, dense, lexical, fuzzy, limit)
+    // Each policy must see the full source lists. Promoting a candidate can
+    // bring it in from beyond the other policy's fused cutoff.
+    let evaluate_hybrid = |policy: FusionPolicy| {
+        let started = Instant::now();
+        let results = dense_candidates
+            .iter()
+            .zip(&lexical_results)
+            .zip(&fuzzy_results)
+            .zip(cases)
+            .map(|(((dense, lexical), fuzzy), case)| {
+                policy.rank(&index, &case.query, dense, lexical, fuzzy, limit)
+            })
+            .collect();
+        let fusion_ns = elapsed_ns(started);
+        (evaluate_strategy(cases, results), fusion_ns)
+    };
+    let (hybrid, hybrid_batch_ns) = evaluate_hybrid(policy);
+    let exact_preference = if policy.prefer_exact {
+        let baseline_policy = policy.with_exact_preference(false)?;
+        let (baseline, baseline_fusion_ns) = evaluate_hybrid(baseline_policy);
+        Some(ExactPreferenceComparison {
+            baseline_policy,
+            baseline_fusion_ns,
+            changes: changed_matches(&baseline, &hybrid),
+            baseline,
         })
-        .collect();
-    let hybrid_batch_ns = elapsed_ns(fusion_started);
+    } else {
+        None
+    };
 
-    let mut strategies = BTreeMap::new();
+    let mut strategies = BTreeMap::from([(RetrievalStrategy::Hybrid, hybrid)]);
     for (strategy, results) in [
         (RetrievalStrategy::Dense, dense_candidates),
         (RetrievalStrategy::Lexical, lexical_results),
         (RetrievalStrategy::Fuzzy, fuzzy_results),
-        (RetrievalStrategy::Hybrid, hybrid_results),
     ] {
         strategies.insert(strategy, evaluate_strategy(cases, results));
     }
@@ -874,6 +964,7 @@ fn build_comparison(
             (RetrievalStrategy::Hybrid, hybrid_batch_ns),
         ]),
         strategies,
+        exact_preference,
     })
 }
 
