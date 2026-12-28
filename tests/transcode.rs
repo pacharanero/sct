@@ -6,6 +6,8 @@
 //! `sct transcode` over the synthetic fixture built with `--refsets all`
 //! (so ICD-10/OPCS-4 crossmaps + concept history are present).
 
+mod child;
+
 use rusqlite::Connection;
 use sct_rs::commands::crosswalk::equivalents;
 use sct_rs::commands::ndjson::{self, RefsetMode};
@@ -334,7 +336,7 @@ fn code_only_projections_collapse_claims_without_changing_fields() {
         assert_eq!(maps.codes_for(pivot, system), code);
 
         for format in ["text", "csv", "tsv", "json"] {
-            let output = std::process::Command::new(env!("CARGO_BIN_EXE_sct"))
+            let output = child::sct_std()
                 .args(["map", pivot, "--to", system, "--format", format, "--db"])
                 .arg(d.path().join("syn.db"))
                 .env("SCT_DATA_HOME", d.path())

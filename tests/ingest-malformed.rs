@@ -9,8 +9,9 @@
 //! file, garbage NDJSON) must follow its documented tolerance or error path
 //! without panicking or aborting.
 
+mod child;
+
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -45,10 +46,7 @@ fn find(root: &Path, needle: &str) -> Option<PathBuf> {
 }
 
 fn assert_exit(args: &[&str], what: &str, expected: i32) {
-    let output = Command::new(env!("CARGO_BIN_EXE_sct"))
-        .args(args)
-        .output()
-        .unwrap();
+    let output = child::sct_std().args(args).output().unwrap();
     let code = output.status.code();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -203,7 +201,7 @@ fn corrupted_rf2_files_never_panic_in_ndjson() {
 fn corrupted_ndjson_never_panics_in_sqlite() {
     let work = tempfile::tempdir().unwrap();
     let good = work.path().join("good.ndjson");
-    let status = Command::new(env!("CARGO_BIN_EXE_sct"))
+    let status = child::sct_std()
         .args([
             "ndjson",
             "--rf2",
@@ -256,7 +254,7 @@ fn corrupted_ndjson_never_panics_in_sqlite() {
 fn corrupted_ndjson_companions_fail_cleanly_in_sqlite() {
     let work = tempfile::tempdir().unwrap();
     let good = work.path().join("good.ndjson");
-    let status = Command::new(env!("CARGO_BIN_EXE_sct"))
+    let status = child::sct_std()
         .args([
             "ndjson",
             "--rf2",

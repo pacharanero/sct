@@ -3,11 +3,13 @@
 
 #![cfg(feature = "cli")]
 
+mod child;
+
 use assert_cmd::Command;
 use std::path::{Path, PathBuf};
 
 fn sct(dir: &Path) -> Command {
-    let mut cmd = Command::cargo_bin("sct").unwrap();
+    let mut cmd = child::sct();
     cmd.current_dir(dir).env("SCT_DATA_HOME", dir);
     cmd
 }

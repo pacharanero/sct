@@ -154,9 +154,9 @@ Judgement: **partial**.
 
 - `s/version++` runs both test suites with `SCT_DB` unset and an isolated `SCT_DATA_HOME`.
 - CI does not set a repository-wide isolated data home; it relies on a clean hosted runner. That is useful operationally but is not an enforced hostile-environment test.
-- Multiple integration tests already isolate child processes. For example, `tests/empty-valuesets.rs` sets temporary `HOME`, `XDG_CONFIG_HOME`, and `SCT_DATA_HOME`, and `tests/codelist-boundaries.rs` uses equivalent temporary homes. Other suites set only `SCT_DATA_HOME`.
-- The common `tests/cli.rs` `sct()` helper does not scrub discovery variables globally.
-- `tests/loopback/mod.rs` sets `NO_PROXY` for loopback addresses in child processes that use mock Ollama and TRUD servers. This keeps local requests away from an inherited proxy. It does not block outbound connections.
+- **Child processes (`R99`).** Integration suites start `sct` through `tests/child/mod.rs`. The helper removes `SCT_*`, `XDG_*`, `TRUD_API_KEY`, `EDITOR` and `VISUAL`, and gives each command a private temporary home and working directory. Tests add back the settings they need. The thread that builds the command owns its temporary directories and must stay alive until the command finishes.
+- `tests/child-isolation.rs` checks competing environment variables and discovery files against an unprotected control. It also checks that files left for one command cannot affect another. A source check flags direct Cargo binary references in other Rust suites and nested helpers. Library calls inside the test process still inherit the runner's settings. Tests for unexpected writes must inspect their own directories.
+- The same helper sets `NO_PROXY` for loopback addresses. This keeps requests to mock Ollama and TRUD servers away from an inherited proxy. It does not block outbound connections.
 - **Path discovery (`R112`, `R99`).** `tests/db-selection.rs` controls `HOME`, XDG and `SCT_*` discovery settings per child. It builds competing files from synthetic RF2 concept 22298006 (Myocardial infarction). Each file has a distinct preferred term, so `sct lookup` and `sct semantic` results identify the file used.
   - `database_precedence_is_proved_by_the_answering_database` checks `--db` > `SCT_DB` > `./snomed.db` > `[paths].db` > the data-home `snomed.db`.
   - `config_file_precedence_is_proved_by_the_answering_database` checks `SCT_CONFIG` > `./sct.toml` > `SCT_CONFIG_HOME` > `XDG_CONFIG_HOME/sct` > `HOME/.config/sct`. A project config without `[paths]` hides the config home's `[paths]`. A leading `~/` follows the child's `HOME`.
@@ -167,9 +167,8 @@ Judgement: **partial**.
 
 ## Suggested sequence for the rest of `R99`
 
-1. Isolate discovery settings in the common `tests/cli.rs` child helper.
-2. Derive a command database-access policy from dispatch, then extend the database comparison to the TUI and GUI, interactive `codelist search` and the remaining FHIR routes.
-3. Add a capability-driven unsupported-input/output matrix over real adapter surfaces and each command's advertised formats.
-4. Add a no-egress test for native SQLite/FST/SDK query paths and a maintainable inventory check for explicit network clients.
-5. Keep Parquet/Markdown identity decisions under `R98` until their carriage contract is specified.
-6. Add terminal-width/non-TTY/progress tests and unexpected-filesystem-write checks around representative command classes.
+1. Derive a command database-access policy from dispatch, then extend the database comparison to the TUI and GUI, interactive `codelist search` and the remaining FHIR routes.
+2. Add a capability-driven unsupported-input/output matrix over real adapter surfaces and each command's advertised formats.
+3. Add a no-egress test for native SQLite/FST/SDK query paths and a maintainable inventory check for explicit network clients.
+4. Keep Parquet/Markdown identity decisions under `R98` until their carriage contract is specified.
+5. Add terminal-width/non-TTY/progress tests and unexpected-filesystem-write checks around representative command classes.

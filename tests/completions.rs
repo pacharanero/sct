@@ -3,15 +3,11 @@
 
 #![cfg(feature = "cli")]
 
-use std::process::Command;
+mod child;
 
 #[test]
 fn completions_generate_and_install() {
-    let bin = env!("CARGO_BIN_EXE_sct");
-    let out_dir = std::env::temp_dir().join(format!("sct-completions-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&out_dir);
-
-    let output = Command::new(bin)
+    let output = child::sct_std()
         .args(["completions", "bash"])
         .output()
         .expect("run sct completions bash");
@@ -23,17 +19,12 @@ fn completions_generate_and_install() {
     assert!(bash.contains("scg"));
     assert!(bash.contains("--compact"));
 
-    let output = Command::new(bin)
-        .args([
-            "completions",
-            "install",
-            "--shell",
-            "zsh",
-            "--dir",
-            out_dir.to_str().expect("temp path"),
-        ])
+    let out_dir = tempfile::tempdir().unwrap();
+    let output = child::sct_std()
+        .args(["completions", "install", "--shell", "zsh", "--dir"])
+        .arg(out_dir.path())
         .output()
         .expect("run sct completions install");
     assert!(output.status.success());
-    assert!(out_dir.join("_sct").exists());
+    assert!(out_dir.path().join("_sct").is_file());
 }

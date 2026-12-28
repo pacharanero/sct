@@ -8,6 +8,7 @@
 //! Gated on `--features serve`.
 #![cfg(feature = "serve")]
 
+mod child;
 mod database;
 
 use database::Snapshot;
@@ -3404,7 +3405,7 @@ fn assert_resource_mutation_refusal(use_wal: bool) {
         .unwrap()
         .port();
     let mut server = ServeProcess(
-        std::process::Command::new(env!("CARGO_BIN_EXE_sct"))
+        child::sct_std()
             .arg("serve")
             .arg("--db")
             .arg(&db)

@@ -17,12 +17,12 @@
 //! therefore surfaces Myocardial infarction (22298006), whose document text
 //! carries the synonym "Heart attack".
 
+mod child;
 mod database;
-mod loopback;
 
 use assert_cmd::Command;
+use child::sct;
 use database::Snapshot;
-use loopback::sct;
 use predicates::prelude::*;
 use sct_rs::provenance::{self, COMPANION_HISTORY, COMPANION_PAYLOAD_REFSETS};
 use serde_json::json;
@@ -593,7 +593,7 @@ async fn check_semantic_mcp(db: &Path, arrow: &Path, ollama_url: &str, baseline:
     use rmcp::{model::CallToolRequestParams, ServiceExt};
     use std::process::Stdio;
 
-    let mut child = tokio::process::Command::from(loopback::sct_std())
+    let mut child = tokio::process::Command::from(child::sct_std())
         .args(["mcp", "--db"])
         .arg(db)
         .arg("--embeddings")

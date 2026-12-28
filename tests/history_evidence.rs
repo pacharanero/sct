@@ -6,14 +6,12 @@
 //! R93: explicit history operations are gated on the provenance-bound `history`
 //! companion marker, not on the always-present `concept_history` table.
 
-use assert_cmd::Command;
+mod child;
+
+use child::sct;
 use sct_rs::commands::{ndjson, sqlite};
 use sct_rs::sdk::{Snomed, Terminology};
 use std::path::{Path, PathBuf};
-
-fn sct() -> Command {
-    Command::cargo_bin("sct").expect("sct binary builds")
-}
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

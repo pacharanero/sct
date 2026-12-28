@@ -5,6 +5,8 @@
 
 //! Untrusted data must not change meaning when a codelist is saved.
 
+mod child;
+
 use rusqlite::Connection;
 use sct_rs::commands::{ndjson, sqlite};
 use sct_rs::sdk::{self, CodelistFile, ConceptLine};
@@ -33,15 +35,13 @@ fn sample() -> CodelistFile {
 }
 
 fn cli(dir: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sct"));
+    let mut command = child::sct_std();
     command
         .current_dir(dir)
         .env("HOME", dir)
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("SCT_DATA_HOME", dir.join("data"))
-        .env_remove("SCT_DB")
-        .env_remove("SCT_CODELISTS");
-    command.arg("codelist");
+        .arg("codelist");
     command
 }
 

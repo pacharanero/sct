@@ -7,7 +7,7 @@
 //! the results of `sct lookup` and `sct semantic`. Each candidate artefact has
 //! a distinct preferred term for the same concept from the synthetic RF2 release.
 
-mod loopback;
+mod child;
 
 use assert_cmd::Command;
 use serde_json::Value;
@@ -28,17 +28,14 @@ fn marked(label: &str) -> String {
 }
 
 fn sct(root: &Path, cwd: &Path) -> Command {
-    let mut command = loopback::sct();
+    let mut command = child::sct();
     command
         .current_dir(cwd)
         .env("HOME", root.join("home"))
         .env("XDG_CONFIG_HOME", root.join("xdg-config"))
         .env("XDG_DATA_HOME", root.join("xdg-data"))
         .env("SCT_CONFIG_HOME", root.join("config"))
-        .env("SCT_DATA_HOME", root.join("data"))
-        .env_remove("SCT_CONFIG")
-        .env_remove("SCT_DB")
-        .env_remove("SCT_EMBEDDINGS");
+        .env("SCT_DATA_HOME", root.join("data"));
     command
 }
 

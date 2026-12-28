@@ -3,17 +3,18 @@
 
 #![cfg(feature = "cli")]
 
+mod child;
+
 use assert_cmd::Command;
 use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
 
 fn sct(dir: &Path) -> Command {
-    let mut command = Command::cargo_bin("sct").unwrap();
+    let mut command = child::sct();
     command
         .current_dir(dir)
         .env("SCT_DATA_HOME", dir)
-        .env("SCT_CONFIG_HOME", dir)
-        .env_remove("SCT_CONFIG");
+        .env("SCT_CONFIG_HOME", dir);
     command
 }
 

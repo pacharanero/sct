@@ -11,9 +11,8 @@
 //! volatile fields (file paths, the building `sct` version) are redacted with
 //! insta filters.
 
-mod loopback;
+mod child;
 
-use assert_cmd::Command;
 use std::path::{Path, PathBuf};
 use wiremock::matchers::{method, path as wm_path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -25,8 +24,7 @@ fn rf2_fixture() -> PathBuf {
 
 fn build_ndjson(dir: &Path, name: &str) -> PathBuf {
     let out = dir.join(name);
-    Command::cargo_bin("sct")
-        .unwrap()
+    child::sct()
         .args(["ndjson", "--rf2"])
         .arg(rf2_fixture())
         .args(["--locale", "en-GB", "--output"])
@@ -38,8 +36,7 @@ fn build_ndjson(dir: &Path, name: &str) -> PathBuf {
 
 fn build_db(dir: &Path, ndjson: &Path, name: &str) -> PathBuf {
     let out = dir.join(name);
-    Command::cargo_bin("sct")
-        .unwrap()
+    child::sct()
         .args(["sqlite", "--ndjson"])
         .arg(ndjson)
         .arg("--output")
@@ -65,12 +62,7 @@ fn info_ndjson_summary() {
     let tmp = tempfile::tempdir().unwrap();
     let ndjson = build_ndjson(tmp.path(), "syn.ndjson");
 
-    let output = Command::cargo_bin("sct")
-        .unwrap()
-        .arg("info")
-        .arg(&ndjson)
-        .output()
-        .unwrap();
+    let output = child::sct().arg("info").arg(&ndjson).output().unwrap();
     assert!(output.status.success(), "sct info should succeed");
     let stdout = String::from_utf8(output.stdout).unwrap();
 
@@ -92,8 +84,7 @@ fn diff_summary_one_inactivated() {
         .collect();
     std::fs::write(&new, format!("{}\n", kept.join("\n"))).unwrap();
 
-    let output = Command::cargo_bin("sct")
-        .unwrap()
+    let output = child::sct()
         .args(["diff", "--old"])
         .arg(&old)
         .arg("--new")
@@ -114,8 +105,7 @@ fn refset_compare_and_profile_text() {
     let ndjson = build_ndjson(tmp.path(), "syn.ndjson");
     let db = build_db(tmp.path(), &ndjson, "syn.db");
 
-    let compare = Command::cargo_bin("sct")
-        .unwrap()
+    let compare = child::sct()
         .args(["refset", "compare", REFSET, REFSET, "--show", "all", "--db"])
         .arg(&db)
         .output()
@@ -129,8 +119,7 @@ fn refset_compare_and_profile_text() {
         String::from_utf8(compare.stdout).unwrap()
     );
 
-    let profile = Command::cargo_bin("sct")
-        .unwrap()
+    let profile = child::sct()
         .args(["refset", "profile", REFSET, "--db"])
         .arg(&db)
         .output()
@@ -144,8 +133,7 @@ fn refset_compare_and_profile_text() {
         String::from_utf8(profile.stdout).unwrap()
     );
 
-    let empty_profile = Command::cargo_bin("sct")
-        .unwrap()
+    let empty_profile = child::sct()
         .args(["refset", "profile", "900000000000508004", "--db"])
         .arg(&db)
         .output()
@@ -187,7 +175,7 @@ async fn trud_list_table() {
     let base = server.uri();
     let health = format!("{}/health", server.uri());
     let output = tokio::task::spawn_blocking(move || {
-        loopback::sct()
+        child::sct()
             .env("SCT_TRUD_API_BASE", &base)
             .env("SCT_TRUD_HEALTH_URL", &health)
             .env("TRUD_API_KEY", "test-key")

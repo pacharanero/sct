@@ -3,6 +3,8 @@
 
 #![cfg(feature = "cli")]
 
+mod child;
+
 use rusqlite::Connection;
 use sct_rs::commands::{markdown, ndjson, sqlite};
 use sct_rs::schema::ConceptRecord;
@@ -33,9 +35,8 @@ fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
 }
 
 fn sct(dir: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_sct"));
+    let mut cmd = child::sct_std();
     cmd.current_dir(dir)
-        .env_remove("SCT_CONFIG")
         .env("SCT_CONFIG_HOME", dir)
         .env("SCT_DATA_HOME", dir);
     cmd
