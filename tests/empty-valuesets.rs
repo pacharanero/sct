@@ -82,8 +82,6 @@ fn cli(dir: &Path) -> Command {
         .env("HOME", dir)
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("SCT_DATA_HOME", dir.join("data"))
-        .env_remove("SCT_DB")
-        .env_remove("SCT_CODELISTS")
         .arg("codelist");
     command
 }

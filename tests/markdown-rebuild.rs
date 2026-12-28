@@ -42,7 +42,6 @@ fn export(root: &Path, input: &Path, output: Option<&Path>, mode: &str) -> Outpu
     let mut command = child::sct_std();
     command
         .current_dir(root)
-        .env_remove("SCT_CONFIG")
         .env("SCT_CONFIG_HOME", root)
         .env("SCT_DATA_HOME", root)
         .args(["markdown", "--ndjson"])

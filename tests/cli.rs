@@ -13,13 +13,10 @@ mod child;
 mod database;
 
 use assert_cmd::Command;
+use child::sct;
 use database::Snapshot;
 use predicates::prelude::*;
 use std::path::PathBuf;
-
-fn sct() -> Command {
-    child::sct()
-}
 
 /// The committed synthetic RF2 Snapshot fixture (licence-free, generated).
 fn rf2_fixture() -> PathBuf {
@@ -150,13 +147,9 @@ fn missing_required_argument_is_arg_error() {
 
 #[test]
 fn scg_formats_one_expression_without_a_release() {
-    let dir = tempfile::tempdir().unwrap();
     let compact = "404684003:{363698007=74281007,116676008=55641003}";
     let pretty = "404684003 :\n  {\n    363698007 = 74281007,\n    116676008 = 55641003\n  }\n";
     sct()
-        .current_dir(dir.path())
-        .env("SCT_DATA_HOME", dir.path())
-        .env_remove("SCT_DB")
         .args(["scg", compact])
         .assert()
         .success()
@@ -2547,8 +2540,6 @@ fn isolated_sct(work: &std::path::Path) -> Command {
         .current_dir(work)
         .env("SCT_DATA_HOME", work.join("data"))
         .env("SCT_CONFIG_HOME", work.join("config"))
-        .env_remove("SCT_CONFIG")
-        .env_remove("SCT_DB")
         .write_stdin("");
     command
 }

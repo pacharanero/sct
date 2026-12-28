@@ -8,7 +8,7 @@ mod child;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use assert_cmd::Command;
+use child::sct;
 use predicates::prelude::*;
 use rusqlite::{params, Connection};
 use sct_rs::citation::Citation;
@@ -16,10 +16,6 @@ use sct_rs::commands::ndjson::{self, RefsetMode};
 use sct_rs::commands::sqlite;
 use sct_rs::provenance::{self, Provenance};
 use serde::Deserialize;
-
-fn sct() -> Command {
-    child::sct()
-}
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

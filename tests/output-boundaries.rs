@@ -37,7 +37,6 @@ fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
 fn sct(dir: &Path) -> Command {
     let mut cmd = child::sct_std();
     cmd.current_dir(dir)
-        .env_remove("SCT_CONFIG")
         .env("SCT_CONFIG_HOME", dir)
         .env("SCT_DATA_HOME", dir);
     cmd

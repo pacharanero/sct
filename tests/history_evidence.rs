@@ -8,14 +8,10 @@
 
 mod child;
 
-use assert_cmd::Command;
+use child::sct;
 use sct_rs::commands::{ndjson, sqlite};
 use sct_rs::sdk::{Snomed, Terminology};
 use std::path::{Path, PathBuf};
-
-fn sct() -> Command {
-    child::sct()
-}
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

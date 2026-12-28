@@ -35,10 +35,7 @@ fn sct(root: &Path, cwd: &Path) -> Command {
         .env("XDG_CONFIG_HOME", root.join("xdg-config"))
         .env("XDG_DATA_HOME", root.join("xdg-data"))
         .env("SCT_CONFIG_HOME", root.join("config"))
-        .env("SCT_DATA_HOME", root.join("data"))
-        .env_remove("SCT_CONFIG")
-        .env_remove("SCT_DB")
-        .env_remove("SCT_EMBEDDINGS");
+        .env("SCT_DATA_HOME", root.join("data"));
     command
 }
 

@@ -320,16 +320,10 @@ async fn download_rejects_traversal_in_archive_filename() {
 // ---------------------------------------------------------------------------
 
 /// An `sct trud auth` command with a private config home and no ambient key.
-///
-/// `TRUD_API_KEY` is deliberately removed: `sct_trud` sets it for the read
-/// subcommands, but for `auth` it would only trigger the "env var shadows the
-/// config" warning.
 fn sct_auth(base: &str, config_home: &std::path::Path) -> Command {
     let mut c = child::sct();
     c.env("SCT_TRUD_API_BASE", base)
-        .env("SCT_CONFIG_HOME", config_home)
-        .env_remove("TRUD_API_KEY")
-        .env_remove("SCT_CONFIG");
+        .env("SCT_CONFIG_HOME", config_home);
     c
 }
 

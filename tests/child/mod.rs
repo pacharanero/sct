@@ -8,26 +8,20 @@
 //! add back what they need. Requests to local mocks avoid any inherited proxy.
 
 use assert_cmd::cargo::CommandCargoExt;
-use std::path::{Path, PathBuf};
+use std::cell::RefCell;
+use tempfile::TempDir;
 
-/// Create a directory shared by every child. No child may leave files here,
-/// because later tests could discover them.
-fn empty_dir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("isolated-child")
-        .join(name);
-    std::fs::create_dir_all(&dir).unwrap();
-    let stray = std::fs::read_dir(&dir).unwrap().next();
-    assert!(
-        stray.is_none(),
-        "an earlier child wrote {stray:?}: give that test its own directory, then delete the file"
-    );
-    dir
+thread_local! {
+    // Command owns paths, not TempDir guards. Keep each pair alive until the
+    // test thread exits, including while a blocking task runs the command.
+    static DIRS: RefCell<Vec<TempDir>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn sct_std() -> std::process::Command {
     let mut cmd = std::process::Command::cargo_bin("sct").expect("sct binary builds");
     for (key, _) in std::env::vars_os() {
+        #[cfg(windows)]
+        let key = key.to_ascii_uppercase();
         let name = key.to_string_lossy();
         if name.starts_with("SCT_")
             || name.starts_with("XDG_")
@@ -36,9 +30,14 @@ pub fn sct_std() -> std::process::Command {
             cmd.env_remove(&key);
         }
     }
-    cmd.current_dir(empty_dir("work"))
-        .env("HOME", empty_dir("home"))
+    let work = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    cmd.current_dir(work.path())
+        .env("HOME", home.path())
         .env("NO_PROXY", "127.0.0.1,localhost,::1");
+    #[cfg(windows)]
+    cmd.env("USERPROFILE", home.path());
+    DIRS.with_borrow_mut(|dirs| dirs.extend([work, home]));
     cmd
 }
 

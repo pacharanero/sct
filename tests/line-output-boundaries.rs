@@ -14,8 +14,7 @@ fn sct(dir: &Path) -> Command {
     command
         .current_dir(dir)
         .env("SCT_DATA_HOME", dir)
-        .env("SCT_CONFIG_HOME", dir)
-        .env_remove("SCT_CONFIG");
+        .env("SCT_CONFIG_HOME", dir);
     command
 }
 
