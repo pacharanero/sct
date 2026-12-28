@@ -370,6 +370,7 @@ cases:
         );
     }
     assert_eq!(report["schema_version"], 2);
+    assert!(report["comparison"].get("exact_preference").is_none());
     for strategy in ["dense", "lexical", "fuzzy", "hybrid"] {
         let ranking = &report["comparison"]["strategies"][strategy];
         let exact = &ranking["metrics_by_class"]["exact-term"];
@@ -465,16 +466,22 @@ cases:
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let selected: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let hit = if comparison {
             baseline.assert_unchanged("sct bench semantic --prefer-exact");
-            let cases = &report["comparison"]["strategies"]["hybrid"]["cases"];
+            let pair = &selected["comparison"]["exact_preference"];
+            assert_eq!(pair["baseline_policy"], report["comparison"]["policy"]);
+            assert_eq!(
+                pair["baseline"],
+                report["comparison"]["strategies"]["hybrid"]
+            );
+            let cases = &selected["comparison"]["strategies"]["hybrid"]["cases"];
             assert!(cases[0]["results"][0].get("exact_preferred").is_none());
             &cases[2]["results"][0]
         } else {
             baseline.assert_unchanged("sct search hybrid --prefer-exact");
-            assert_eq!(report["fusion"]["prefer_exact"], true);
-            &report["results"][0]
+            assert_eq!(selected["fusion"]["prefer_exact"], true);
+            &selected["results"][0]
         };
         assert_eq!(hit["id"], "22298006");
         assert_eq!(hit["exact_preferred"], true);
@@ -585,6 +592,115 @@ cases:
         server.received_requests().await.unwrap().len(),
         request_count
     );
+    check_paired_cutoff(&server, &db, &fst, &arrow, &baseline).await;
+}
+
+/// Deliberately make dense retrieval favour MI over an exact diabetes query.
+/// With a cutoff of one, a reordering of the retained hybrid list cannot pass.
+async fn check_paired_cutoff(
+    server: &MockServer,
+    db: &Path,
+    fst: &Path,
+    arrow: &Path,
+    baseline: &Snapshot<'_>,
+) {
+    let corpus = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(corpus.path(), r#"version: 1
+name: paired
+cases:
+  - {id: "gain\nline", query: Diabetes mellitus, expected_ids: ["73211009"], classes: [exact-term]}
+  - {id: loss, query: Diabetes mellitus, expected_ids: ["22298006"], classes: [synthetic-condition]}
+  - {id: swap, query: Diabetes mellitus, expected_ids: ["22298006", "73211009"], classes: [synthetic-condition]}
+  - {id: same, query: heart attack, expected_ids: ["22298006"], classes: [synonym-dilution]}
+"#).unwrap();
+    Mock::given(method("POST"))
+        .and(path("/api/embed"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "embeddings": vec![embed_text("heart attack"); 4]
+        })))
+        .with_priority(1)
+        .expect(3)
+        .mount(server)
+        .await;
+    let mut reference = None;
+    for format in ["json", "yaml", "text"] {
+        let previous = server.received_requests().await.unwrap().len();
+        let mut cmd = sct();
+        cmd.args(["bench", "semantic", "--db"])
+            .arg(db)
+            .arg("--index")
+            .arg(fst)
+            .arg("--embeddings")
+            .arg(arrow)
+            .arg("--corpus")
+            .arg(corpus.path())
+            .arg("--ollama-url")
+            .arg(server.uri())
+            .args([
+                "--warmup",
+                "0",
+                "--limit",
+                "1",
+                "--dense-weight",
+                "10",
+                "--prefer-exact",
+                "--no-provenance",
+                "--format",
+                format,
+            ]);
+        let output = run(cmd).await.success();
+        baseline.assert_unchanged("paired hybrid comparison");
+        let requests = server.received_requests().await.unwrap();
+        let posts: Vec<_> = requests[previous..]
+            .iter()
+            .filter(|r| r.url.path() == "/api/embed")
+            .collect();
+        assert_eq!(posts.len(), 1, "{format}");
+        let batch: serde_json::Value = serde_json::from_slice(&posts[0].body).unwrap();
+        assert_eq!(batch["input"].as_array().unwrap().len(), 4);
+        let bytes = &output.get_output().stdout;
+        if format == "text" {
+            let text = std::str::from_utf8(bytes).unwrap();
+            assert!(text.contains("gain line: >1 -> #1 (73211009)"), "{text}");
+            assert!(text.contains("loss: #1 (22298006) -> >1"), "{text}");
+            assert!(!text.contains("gain\nline"));
+            continue;
+        }
+        let doc: serde_json::Value = noyalib::from_slice(bytes).unwrap();
+        assert_eq!(doc["timings"]["arrow_scan_samples"], 1);
+        assert!(doc["artifact"]["content_fingerprint"].is_null());
+        let comparison = &doc["comparison"];
+        let pair = &comparison["exact_preference"];
+        let before = &pair["baseline"];
+        let after = &comparison["strategies"]["hybrid"];
+        assert_eq!(pair["baseline_policy"]["dense_weight"], 10.0);
+        assert_eq!(comparison["policy"]["prefer_exact"], true);
+        assert_eq!(before["metrics_by_class"]["exact-term"]["top_1_rate"], 0.0);
+        assert_eq!(after["metrics_by_class"]["exact-term"]["top_1_rate"], 1.0);
+        assert_eq!(before["metrics"], after["metrics"]);
+        assert_eq!(
+            before["cases"][0]["results"][0]["source_ranks"],
+            json!({"dense":1})
+        );
+        assert_eq!(
+            after["cases"][0]["results"][0]["source_ranks"],
+            json!({"lexical":1,"fuzzy":1})
+        );
+        assert_eq!(
+            pair["changes"],
+            json!([
+                {"id":"gain\nline","baseline_rank":null,"baseline_matched_id":null,"preferred_rank":1,"preferred_matched_id":"73211009"},
+                {"id":"loss","baseline_rank":1,"baseline_matched_id":"22298006","preferred_rank":null,"preferred_matched_id":null},
+                {"id":"swap","baseline_rank":1,"baseline_matched_id":"22298006","preferred_rank":1,"preferred_matched_id":"73211009"}
+            ])
+        );
+        let evidence = json!([before, after, pair["changes"]]);
+        if format == "json" {
+            reference = Some(evidence);
+        } else {
+            assert_eq!(reference.as_ref(), Some(&evidence));
+        }
+    }
 }
 
 /// R99: the optional tool needs the same Arrow file and mock as the CLI.

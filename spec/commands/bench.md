@@ -58,6 +58,12 @@ Replaying both policies on the same source rankings moved `kidney-disease` down 
 
 The two Qwen3 runs had different dense result orderings on 29 of 67 queries despite matching recorded settings. Ordinary fusion on the second run's inputs already raised top-ten hits from 33 to 34. The cause of that variation is unknown. Compare policies on fixed inputs and measure variation between runs separately.
 
+### Paired hybrid comparison (R14/R15)
+
+`sct bench semantic --db … --index … --prefer-exact` evaluates both policies in the same process. Each calls the search command's `FusionPolicy::rank` on the same three source lists, before truncating its own fused result. Both retain the requested weights and `k`. The two fusion timings exclude retrieval and metric calculation. Their fixed execution order and shared cache make them unsuitable for a performance comparison.
+
+The [version 2 report](../../docs/commands/bench.md#exact-term-controls) keeps the selected policy in `comparison.strategies.hybrid` and adds the ordinary baseline and case changes only for the opt-in run. `check_paired_cutoff` in `tests/embed_semantic.rs` forces dense and exact retrieval to disagree at a cutoff of one. One target enters, one leaves and one changes SCTID at the same rank. The overall hit rate stays unchanged. The fixture tests measurement, not clinical relevance. Keep the preference opt-in pending independent review.
+
 ### Synonym pooling pilot (R15)
 
 To test representation separately from candidate generation, take the union of the expected IDs and the first 20 dense EmbeddingGemma results for every guideline query. This deliberately puts all 47 targets in a 1,212-concept shortlist. Over the same 67 queries, compare one vector for the current paragraph with one per distinct non-empty preferred term, FSN or synonym. For the second strategy use the maximum cosine similarity per concept, then rank concepts, breaking ties by ID as in dense search.
