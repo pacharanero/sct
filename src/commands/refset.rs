@@ -258,11 +258,14 @@ fn run_list(args: ListArgs) -> Result<()> {
     let rows = snomed.refsets()?;
 
     if rows.is_empty() {
-        println!(
+        eprintln!(
             "No refset members loaded. Rebuild the database with `sct ndjson --refsets simple` \
              and `sct sqlite` from an RF2 release that includes simple refset files."
         );
-        return Ok(());
+        // Structured formats still owe the caller one (empty) document.
+        if !out.is_structured() {
+            return Ok(());
+        }
     }
 
     if out.is_structured() {

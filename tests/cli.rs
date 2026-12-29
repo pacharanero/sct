@@ -2768,6 +2768,114 @@ fn yaml_output_preserves_release_dates_ecl_operators_and_terms() {
     assert_eq!(concept["active"], true);
 }
 
+// --- Empty results in every structured query format (R99) --------------------
+
+/// Build a database from a release loaded without any reference sets.
+fn build_db_without_refsets(dir: &std::path::Path) -> PathBuf {
+    let ndjson = dir.join("no-refsets.ndjson");
+    let db = dir.join("no-refsets.db");
+    sct()
+        .args(["ndjson", "--rf2"])
+        .arg(rf2_fixture())
+        .args(["--locale", "en-GB", "--refsets", "none", "--output"])
+        .arg(&ndjson)
+        .assert()
+        .success();
+    sct()
+        .args(["sqlite", "--ndjson"])
+        .arg(&ndjson)
+        .arg("--output")
+        .arg(&db)
+        .assert()
+        .success();
+    db
+}
+
+#[test]
+fn refset_list_without_refsets_keeps_the_notice_off_stdout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = build_db_without_refsets(tmp.path());
+    let list = |args: &[&str]| {
+        let result = sct()
+            .args(["refset", "list", "--db"])
+            .arg(&db)
+            .args(args)
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("No refset members loaded"));
+        result.get_output().stdout.clone()
+    };
+
+    assert!(list(&[]).is_empty());
+    assert!(list(&["--template", "{id}"]).is_empty());
+
+    for args in [&["--format", "json"][..], &["--json"]] {
+        let value: serde_json::Value = serde_json::from_slice(&list(args)).unwrap();
+        assert_eq!(value, serde_json::json!([]), "{args:?}");
+    }
+    assert_eq!(
+        read_yaml_1_1(&list(&["--format", "yaml"])),
+        serde_json::json!([])
+    );
+
+    let value: serde_json::Value =
+        serde_json::from_slice(&list(&["--format", "json", "--provenance"])).unwrap();
+    assert_eq!(value["refsets"], serde_json::json!([]));
+    assert_eq!(value["_provenance"]["release_date"], "2026-01-01");
+}
+
+/// A query that matches nothing must still give a script one document to parse,
+/// with the empty collection where the matches would have been.
+#[test]
+fn empty_query_results_are_one_structured_document() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = build_db_without_refsets(tmp.path());
+    let index = build_fst(tmp.path());
+    let (db, index) = (db.to_str().unwrap(), index.to_str().unwrap());
+    // Myocardial infarction exists here but is not a refset.
+    let mi = "22298006";
+    let nothing = "definitely-no-such-concept";
+
+    // Arguments, then the JSON pointer to the empty collection.
+    let cases: &[(&[&str], &str)] = &[
+        (&["refset", "list", "--db", db], ""),
+        (&["refset", "members", mi, "--db", db], ""),
+        (&["refset", "profile", mi, "--db", db], "/hierarchies"),
+        (
+            &["refset", "compare", mi, "46635009", "--db", db],
+            "/in_both/members",
+        ),
+        (&["lexical", nothing, "--db", db], ""),
+        (&["search", "lexical", nothing, "--db", db], ""),
+        (&["search", "fuzzy", nothing, "--index", index], "/results"),
+        (
+            &["ecl", "expand", "22298006 MINUS 22298006", "--db", db],
+            "",
+        ),
+    ];
+    for (args, pointer) in cases {
+        for format in ["json", "yaml"] {
+            let result = sct()
+                .args(*args)
+                .args(["--format", format])
+                .assert()
+                .success();
+            let stdout = &result.get_output().stdout;
+            let value: serde_json::Value = if format == "json" {
+                serde_json::from_slice(stdout)
+                    .unwrap_or_else(|error| panic!("{args:?} --format json: {error}"))
+            } else {
+                read_yaml_1_1(stdout)
+            };
+            assert_eq!(
+                value.pointer(pointer),
+                Some(&serde_json::json!([])),
+                "{args:?} --format {format}: {value}"
+            );
+        }
+    }
+}
+
 #[test]
 fn diff_yaml_stdout_preserves_trailing_newlines_in_the_last_field() {
     let dir = tempfile::tempdir().unwrap();
