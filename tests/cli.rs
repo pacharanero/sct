@@ -12,6 +12,9 @@
 mod child;
 mod database;
 
+#[path = "cli/empty-results.rs"]
+mod empty_results;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "cli/interactive.rs"]
 mod interactive;
@@ -28,7 +31,7 @@ use assert_cmd::Command;
 use child::sct;
 use database::Snapshot;
 use predicates::prelude::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The committed synthetic RF2 Snapshot fixture (licence-free, generated).
 fn rf2_fixture() -> PathBuf {
@@ -36,12 +39,18 @@ fn rf2_fixture() -> PathBuf {
         .join("tests/fixtures/rf2/SnomedCT_SyntheticTest_PRODUCTION_20260101T120000Z")
 }
 
-fn build_ndjson(dir: &std::path::Path) -> PathBuf {
+fn build_ndjson(dir: &Path) -> PathBuf {
+    build_ndjson_with(dir, &[])
+}
+
+fn build_ndjson_with(dir: &Path, options: &[&str]) -> PathBuf {
     let ndjson = dir.join("fixture.ndjson");
     sct()
         .args(["ndjson", "--rf2"])
         .arg(rf2_fixture())
-        .args(["--locale", "en-GB", "--output"])
+        .args(["--locale", "en-GB"])
+        .args(options)
+        .arg("--output")
         .arg(&ndjson)
         .assert()
         .success();
@@ -50,12 +59,20 @@ fn build_ndjson(dir: &std::path::Path) -> PathBuf {
 
 /// Build a SNOMED CT SQLite database from the fixture (ndjson -> sqlite), for
 /// commands like `codelist validate` that resolve a database up front.
-fn build_db(dir: &std::path::Path) -> PathBuf {
-    let ndjson = build_ndjson(dir);
-    let db = dir.join("fixture.db");
+fn build_db(dir: &Path) -> PathBuf {
+    build_db_from(&build_ndjson(dir))
+}
+
+fn build_history_db(dir: &Path) -> PathBuf {
+    let ndjson = build_ndjson_with(dir, &["--include-inactive", "--refsets", "all"]);
+    build_db_from(&ndjson)
+}
+
+fn build_db_from(ndjson: &Path) -> PathBuf {
+    let db = ndjson.with_extension("db");
     sct()
         .args(["sqlite", "--ndjson"])
-        .arg(&ndjson)
+        .arg(ndjson)
         .arg("--output")
         .arg(&db)
         .assert()
@@ -63,39 +80,15 @@ fn build_db(dir: &std::path::Path) -> PathBuf {
     db
 }
 
-fn build_history_db(dir: &std::path::Path) -> PathBuf {
-    let ndjson = dir.join("fixture.ndjson");
-    sct()
-        .args(["ndjson", "--rf2"])
-        .arg(rf2_fixture())
-        .args([
-            "--locale",
-            "en-GB",
-            "--include-inactive",
-            "--refsets",
-            "all",
-            "--output",
-        ])
-        .arg(&ndjson)
-        .assert()
-        .success();
-    let db = dir.join("fixture.db");
-    sct()
-        .args(["sqlite", "--ndjson"])
-        .arg(&ndjson)
-        .arg("--output")
-        .arg(&db)
-        .assert()
-        .success();
-    db
+fn build_fst(dir: &Path) -> PathBuf {
+    build_fst_from(&build_ndjson(dir))
 }
 
-fn build_fst(dir: &std::path::Path) -> PathBuf {
-    let ndjson = build_ndjson(dir);
-    let index = dir.join("fixture.fst");
+fn build_fst_from(ndjson: &Path) -> PathBuf {
+    let index = ndjson.with_extension("fst");
     sct()
         .args(["fst", "build", "--ndjson"])
-        .arg(&ndjson)
+        .arg(ndjson)
         .arg("--output")
         .arg(&index)
         .assert()
@@ -2145,7 +2138,7 @@ fn refset_members_flag_retired_concepts() {
 /// case whose input genuinely is not there. The provenance line is dropped
 /// along with the concept because `sct sqlite` verifies the NDJSON content
 /// fingerprint, which no longer matches once a record is removed.
-fn build_db_without_concept(dir: &std::path::Path, concept_id: &str) -> PathBuf {
+fn build_db_without_concept(dir: &Path, concept_id: &str) -> PathBuf {
     let full = build_ndjson(dir);
     let text = std::fs::read_to_string(&full).expect("read fixture ndjson");
     let needle = format!("\"id\":\"{concept_id}\"");
@@ -2161,20 +2154,12 @@ fn build_db_without_concept(dir: &std::path::Path, concept_id: &str) -> PathBuf 
     let trimmed = dir.join("without-concept.ndjson");
     std::fs::write(&trimmed, filtered).expect("write filtered ndjson");
 
-    let db = dir.join("without-concept.db");
-    sct()
-        .args(["sqlite", "--ndjson"])
-        .arg(&trimmed)
-        .arg("--output")
-        .arg(&db)
-        .assert()
-        .success();
-    db
+    build_db_from(&trimmed)
 }
 
 /// Small sampling keeps the suite fast; the shape under test is the report,
 /// not the timings.
-fn bench(db: &std::path::Path) -> Command {
+fn bench(db: &Path) -> Command {
     let mut cmd = sct();
     cmd.args(["bench", "--db"])
         .arg(db)
@@ -2546,7 +2531,7 @@ fn cli_stdout_stderr_exit_code_discipline() {
 
 // --- read-only command immutability (R113 / R99) ------------------------------
 
-fn isolated_sct(work: &std::path::Path) -> Command {
+fn isolated_sct(work: &Path) -> Command {
     let mut command = sct();
     command
         .current_dir(work)
@@ -2766,114 +2751,6 @@ fn yaml_output_preserves_release_dates_ecl_operators_and_terms() {
     let concept = yaml(&["lookup", "22298006", "--db", path]);
     assert_eq!(concept["preferred_term"], "No");
     assert_eq!(concept["active"], true);
-}
-
-// --- Empty results in every structured query format (R99) --------------------
-
-/// Build a database from a release loaded without any reference sets.
-fn build_db_without_refsets(dir: &std::path::Path) -> PathBuf {
-    let ndjson = dir.join("no-refsets.ndjson");
-    let db = dir.join("no-refsets.db");
-    sct()
-        .args(["ndjson", "--rf2"])
-        .arg(rf2_fixture())
-        .args(["--locale", "en-GB", "--refsets", "none", "--output"])
-        .arg(&ndjson)
-        .assert()
-        .success();
-    sct()
-        .args(["sqlite", "--ndjson"])
-        .arg(&ndjson)
-        .arg("--output")
-        .arg(&db)
-        .assert()
-        .success();
-    db
-}
-
-#[test]
-fn refset_list_without_refsets_keeps_the_notice_off_stdout() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = build_db_without_refsets(tmp.path());
-    let list = |args: &[&str]| {
-        let result = sct()
-            .args(["refset", "list", "--db"])
-            .arg(&db)
-            .args(args)
-            .assert()
-            .success()
-            .stderr(predicate::str::contains("No refset members loaded"));
-        result.get_output().stdout.clone()
-    };
-
-    assert!(list(&[]).is_empty());
-    assert!(list(&["--template", "{id}"]).is_empty());
-
-    for args in [&["--format", "json"][..], &["--json"]] {
-        let value: serde_json::Value = serde_json::from_slice(&list(args)).unwrap();
-        assert_eq!(value, serde_json::json!([]), "{args:?}");
-    }
-    assert_eq!(
-        read_yaml_1_1(&list(&["--format", "yaml"])),
-        serde_json::json!([])
-    );
-
-    let value: serde_json::Value =
-        serde_json::from_slice(&list(&["--format", "json", "--provenance"])).unwrap();
-    assert_eq!(value["refsets"], serde_json::json!([]));
-    assert_eq!(value["_provenance"]["release_date"], "2026-01-01");
-}
-
-/// A query that matches nothing must still give a script one document to parse,
-/// with the empty collection where the matches would have been.
-#[test]
-fn empty_query_results_are_one_structured_document() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = build_db_without_refsets(tmp.path());
-    let index = build_fst(tmp.path());
-    let (db, index) = (db.to_str().unwrap(), index.to_str().unwrap());
-    // Myocardial infarction exists here but is not a refset.
-    let mi = "22298006";
-    let nothing = "definitely-no-such-concept";
-
-    // Arguments, then the JSON pointer to the empty collection.
-    let cases: &[(&[&str], &str)] = &[
-        (&["refset", "list", "--db", db], ""),
-        (&["refset", "members", mi, "--db", db], ""),
-        (&["refset", "profile", mi, "--db", db], "/hierarchies"),
-        (
-            &["refset", "compare", mi, "46635009", "--db", db],
-            "/in_both/members",
-        ),
-        (&["lexical", nothing, "--db", db], ""),
-        (&["search", "lexical", nothing, "--db", db], ""),
-        (&["search", "fuzzy", nothing, "--index", index], "/results"),
-        (
-            &["ecl", "expand", "22298006 MINUS 22298006", "--db", db],
-            "",
-        ),
-    ];
-    for (args, pointer) in cases {
-        for format in ["json", "yaml"] {
-            let result = sct()
-                .args(*args)
-                .args(["--format", format])
-                .assert()
-                .success();
-            let stdout = &result.get_output().stdout;
-            let value: serde_json::Value = if format == "json" {
-                serde_json::from_slice(stdout)
-                    .unwrap_or_else(|error| panic!("{args:?} --format json: {error}"))
-            } else {
-                read_yaml_1_1(stdout)
-            };
-            assert_eq!(
-                value.pointer(pointer),
-                Some(&serde_json::json!([])),
-                "{args:?} --format {format}: {value}"
-            );
-        }
-    }
 }
 
 #[test]

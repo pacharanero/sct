@@ -31,7 +31,7 @@ sct refset members 447562003 --ids | sct codelist add list.codelist -
 
 **Exit codes:** `info <ID>` and `profile <ID>` name a single refset, so an `<ID>` that isn't in the `concepts` table writes a hint to stderr and exits `1`, rather than succeeding with no useful output.
 
-If the database has no refsets loaded, `list` exits `0` and writes a rebuild hint to stderr. Text output is empty; JSON and YAML output is an empty list, under `refsets` when `--provenance` is set.
+When the database has no simple refset members, `list` exits `0` and writes a rebuild hint to stderr. Text and template output are empty. JSON and YAML return `[]`, or an object with `"refsets": []` when you request `--provenance`. The source release may still contain refsets that the import skipped. If the query fails, `list` exits `1` and leaves stdout empty.
 
 ### Batch input
 
