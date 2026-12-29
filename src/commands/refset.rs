@@ -246,7 +246,6 @@ pub fn dispatch(args: Args) -> super::dispatch::Invocation {
 fn run_list(args: ListArgs) -> Result<()> {
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
     let snomed = Snomed::open(&db)?;
-    let prov = snomed.provenance().cloned();
     let out = args.format.or_json_flag(args.json);
     let mode = if out.is_structured() {
         OutputMode::Json
@@ -258,26 +257,26 @@ fn run_list(args: ListArgs) -> Result<()> {
     let rows = snomed.refsets()?;
 
     if rows.is_empty() {
-        println!(
+        eprintln!(
             "No refset members loaded. Rebuild the database with `sct ndjson --refsets simple` \
              and `sct sqlite` from an RF2 release that includes simple refset files."
         );
-        return Ok(());
+        // Skip the text footer, but still serialise the empty list below.
+        if !out.is_structured() {
+            return Ok(());
+        }
     }
 
     if out.is_structured() {
-        // Preserve the existing top-level array shape unless the user opts in
-        // to provenance, in which case we wrap so we can attach _provenance.
+        // Only --provenance changes the top-level array into an object.
         let value = if show_prov {
-            let mut v = serde_json::json!({ "refsets": rows });
-            provenance::inject_into_json(&mut v, prov.as_ref(), true);
-            v
+            let mut report = serde_json::json!({ "refsets": rows });
+            provenance::inject_into_json(&mut report, snomed.provenance(), true);
+            report
         } else {
             serde_json::to_value(&rows)?
         };
-        if let Some(s) = out.render(&value)? {
-            println!("{s}");
-        }
+        out.print(&value)?;
         return Ok(());
     }
 
@@ -308,7 +307,7 @@ fn run_list(args: ListArgs) -> Result<()> {
             );
         }
     }
-    provenance::print_human_footer(prov.as_ref(), show_prov);
+    provenance::print_human_footer(snomed.provenance(), show_prov);
     Ok(())
 }
 

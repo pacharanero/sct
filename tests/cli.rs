@@ -12,6 +12,9 @@
 mod child;
 mod database;
 
+#[path = "cli/empty-results.rs"]
+mod empty_results;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "cli/interactive.rs"]
 mod interactive;
@@ -28,7 +31,7 @@ use assert_cmd::Command;
 use child::sct;
 use database::Snapshot;
 use predicates::prelude::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The committed synthetic RF2 Snapshot fixture (licence-free, generated).
 fn rf2_fixture() -> PathBuf {
@@ -36,12 +39,18 @@ fn rf2_fixture() -> PathBuf {
         .join("tests/fixtures/rf2/SnomedCT_SyntheticTest_PRODUCTION_20260101T120000Z")
 }
 
-fn build_ndjson(dir: &std::path::Path) -> PathBuf {
+fn build_ndjson(dir: &Path) -> PathBuf {
+    build_ndjson_with(dir, &[])
+}
+
+fn build_ndjson_with(dir: &Path, options: &[&str]) -> PathBuf {
     let ndjson = dir.join("fixture.ndjson");
     sct()
         .args(["ndjson", "--rf2"])
         .arg(rf2_fixture())
-        .args(["--locale", "en-GB", "--output"])
+        .args(["--locale", "en-GB"])
+        .args(options)
+        .arg("--output")
         .arg(&ndjson)
         .assert()
         .success();
@@ -50,12 +59,20 @@ fn build_ndjson(dir: &std::path::Path) -> PathBuf {
 
 /// Build a SNOMED CT SQLite database from the fixture (ndjson -> sqlite), for
 /// commands like `codelist validate` that resolve a database up front.
-fn build_db(dir: &std::path::Path) -> PathBuf {
-    let ndjson = build_ndjson(dir);
-    let db = dir.join("fixture.db");
+fn build_db(dir: &Path) -> PathBuf {
+    build_db_from(&build_ndjson(dir))
+}
+
+fn build_history_db(dir: &Path) -> PathBuf {
+    let ndjson = build_ndjson_with(dir, &["--include-inactive", "--refsets", "all"]);
+    build_db_from(&ndjson)
+}
+
+fn build_db_from(ndjson: &Path) -> PathBuf {
+    let db = ndjson.with_extension("db");
     sct()
         .args(["sqlite", "--ndjson"])
-        .arg(&ndjson)
+        .arg(ndjson)
         .arg("--output")
         .arg(&db)
         .assert()
@@ -63,39 +80,15 @@ fn build_db(dir: &std::path::Path) -> PathBuf {
     db
 }
 
-fn build_history_db(dir: &std::path::Path) -> PathBuf {
-    let ndjson = dir.join("fixture.ndjson");
-    sct()
-        .args(["ndjson", "--rf2"])
-        .arg(rf2_fixture())
-        .args([
-            "--locale",
-            "en-GB",
-            "--include-inactive",
-            "--refsets",
-            "all",
-            "--output",
-        ])
-        .arg(&ndjson)
-        .assert()
-        .success();
-    let db = dir.join("fixture.db");
-    sct()
-        .args(["sqlite", "--ndjson"])
-        .arg(&ndjson)
-        .arg("--output")
-        .arg(&db)
-        .assert()
-        .success();
-    db
+fn build_fst(dir: &Path) -> PathBuf {
+    build_fst_from(&build_ndjson(dir))
 }
 
-fn build_fst(dir: &std::path::Path) -> PathBuf {
-    let ndjson = build_ndjson(dir);
-    let index = dir.join("fixture.fst");
+fn build_fst_from(ndjson: &Path) -> PathBuf {
+    let index = ndjson.with_extension("fst");
     sct()
         .args(["fst", "build", "--ndjson"])
-        .arg(&ndjson)
+        .arg(ndjson)
         .arg("--output")
         .arg(&index)
         .assert()
@@ -2145,7 +2138,7 @@ fn refset_members_flag_retired_concepts() {
 /// case whose input genuinely is not there. The provenance line is dropped
 /// along with the concept because `sct sqlite` verifies the NDJSON content
 /// fingerprint, which no longer matches once a record is removed.
-fn build_db_without_concept(dir: &std::path::Path, concept_id: &str) -> PathBuf {
+fn build_db_without_concept(dir: &Path, concept_id: &str) -> PathBuf {
     let full = build_ndjson(dir);
     let text = std::fs::read_to_string(&full).expect("read fixture ndjson");
     let needle = format!("\"id\":\"{concept_id}\"");
@@ -2161,20 +2154,12 @@ fn build_db_without_concept(dir: &std::path::Path, concept_id: &str) -> PathBuf 
     let trimmed = dir.join("without-concept.ndjson");
     std::fs::write(&trimmed, filtered).expect("write filtered ndjson");
 
-    let db = dir.join("without-concept.db");
-    sct()
-        .args(["sqlite", "--ndjson"])
-        .arg(&trimmed)
-        .arg("--output")
-        .arg(&db)
-        .assert()
-        .success();
-    db
+    build_db_from(&trimmed)
 }
 
 /// Small sampling keeps the suite fast; the shape under test is the report,
 /// not the timings.
-fn bench(db: &std::path::Path) -> Command {
+fn bench(db: &Path) -> Command {
     let mut cmd = sct();
     cmd.args(["bench", "--db"])
         .arg(db)
@@ -2546,7 +2531,7 @@ fn cli_stdout_stderr_exit_code_discipline() {
 
 // --- read-only command immutability (R113 / R99) ------------------------------
 
-fn isolated_sct(work: &std::path::Path) -> Command {
+fn isolated_sct(work: &Path) -> Command {
     let mut command = sct();
     command
         .current_dir(work)
