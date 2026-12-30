@@ -6,6 +6,16 @@
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::io::{BufRead, Read};
+use std::path::{Path, PathBuf};
+
+/// SQLite can initialise shared memory before a batch reads its first line.
+pub(super) fn resolve_db(arg: Option<&Path>, input: &str) -> Result<PathBuf> {
+    let db = crate::paths::resolve_db(arg)?.path;
+    if input == "-" {
+        super::output_path::check_db_stdin(&db)?;
+    }
+    Ok(db)
+}
 
 /// Fail-closed batches retain all results before stdout, so cap their inputs to
 /// keep valid but hostile pipelines from exhausting process memory.

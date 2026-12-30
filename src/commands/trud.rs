@@ -26,6 +26,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 use tempfile::NamedTempFile;
 
+use super::output_path;
 use crate::humanize::human_bytes as human_size;
 use crate::paths::{self, Config};
 
@@ -391,13 +392,45 @@ pub fn dispatch(args: Args) -> super::dispatch::Invocation {
 const VERIFY_ITEM_ID: u32 = 1799;
 
 fn run_auth(args: AuthArgs) -> Result<()> {
+    let path = auth_config_path(args.config.as_deref());
+    let check_input = || {
+        if let Some(file) = &args.api_key_file {
+            output_path::check(&path, "API key file", file)
+        } else if args.api_key.as_deref().is_none_or(|key| key == "-") {
+            output_path::check_stdin(&path)
+        } else {
+            Ok(())
+        }
+    };
+    if !args.dry_run {
+        check_input()?;
+    }
     let key = read_auth_key(args.api_key.as_deref(), args.api_key_file.as_deref())?;
 
     if !args.no_verify {
         verify_api_key(&key)?;
     }
 
-    let path = auth_config_path(args.config.as_deref());
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if !args.dry_run && !dir.try_exists()? {
+        // Creating `missing` can make `missing/../key` name an existing file.
+        // Set permissions only on new directories, never on an existing `..`.
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .recursive(true)
+            .create(dir)
+            .with_context(|| format!("creating config directory {}", dir.display()))?;
+        check_input()?;
+    }
+
     let existing = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -420,7 +453,7 @@ fn run_auth(args: AuthArgs) -> Result<()> {
         return Ok(());
     }
 
-    write_config_file(&path, &edit.text)?;
+    write_config_file(dir, &path, &edit.text)?;
 
     match &edit.previous {
         Some(previous) if previous == &key => {
@@ -653,23 +686,9 @@ fn is_api_key_assignment(line: &str) -> bool {
 
 /// Write the config file with owner-only permissions, atomically.
 ///
-/// The file holds a credential, so it is created 0600 (and a directory we create
-/// ourselves 0700) and written via a temporary file in the same directory, so a
-/// crash mid-write cannot truncate an existing config.
-fn write_config_file(path: &Path, contents: &str) -> Result<()> {
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    if !dir.exists() {
-        std::fs::create_dir_all(dir)
-            .with_context(|| format!("creating config directory {}", dir.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).with_context(
-                || format!("setting permissions on config directory {}", dir.display()),
-            )?;
-        }
-    }
-
+/// The temporary file is in the same directory so a crash mid-write cannot
+/// truncate an existing config.
+fn write_config_file(dir: &Path, path: &Path, contents: &str) -> Result<()> {
     let mut tmp = NamedTempFile::new_in(dir)
         .with_context(|| format!("creating temporary file in {}", dir.display()))?;
     #[cfg(unix)]
@@ -906,24 +925,62 @@ fn run_download(mut args: DownloadArgs) -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("No releases found for TRUD item {item_id}"))?
     };
 
+    // Item 9 is also an input. Resolve both names before a download or an
+    // earlier pipeline stage can replace the other release or its artefacts.
     let dest = releases_dir.join(&release.archive_file_name);
+    let read2 = if args.with_read2 {
+        let maps = fetch_releases(&api_key, 9, true)?
+            .into_iter()
+            .next()
+            .context("No releases found for TRUD item 9")?;
+        Some((releases_dir.join(&maps.archive_file_name), maps))
+    } else {
+        None
+    };
+    let pipeline = args
+        .builds_database()
+        .then(|| Pipeline::new(&dest, &data_dir, args.pipeline_full));
+    check_download_paths(
+        &args,
+        &dest,
+        read2.as_ref().map(|(path, _)| path.as_path()),
+        pipeline.as_ref(),
+    )?;
 
-    // Check if already present with a matching SHA-256
-    if dest.exists() {
-        let existing_hash = sha256_of_file(&dest)?;
+    ensure_download(&release, &dest, args.skip_if_current)?;
+    if let Some(pipeline) = pipeline {
+        println!("  Built artefacts will go to: {}", data_dir.display());
+        run_pipeline(&args, &dest, &pipeline)?;
+        if let Some((path, maps)) = read2 {
+            println!("\n→ Running: sct read2 import");
+            ensure_download(&maps, &path, false)?;
+            let summary = super::read2::import_archive(&pipeline.db, &path)
+                .context("sct read2 import step failed")?;
+            println!(
+                "✓ Read v2 imported: {} active source key(s), {} target concept(s)",
+                summary.distinct_source_keys, summary.distinct_target_concepts
+            );
+        }
+    }
+    Ok(())
+}
+
+fn ensure_download(release: &TrudRelease, dest: &Path, skip_if_current: bool) -> Result<()> {
+    if dest.try_exists()? {
+        let existing_hash = sha256_of_file(dest)?;
         if existing_hash.eq_ignore_ascii_case(&release.archive_file_sha256) {
-            if args.skip_if_current {
+            if skip_if_current {
                 println!(
                     "Already up to date: {} - skipping download.",
                     release.archive_file_name
                 );
-                return finish_download(&args, &dest, &data_dir, &api_key, &releases_dir);
+            } else {
+                println!(
+                    "File already present with matching SHA-256: {}",
+                    release.archive_file_name
+                );
             }
-            println!(
-                "File already present with matching SHA-256: {}",
-                release.archive_file_name
-            );
-            return finish_download(&args, &dest, &data_dir, &api_key, &releases_dir);
+            return Ok(());
         }
         // Checksum mismatch - re-download
         eprintln!(
@@ -939,8 +996,9 @@ fn run_download(mut args: DownloadArgs) -> Result<()> {
     );
 
     // Keep the temp file in the destination directory so persistence is atomic.
-    let mut tmp = NamedTempFile::new_in(&releases_dir)
-        .with_context(|| format!("creating temporary file in {}", releases_dir.display()))?;
+    let dir = dest.parent().unwrap_or(Path::new("."));
+    let mut tmp = NamedTempFile::new_in(dir)
+        .with_context(|| format!("creating temporary file in {}", dir.display()))?;
 
     let resp = ureq::get(&release.archive_file_url)
         .call()
@@ -1024,67 +1082,91 @@ fn run_download(mut args: DownloadArgs) -> Result<()> {
     // fsync before the atomic rename: without this, the rename can land in the
     // directory entry before the file's data is durable, so a crash right after
     // persisting could leave `dest` present but not actually holding the bytes
-    // just verified above. (This mirrors `download_release` below - the two
-    // download paths must not drift on crash-safety again.)
+    // just verified above.
     tmp.as_file()
         .sync_all()
         .context("flushing downloaded file to disk")?;
 
-    tmp.persist(&dest)
+    tmp.persist(dest)
         .map_err(|e| e.error)
         .with_context(|| format!("persisting verified download to {}", dest.display()))?;
     println!("✓ Saved: {}", dest.display());
-    if args.builds_database() {
-        println!("  Built artefacts will go to: {}", data_dir.display());
-    }
-
-    finish_download(&args, &dest, &data_dir, &api_key, &releases_dir)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
 // Pipeline chaining
 // ---------------------------------------------------------------------------
 
-fn finish_download(
+struct Pipeline {
+    ndjson: PathBuf,
+    db: PathBuf,
+    embeddings: Option<PathBuf>,
+}
+
+impl Pipeline {
+    fn new(zip_path: &Path, data_dir: &Path, full: bool) -> Self {
+        let stem = super::ndjson::slugify_path(zip_path);
+        let path = |suffix: &str| data_dir.join(format!("{stem}{suffix}"));
+        Self {
+            ndjson: path(".ndjson"),
+            db: path(paths::suffix::DB),
+            embeddings: full.then(|| path(paths::suffix::EMBEDDINGS)),
+        }
+    }
+}
+
+fn check_download_paths(
     args: &DownloadArgs,
-    zip_path: &Path,
-    data_dir: &Path,
-    api_key: &str,
-    releases_dir: &Path,
+    archive: &Path,
+    read2: Option<&Path>,
+    pipeline: Option<&Pipeline>,
 ) -> Result<()> {
-    let db_path = run_pipeline_if_requested(args, zip_path, data_dir)?;
-    if args.with_read2 {
-        let Some(db_path) = db_path else {
-            anyhow::bail!("--with-read2 requires a generated SQLite database");
-        };
-        println!("\n→ Running: sct read2 import");
-        let item9 = ensure_latest_release(api_key, 9, releases_dir)?;
-        let summary = super::read2::import_archive(&db_path, &item9)
-            .context("sct read2 import step failed")?;
-        println!(
-            "✓ Read v2 imported: {} active source key(s), {} target concept(s)",
-            summary.distinct_source_keys, summary.distinct_target_concepts
+    let mut files = vec![("RF2 archive", archive.to_path_buf())];
+    if let Some(path) = read2 {
+        files.push(("Read v2 archive", path.to_path_buf()));
+    }
+    if let Some(build) = pipeline {
+        files.push(("NDJSON input", build.ndjson.clone()));
+        for path in super::ndjson::companion_paths(&build.ndjson) {
+            files.push(("NDJSON companion", path));
+        }
+        files.push(("database", build.db.clone()));
+        for path in crate::sqlite_paths::journal_paths(&output_path::destination(&build.db)?) {
+            files.push(("SQLite sidecar", path));
+        }
+        if let Some(path) = &build.embeddings {
+            files.push(("embeddings artefact", path.clone()));
+        }
+    }
+    for (i, (_, output)) in files.iter().enumerate() {
+        anyhow::ensure!(
+            !output.is_dir(),
+            "cannot replace directory {} with a file",
+            crate::format::single_line(&output.to_string_lossy())
         );
+        output_path::check_config(output)?;
+        if let Some(key) = &args.key.api_key_file {
+            output_path::check(output, "API key file", key)?;
+        }
+        for (kind, input) in &files[..i] {
+            output_path::check_planned(output, kind, input)?;
+        }
+    }
+    if let Some(build) = pipeline {
+        super::ndjson::check_owl_destination(&build.ndjson)?;
+        if build.db.try_exists()? {
+            crate::sqlite_paths::checked_filename(&build.db)?;
+        } else {
+            super::sqlite::check_new_sidecars(&output_path::destination(&build.db)?)?;
+        }
     }
     Ok(())
 }
 
-fn run_pipeline_if_requested(
-    args: &DownloadArgs,
-    zip_path: &Path,
-    data_dir: &Path,
-) -> Result<Option<PathBuf>> {
-    if !args.builds_database() {
-        return Ok(None);
-    }
-
-    // Name the artefacts after the release, using the same slug `sct ndjson`
-    // would pick for this zip, so a TRUD-built workspace and a hand-built one
-    // are named identically.
-    let stem = super::ndjson::slugify_path(zip_path);
-    let ndjson_path = data_dir.join(format!("{stem}.ndjson"));
-    let db_path = data_dir.join(format!("{stem}{}", paths::suffix::DB));
-    super::output_path::check_archive(&db_path, "RF2 archive", zip_path)?;
+fn run_pipeline(args: &DownloadArgs, zip_path: &Path, build: &Pipeline) -> Result<()> {
+    let ndjson_path = &build.ndjson;
+    let db_path = &build.db;
 
     // --- sct ndjson ---
     println!("\n→ Running: sct ndjson");
@@ -1107,7 +1189,7 @@ fn run_pipeline_if_requested(
     })
     .context("sct sqlite step failed")?;
 
-    if args.pipeline_full {
+    if let Some(arrow_path) = &build.embeddings {
         // --- sct tct ---
         println!("\n→ Running: sct tct");
         super::tct::run(super::tct::Args {
@@ -1118,12 +1200,11 @@ fn run_pipeline_if_requested(
 
         // --- sct embed (best-effort - skip if Ollama unavailable) ---
         println!("\n→ Running: sct embed");
-        let arrow_path = data_dir.join(format!("{stem}{}", paths::suffix::EMBEDDINGS));
         if let Err(e) = super::embed::run(super::embed::Args {
             input: ndjson_path.clone(),
             model: "nomic-embed-text".into(),
             ollama_url: "http://localhost:11434".into(),
-            output: Some(arrow_path),
+            output: Some(arrow_path.clone()),
             batch_size: 64,
         }) {
             eprintln!("Warning: sct embed skipped - {e:#}");
@@ -1132,15 +1213,15 @@ fn run_pipeline_if_requested(
 
     println!("\n✓ Pipeline complete.");
     println!("  NDJSON: {}", ndjson_path.display());
-    let refsets_path = super::ndjson::refset_sidecar_path(&ndjson_path);
+    let refsets_path = super::ndjson::refset_sidecar_path(ndjson_path);
     if refsets_path.exists() {
         println!("  Refsets: {}", refsets_path.display());
     }
-    let history_path = super::ndjson::history_sidecar_path(&ndjson_path);
+    let history_path = super::ndjson::history_sidecar_path(ndjson_path);
     if history_path.exists() {
         println!("  History: {}", history_path.display());
     }
-    let owl_path = super::ndjson::owl_sidecar_path(&ndjson_path);
+    let owl_path = super::ndjson::owl_sidecar_path(ndjson_path);
     if owl_path.exists() {
         println!(
             "  OWL: {}",
@@ -1148,116 +1229,6 @@ fn run_pipeline_if_requested(
         );
     }
     println!("  SQLite: {}", db_path.display());
-    Ok(Some(db_path))
-}
-
-fn ensure_latest_release(api_key: &str, item_id: u32, releases_dir: &Path) -> Result<PathBuf> {
-    let release = fetch_releases(api_key, item_id, true)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("No releases found for TRUD item {item_id}"))?;
-    let dest = releases_dir.join(&release.archive_file_name);
-    if dest.exists() {
-        let existing_hash = sha256_of_file(&dest)?;
-        if existing_hash.eq_ignore_ascii_case(&release.archive_file_sha256) {
-            println!(
-                "File already present with matching SHA-256: {}",
-                release.archive_file_name
-            );
-            return Ok(dest);
-        }
-        eprintln!(
-            "Warning: existing file has unexpected SHA-256 - re-downloading {}",
-            release.archive_file_name
-        );
-    }
-    download_release(&release, &dest)?;
-    Ok(dest)
-}
-
-fn download_release(release: &TrudRelease, dest: &Path) -> Result<()> {
-    println!(
-        "Downloading {} ({}) ...",
-        release.archive_file_name,
-        human_size(release.archive_file_size_bytes)
-    );
-
-    let dir = dest.parent().unwrap_or(Path::new("."));
-    let mut tmp = NamedTempFile::new_in(dir)
-        .with_context(|| format!("creating temporary file in {}", dir.display()))?;
-    let resp = ureq::get(&release.archive_file_url)
-        .call()
-        .map_err(|e| anyhow::anyhow!("TRUD download request failed: {e}"))?;
-
-    let content_length: Option<u64> = resp
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse().ok());
-
-    let pb = match content_length {
-        Some(total) => ProgressBar::new(total),
-        None => ProgressBar::new_spinner(),
-    };
-    pb.set_style(
-        ProgressStyle::default_bar()
-            .template(
-                "{spinner:.green} [{elapsed_precise}] \
-                 [{bar:40.cyan/blue}] {bytes}/{total_bytes} ({eta})",
-            )
-            .unwrap()
-            .progress_chars("#>-"),
-    );
-    pb.enable_steady_tick(Duration::from_millis(120));
-
-    {
-        let mut writer = BufWriter::new(tmp.as_file_mut());
-        let mut hasher = Sha256::new();
-        let mut body_reader = resp.into_body().into_reader();
-        let mut buf = [0u8; 65536];
-        let mut downloaded: u64 = 0;
-
-        loop {
-            let n = body_reader
-                .read(&mut buf)
-                .context("reading download response body")?;
-            if n == 0 {
-                break;
-            }
-            writer
-                .write_all(&buf[..n])
-                .context("writing to temp file")?;
-            hasher.update(&buf[..n]);
-            downloaded += n as u64;
-            pb.set_position(downloaded);
-        }
-        writer.flush().context("flushing temp file")?;
-        pb.finish_with_message(format!(
-            "Downloaded {} ({})",
-            release.archive_file_name,
-            human_size(downloaded)
-        ));
-
-        let computed = hex_upper(&hasher.finalize());
-        if !computed.eq_ignore_ascii_case(&release.archive_file_sha256) {
-            anyhow::bail!(
-                "SHA-256 checksum mismatch - download may be corrupt. Temporary file deleted.\n\
-                 Expected: {}\n\
-                 Got:      {}",
-                release.archive_file_sha256,
-                computed
-            );
-        }
-    }
-
-    tmp.as_file()
-        .sync_all()
-        .context("flushing downloaded file to disk")?;
-
-    tmp.persist(dest)
-        .map_err(|e| e.error)
-        .with_context(|| format!("persisting verified download to {}", dest.display()))?;
-    println!("✓ Saved: {}", dest.display());
     Ok(())
 }
 
@@ -2305,7 +2276,7 @@ default = \"json\"
 
     // --- pipeline flag wiring (download → ndjson) ------------------------------
     //
-    // `run_pipeline_if_requested` is the chaining step behind --pipeline. This
+    // `run_pipeline` is the chaining step behind --pipeline. This
     // test confirms the ndjson-shaping flags (--include-inactive here) actually
     // reach the `sct ndjson` step, by running the pipeline over the committed
     // synthetic RF2 fixture (a directory, so no zip extraction needed) and
@@ -2344,10 +2315,9 @@ default = \"json\"
             // Artefacts are named with the same slug `sct ndjson` would pick
             // for this input, not a bare lowercased stem.
             let stem = crate::commands::ndjson::slugify_path(&fixture);
-            let db_path = run_pipeline_if_requested(&args, &fixture, data_dir.path())
-                .unwrap()
-                .expect("pipeline should return generated database path");
-            assert_eq!(db_path, data_dir.path().join(format!("{stem}.db")));
+            let pipeline = Pipeline::new(&fixture, data_dir.path(), false);
+            run_pipeline(&args, &fixture, &pipeline).unwrap();
+            assert_eq!(pipeline.db, data_dir.path().join(format!("{stem}.db")));
             std::fs::read_to_string(data_dir.path().join(format!("{stem}.ndjson"))).unwrap()
         };
 

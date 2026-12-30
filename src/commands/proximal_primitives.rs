@@ -19,7 +19,6 @@ use clap::Parser;
 use std::path::PathBuf;
 
 use crate::output::OutputFormat;
-use crate::sdk::Snomed;
 
 #[derive(Parser, Debug)]
 pub struct Args {
@@ -37,7 +36,7 @@ pub struct Args {
 
 pub fn run(args: Args) -> Result<()> {
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
-    let snomed = Snomed::open(&db)?;
+    let snomed = super::open_snomed(&db)?;
 
     let supertypes = snomed.proximal_primitive_supertypes(&args.concept)?;
 

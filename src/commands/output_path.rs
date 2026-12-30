@@ -5,6 +5,7 @@
 //! This assumes that other processes leave the paths alone during the command.
 
 use crate::format::single_line;
+use crate::sqlite_paths::{is_memory, journal_paths};
 use anyhow::{ensure, Context, Result};
 use std::path::{Path, PathBuf};
 
@@ -59,6 +60,29 @@ pub(super) fn check(output: &Path, kind: &str, input: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Configuration is an implicit input, even with explicit database flags.
+/// Only `trud auth` deliberately edits it.
+pub(super) fn check_config(output: &Path) -> Result<()> {
+    check(output, "configuration file", &crate::paths::config_path())
+}
+
+/// Two planned outputs can collide before either file exists, including
+/// through a dangling symlink. Call after creating their parent directories.
+pub(super) fn check_planned(output: &Path, kind: &str, input: &Path) -> Result<()> {
+    // Two names for an existing file must both exist. Use identity in that
+    // case, without trying to canonicalise pipes such as /dev/stdout.
+    if output.try_exists()? || input.try_exists()? {
+        return check(output, kind, input);
+    }
+    ensure!(
+        !same_name(&destination(output)?, &destination(input)?),
+        "output {} would overwrite the {kind} {}; choose a different output path",
+        single_line(&output.to_string_lossy()),
+        single_line(&input.to_string_lossy())
+    );
+    Ok(())
+}
+
 /// `-` names the input stream, not a file called `-` in the working directory.
 pub(super) fn check_stdin(output: &Path) -> Result<()> {
     #[cfg(any(unix, windows))]
@@ -87,8 +111,16 @@ pub(super) fn check_ndjson(output: &Path, kind: &str, input: &Path) -> Result<()
         return check_stdin(output);
     }
     check(output, kind, input)?;
-    for companion in super::ndjson::companion_paths(input) {
-        check(output, "NDJSON companion", &companion)?;
+    let check_companions = |main: &Path| {
+        super::ndjson::companion_paths(main)
+            .iter()
+            .try_for_each(|path| check(output, "NDJSON companion", path))
+    };
+    check_companions(input)?;
+    // SQLite looks for companions beside the supplied name. A link such as
+    // latest.ndjson must also protect the original release's bundle.
+    if input.is_symlink() && input.is_file() {
+        check_companions(&input.canonicalize()?)?;
     }
     Ok(())
 }
@@ -114,13 +146,37 @@ pub(super) fn destination(path: &Path) -> Result<PathBuf> {
     Ok(parent.canonicalize()?.join(name))
 }
 
-/// The database and its journals are all potential writes during an import.
-pub(super) fn check_archive(db: &Path, kind: &str, archive: &Path) -> Result<()> {
-    check(db, kind, archive)?;
-    for path in super::sqlite::journal_paths(&destination(db)?) {
-        check(&path, kind, archive)?;
+/// Inputs beside a database can be overwritten by SQLite itself. Even a
+/// query can overwrite an input at the shared-memory path before reading it.
+pub(super) fn check_db_input(db: &Path, kind: &str, input: &Path) -> Result<()> {
+    if is_memory(db) || !input.try_exists()? {
+        return Ok(());
+    }
+    check(db, kind, input)?;
+    for path in journal_paths(&destination(db)?) {
+        check(&path, kind, input)?;
     }
     Ok(())
+}
+
+pub(super) fn check_db_stdin(db: &Path) -> Result<()> {
+    if is_memory(db) {
+        return Ok(());
+    }
+    for path in journal_paths(&destination(db)?) {
+        check_stdin(&path)?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_db_config(db: &Path) -> Result<()> {
+    check_db_input(db, "configuration file", &crate::paths::config_path())
+}
+
+pub(super) fn writable_database(db: &Path) -> Result<PathBuf> {
+    check_db_config(db)?;
+    crate::sqlite_paths::checked_filename(db)
+        .with_context(|| format!("opening database {}", single_line(&db.to_string_lossy())))
 }
 
 /// Even a read-only connection can create WAL and SHM files. Reserve their
@@ -130,7 +186,7 @@ pub(super) fn check_database(output: &Path, db: &Path) -> Result<()> {
     if !db.try_exists()? {
         return Ok(());
     }
-    let journals = super::sqlite::journal_paths(&db.canonicalize()?);
+    let journals = journal_paths(&db.canonicalize()?);
     if output.try_exists()? {
         for path in journals {
             check(output, "SQLite sidecar", &path)?;
@@ -147,9 +203,30 @@ pub(super) fn check_database(output: &Path, db: &Path) -> Result<()> {
 }
 
 fn same_name(a: &Path, b: &Path) -> bool {
-    if cfg!(any(windows, target_os = "macos")) {
-        a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
-    } else {
-        a == b
+    if !cfg!(any(windows, target_os = "macos")) {
+        return a == b;
     }
+    // Missing outputs have no identity to compare. Reserve equivalent names
+    // on common case-insensitive volumes, including decomposed macOS names.
+    match (a.to_str(), b.to_str()) {
+        (Some(a), Some(b)) => equivalent_spelling(a, b),
+        _ => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
+    }
+}
+
+fn equivalent_spelling(a: &str, b: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization;
+    a.nfd()
+        .flat_map(char::to_uppercase)
+        .eq(b.nfd().flat_map(char::to_uppercase))
+}
+
+#[cfg(test)]
+#[test]
+fn planned_names_account_for_case_and_unicode_composition() {
+    assert!(equivalent_spelling(
+        "édition.db-wal",
+        "E\u{301}DITION.DB-WAL"
+    ));
+    assert!(!equivalent_spelling("édition.db-wal", "edition.db-wal"));
 }

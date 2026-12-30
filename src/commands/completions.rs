@@ -80,6 +80,7 @@ fn write_completion(shell: Shell, cmd: &mut Command, dir: &Path) -> Result<PathB
     fs::create_dir_all(dir)
         .with_context(|| format!("creating completion directory {}", dir.display()))?;
     let path = dir.join(completion_filename(shell));
+    super::output_path::check_config(&path)?;
     let mut file = fs::File::create(&path)
         .with_context(|| format!("creating completion file {}", path.display()))?;
     generate(shell, cmd, "sct", &mut file);

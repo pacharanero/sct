@@ -11,6 +11,7 @@
 //! tests never exercised: `fetch_releases` (list), the `check` exit-2 signal,
 //! and download with SHA-256 verification (match and mismatch).
 
+mod archives;
 mod child;
 
 use assert_cmd::Command;
@@ -190,6 +191,62 @@ async fn download_verifies_sha256() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multi_terminology_pipeline_imports_both_releases_and_reuses_verified_files() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/rf2/SnomedCT_SyntheticTest_PRODUCTION_20260101T120000Z");
+    let server = MockServer::start().await;
+    mount_health(&server).await;
+    let releases = [
+        (ITEM, "rel.zip", archives::rf2(&fixture)),
+        ("9", "maps.zip", archives::item9()),
+    ];
+    for (item, filename, bytes) in &releases {
+        let url = format!("{}/{filename}", server.uri());
+        let body = releases_json(filename, &url, &sha256_hex(bytes));
+        Mock::given(path(format!("/keys/{KEY}/items/{item}/releases")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        Mock::given(path(format!("/{filename}")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes.clone()))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        let mut cmd = sct_trud(&server.uri(), &format!("{}/health", server.uri()));
+        cmd.env("SCT_DATA_HOME", dir.path()).args([
+            "trud",
+            "download",
+            "--item",
+            ITEM,
+            "--multi-terminology",
+            "--skip-if-current",
+        ]);
+        run(cmd)
+            .await
+            .success()
+            .stdout(predicate::str::contains("Read v2 imported"));
+        for (_, filename, bytes) in &releases {
+            assert_eq!(
+                &std::fs::read(dir.path().join("releases").join(filename)).unwrap(),
+                bytes
+            );
+        }
+        child::sct()
+            .args([
+                "map", "--from", "read2", "--to", "snomed", "0111.00", "--db",
+            ])
+            .arg(dir.path().join("data/rel.db"))
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("22298006"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pipeline_preserves_a_verified_release_linked_to_a_database_journal() {
     let body = b"synthetic release";
     let server = MockServer::start().await;
@@ -227,6 +284,174 @@ async fn pipeline_preserves_a_verified_release_linked_to_a_database_journal() {
     assert_eq!(std::fs::read(archive).unwrap(), body);
     assert_eq!(std::fs::read(journal).unwrap(), body);
     assert!(!dir.path().join("rel.ndjson").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn download_checks_credentials_and_all_pipeline_inputs_before_fetching_bytes() {
+    let server = MockServer::start().await;
+    mount_health(&server).await;
+    let url = format!("{}/archive", server.uri());
+    mount_releases(
+        &server,
+        releases_json("rel.zip", &url, &sha256_hex(b"release")),
+    )
+    .await;
+    Mock::given(path(format!("/keys/{KEY}/items/9/releases")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(releases_json(
+            "maps.zip",
+            &url,
+            &sha256_hex(b"maps"),
+        )))
+        .mount(&server)
+        .await;
+    Mock::given(path("/archive"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    for (input, output, kind) in [
+        ("key", "rel.zip", "API key file"),
+        ("key", "rel.history.ndjson", "API key file"),
+        ("key", "rel.db-shm", "API key file"),
+        ("config", "maps.zip", "configuration file"),
+        ("maps.zip", "rel.ndjson", "Read v2 archive"),
+        ("maps.zip", "rel.db-wal", "Read v2 archive"),
+        ("rel.zip", "rel-embeddings.arrow", "RF2 archive"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        std::fs::write(file("key"), KEY).unwrap();
+        std::fs::write(file("config"), "# settings\n").unwrap();
+        if !file(input).exists() {
+            std::fs::write(file(input), "previous release").unwrap();
+        }
+        let before = std::fs::read(file(input)).unwrap();
+        std::fs::hard_link(file(input), file(output)).unwrap();
+        let mut cmd = sct_trud(&server.uri(), &format!("{}/health", server.uri()));
+        cmd.env("SCT_CONFIG", file("config"))
+            .args([
+                "trud",
+                "download",
+                "--item",
+                ITEM,
+                "--pipeline-full",
+                "--with-read2",
+                "--api-key-file",
+            ])
+            .arg(file("key"))
+            .arg("--output-dir")
+            .arg(dir.path())
+            .arg("--data-dir")
+            .arg(dir.path());
+        run(cmd)
+            .await
+            .code(1)
+            .stderr(predicate::str::contains(format!(
+                "would overwrite the {kind}"
+            )));
+        assert_eq!(std::fs::read(file(input)).unwrap(), before);
+        assert_eq!(std::fs::read(file(output)).unwrap(), before);
+        assert!(!file("rel.db").exists());
+    }
+
+    // The database is missing, so no sidecar belongs to this pipeline.
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("rel.db-journal");
+    std::fs::write(&journal, "other data").unwrap();
+    let mut cmd = sct_trud(&server.uri(), &format!("{}/health", server.uri()));
+    cmd.args([
+        "trud",
+        "download",
+        "--item",
+        ITEM,
+        "--pipeline",
+        "--output-dir",
+    ])
+    .arg(dir.path())
+    .arg("--data-dir")
+    .arg(dir.path());
+    run(cmd)
+        .await
+        .code(1)
+        .stderr(predicate::str::contains("pre-existing SQLite sidecar"));
+    assert_eq!(std::fs::read(&journal).unwrap(), b"other data");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn planned_release_names_cannot_collide_before_either_exists() {
+    let server = MockServer::start().await;
+    mount_health(&server).await;
+    let url = format!("{}/archive", server.uri());
+    let body = releases_json("same.zip", &url, &sha256_hex(b"release"));
+    mount_releases(&server, body.clone()).await;
+    Mock::given(path(format!("/keys/{KEY}/items/9/releases")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cmd = sct_trud(&server.uri(), &format!("{}/health", server.uri()));
+    cmd.args([
+        "trud",
+        "download",
+        "--item",
+        ITEM,
+        "--multi-terminology",
+        "--output-dir",
+    ])
+    .arg(dir.path());
+    run(cmd)
+        .await
+        .code(1)
+        .stderr(predicate::str::contains("would overwrite the RF2 archive"));
+    assert!(!dir.path().join("same.zip").exists());
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn auth_cannot_replace_its_api_key_file_or_redirected_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("key");
+    // Also valid TOML: the config parser alone cannot protect this key.
+    let before = b"#synthetic\n";
+    std::fs::write(&key, before).unwrap();
+    for (stdin, config) in [
+        (false, key.clone()),
+        (true, key.clone()),
+        (false, dir.path().join("new/../key")),
+        (true, dir.path().join("other/../key")),
+    ] {
+        let mut cmd = child::sct_std();
+        cmd.args(["trud", "auth", "--no-verify", "--config"])
+            .arg(config);
+        if stdin {
+            cmd.stdin(std::fs::File::open(&key).unwrap());
+        } else {
+            cmd.arg("--api-key-file").arg(&key);
+        }
+        let result = cmd.output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains("would overwrite the"), "{error}");
+        assert!(!error.contains("#synthetic"));
+        assert_eq!(std::fs::read(&key).unwrap(), before);
+    }
+    child::sct()
+        .current_dir(dir.path())
+        .args([
+            "trud",
+            "auth",
+            "--no-verify",
+            "--config",
+            "config",
+            "--api-key-file",
+            "key",
+        ])
+        .assert()
+        .success();
+    assert_eq!(std::fs::read(key).unwrap(), before);
+    assert!(dir.path().join("config").is_file());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

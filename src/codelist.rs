@@ -521,46 +521,29 @@ pub fn effective_members_of(
     file: &Path,
     registry: &Path,
 ) -> Result<Vec<EffectiveMember>> {
-    effective_members_of_with_resolver(
+    let mut visited = HashSet::new();
+    if let Ok(canonical) = file.canonicalize() {
+        visited.insert(canonical);
+    }
+    resolve_effective_members_with_resolver(
         cl,
-        file,
+        file.parent().unwrap_or(Path::new(".")),
         registry,
-        |url| bail!("URL includes are unavailable in offline composition: {url}"),
-        read_codelist,
+        &mut visited,
+        &mut |url| bail!("URL includes are unavailable in offline composition: {url}"),
+        &mut read_codelist,
     )
 }
 
 /// All includes go through `read_include` once their canonical path is known,
 /// including cached URLs and the local files included by those cached lists.
-pub(crate) fn effective_members_of_with_resolver(
-    cl: &CodelistFile,
-    file: &Path,
-    registry: &Path,
-    resolve_url: impl Fn(&str) -> Result<PathBuf>,
-    read_include: impl Fn(&Path) -> Result<CodelistFile>,
-) -> Result<Vec<EffectiveMember>> {
-    let dir = file.parent().unwrap_or(Path::new("."));
-    let mut visited = HashSet::new();
-    if let Ok(canonical) = std::fs::canonicalize(file) {
-        visited.insert(canonical);
-    }
-    resolve_effective_members_with_resolver(
-        cl,
-        dir,
-        registry,
-        &mut visited,
-        &resolve_url,
-        &read_include,
-    )
-}
-
 pub(crate) fn resolve_effective_members_with_resolver(
     cl: &CodelistFile,
     including_file_dir: &Path,
     registry: &Path,
     visited: &mut HashSet<PathBuf>,
-    resolve_url: &impl Fn(&str) -> Result<PathBuf>,
-    read_include: &impl Fn(&Path) -> Result<CodelistFile>,
+    resolve_url: &mut impl FnMut(&str) -> Result<PathBuf>,
+    read_include: &mut impl FnMut(&Path) -> Result<CodelistFile>,
 ) -> Result<Vec<EffectiveMember>> {
     let mut members: indexmap::IndexMap<String, EffectiveMember> = indexmap::IndexMap::new();
 

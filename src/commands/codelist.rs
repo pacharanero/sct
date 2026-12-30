@@ -23,7 +23,9 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
 use time::macros::format_description;
 use time::{Date, OffsetDateTime};
 
@@ -369,14 +371,13 @@ pub fn resolve_effective_members(
     refresh: bool,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<Vec<EffectiveMember>> {
-    crate::codelist::resolve_effective_members_with_resolver(
-        cl,
-        including_file_dir,
+    Composition {
         registry,
-        visited,
-        &|url| fetch_url_codelist(url, refresh, None),
-        &read_codelist,
-    )
+        refresh,
+        output: None,
+        db: None,
+    }
+    .resolve(cl, including_file_dir, visited)
 }
 
 /// Convenience: resolve a file's effective members, deriving the including
@@ -388,35 +389,146 @@ pub fn effective_members_of(
     registry: &Path,
     refresh: bool,
 ) -> Result<Vec<EffectiveMember>> {
-    members_for_output(cl, file, registry, refresh, None)
+    members_for_output(cl, file, registry, refresh, None, None)
+}
+
+/// Callers that normally skip invalid lists must still stop before opening
+/// SQLite if it could overwrite a list.
+#[derive(Debug)]
+pub(super) struct DatabaseConflict;
+
+impl std::fmt::Display for DatabaseConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cannot safely open the database alongside the codelist")
+    }
 }
 
 /// Check the exact inputs read by composition, without a second recursive walk.
-fn members_for_output(
+pub(super) fn members_for_output(
     cl: &CodelistFile,
     file: &Path,
     registry: &Path,
     refresh: bool,
     output: Option<&Path>,
+    db: Option<&Path>,
 ) -> Result<Vec<EffectiveMember>> {
-    crate::codelist::effective_members_of_with_resolver(
-        cl,
-        file,
+    // Fetching a URL can create `cache/`, making a previously missing output
+    // like `cache/../source.codelist` point at an input we just checked.
+    if let Some(output) = output {
+        if !output.try_exists()? {
+            output_path::destination(output)
+                .with_context(|| format!("resolving codelist output {output:?}"))?;
+        }
+    }
+    if let Some(db) = db {
+        output_path::check_db_input(db, "codelist", file).context(DatabaseConflict)?;
+    }
+    let mut visited = HashSet::new();
+    if let Ok(canonical) = file.canonicalize() {
+        visited.insert(canonical);
+    }
+    Composition {
         registry,
-        |url| fetch_url_codelist(url, refresh, output),
-        |path| {
-            if let Some(output) = output {
-                output_path::check(output, "included codelist", path)?;
-            }
-            read_codelist(path)
-        },
-    )
+        refresh,
+        output,
+        db,
+    }
+    .resolve(cl, file.parent().unwrap_or(Path::new(".")), &mut visited)
 }
 
-/// Fetch a remote `.codelist` into the local cache and return its path. Uses the
-/// cached copy unless `refresh` is set or it is absent. The cache lives under
-/// `$SCT_DATA_HOME/cache/codelists/` keyed by a hash of the URL.
-fn fetch_url_codelist(url: &str, refresh: bool, output: Option<&Path>) -> Result<PathBuf> {
+struct Composition<'a> {
+    registry: &'a Path,
+    refresh: bool,
+    output: Option<&'a Path>,
+    db: Option<&'a Path>,
+}
+
+impl Composition<'_> {
+    fn resolve(
+        &self,
+        cl: &CodelistFile,
+        dir: &Path,
+        visited: &mut HashSet<PathBuf>,
+    ) -> Result<Vec<EffectiveMember>> {
+        // A URL may come before a local include that names its cache file.
+        // Stage in the same directory so relative child paths still resolve.
+        // Reuse each staged path for cycle detection and publish only once we
+        // know all the local inputs, without walking the graph again.
+        let mut pending = HashMap::new();
+        let mut inputs = visited.clone();
+        let members = crate::codelist::resolve_effective_members_with_resolver(
+            cl,
+            dir,
+            self.registry,
+            visited,
+            &mut |url| self.fetch(url, &mut pending),
+            &mut |path| {
+                if let Some(output) = self.output {
+                    output_path::check(output, "included codelist", path)?;
+                }
+                if let Some(db) = self.db {
+                    output_path::check_db_input(db, "included codelist", path)
+                        .context(DatabaseConflict)?;
+                }
+                if self.refresh {
+                    inputs.insert(path.to_path_buf());
+                }
+                read_codelist(path)
+            },
+        )?;
+        for cached in pending.keys() {
+            for input in &inputs {
+                output_path::check(cached, "local codelist", input)?;
+            }
+        }
+        for (cached, temp) in pending {
+            let result = if self.refresh {
+                temp.persist(&cached)
+            } else {
+                temp.persist_noclobber(&cached)
+            };
+            result
+                .map_err(|e| e.error)
+                .with_context(|| format!("caching {}", cached.display()))?;
+        }
+        Ok(members)
+    }
+
+    fn fetch(&self, url: &str, pending: &mut HashMap<PathBuf, NamedTempFile>) -> Result<PathBuf> {
+        let cached = cache_path(url)?;
+        if let Some(temp) = pending.get(&cached) {
+            return Ok(temp.path().to_path_buf());
+        }
+        if !self.refresh && cached.try_exists()? {
+            return Ok(cached);
+        }
+        if let Some(output) = self.output {
+            output_path::check_planned(output, "included codelist", &cached)?;
+        }
+        output_path::check_config(&cached)?;
+        if let Some(db) = self.db {
+            output_path::check_database(&cached, db).context(DatabaseConflict)?;
+        }
+        anyhow::ensure!(
+            !cached.is_symlink(),
+            "refusing to replace linked cache entry {}",
+            cached.display()
+        );
+        let body = ureq::get(url)
+            .call()
+            .with_context(|| format!("fetching {url}"))?
+            .into_body()
+            .read_to_string()
+            .with_context(|| format!("reading body of {url}"))?;
+        let mut temp = NamedTempFile::new_in(cached.parent().context("missing cache directory")?)?;
+        temp.write_all(body.as_bytes())?;
+        let path = temp.path().to_path_buf();
+        pending.insert(cached, temp);
+        Ok(path)
+    }
+}
+
+fn cache_path(url: &str) -> Result<PathBuf> {
     let cache_dir = crate::paths::data_home().join("cache").join("codelists");
     std::fs::create_dir_all(&cache_dir)
         .with_context(|| format!("creating cache dir {}", cache_dir.display()))?;
@@ -429,24 +541,7 @@ fn fetch_url_codelist(url: &str, refresh: bool, output: Option<&Path>) -> Result
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let cached = cache_dir.join(format!("{hex}.codelist"));
-    if refresh || !cached.try_exists()? {
-        // A refresh writes the cache before the include reader sees the file.
-        if let Some(output) = output {
-            output_path::check(output, "included codelist", &cached)?;
-        }
-        let body = ureq::get(url)
-            .call()
-            .with_context(|| format!("fetching {url}"))?
-            .into_body()
-            .read_to_string()
-            .with_context(|| format!("reading body of {url}"))?;
-        // Validate it parses as a codelist before caching.
-        parse_codelist(&body).with_context(|| format!("parsing remote codelist {url}"))?;
-        std::fs::write(&cached, body)
-            .with_context(|| format!("caching {url} to {}", cached.display()))?;
-    }
-    Ok(cached)
+    Ok(cache_dir.join(format!("{hex}.codelist")))
 }
 
 // ---------------------------------------------------------------------------
@@ -569,7 +664,7 @@ fn cmd_new(args: NewArgs) -> Result<()> {
         ],
     };
 
-    write_codelist(&cl, &args.file)?;
+    crate::codelist::write_new_codelist(&cl, &args.file)?;
     println!("Created {}", single_line(&args.file.to_string_lossy()));
 
     if !args.no_edit {
@@ -587,6 +682,19 @@ fn cmd_add(args: AddArgs) -> Result<()> {
     }
 
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
+    output_path::check_config(&args.file)?;
+    output_path::check_database(&args.file, &db)?;
+    if let Some(input) = args
+        .comments_tsv
+        .as_deref()
+        .filter(|p| *p != Path::new("-"))
+    {
+        output_path::check(&args.file, "comments TSV", input)?;
+        output_path::check_db_input(&db, "comments TSV", input)?;
+    } else if args.comments_tsv.is_some() || args.sctids.iter().any(|id| id == "-") {
+        output_path::check_stdin(&args.file)?;
+        output_path::check_db_stdin(&db)?;
+    }
     let conn = open_db(&db)?;
     let comments = args
         .comments_tsv
@@ -801,7 +909,7 @@ enum SearchChoice {
 /// Search active concepts and record explicitly reviewed decisions. This is
 /// terminal-only so a stray stdin pipe cannot modify a clinical codelist.
 fn cmd_search(args: SearchArgs) -> Result<()> {
-    use std::io::{IsTerminal, Write};
+    use std::io::IsTerminal;
 
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         bail!(
@@ -810,6 +918,8 @@ fn cmd_search(args: SearchArgs) -> Result<()> {
     }
 
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
+    output_path::check_config(&args.file)?;
+    output_path::check_database(&args.file, &db)?;
     let conn = open_db(&db)?;
     let results = search_codelist_concepts(&conn, &args.query, args.limit)?;
     if results.is_empty() {
@@ -1051,7 +1161,7 @@ fn cmd_import(args: ImportArgs) -> Result<()> {
         .iter()
         .filter(|line| matches!(line, ConceptLine::Excluded { .. }))
         .count();
-    write_codelist(&codelist, &args.file)?;
+    crate::codelist::write_new_codelist(&codelist, &args.file)?;
     println!(
         "Imported {included} included and {excluded} excluded concept(s) to {}",
         single_line(&args.file.to_string_lossy())
@@ -1440,6 +1550,7 @@ fn parse_sctid_lines(s: &str) -> Vec<String> {
 }
 
 fn cmd_remove(args: RemoveArgs) -> Result<()> {
+    output_path::check_config(&args.file)?;
     let mut cl = read_codelist(&args.file)?;
     let mut found = false;
 
@@ -1480,7 +1591,6 @@ fn cmd_remove(args: RemoveArgs) -> Result<()> {
 fn cmd_validate(args: ValidateArgs) -> Result<()> {
     let cl = read_codelist(&args.file)?;
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
-    let conn = open_db(&db)?;
 
     let mut warnings: Vec<String> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
@@ -1526,15 +1636,18 @@ fn cmd_validate(args: ValidateArgs) -> Result<()> {
     // The included lists' own concepts are validated by validating those files;
     // here we just ensure composition is sound and report the effective count.
     let registry = crate::paths::codelist_registry(args.codelists.as_deref());
-    let effective = match effective_members_of(&cl, &args.file, &registry, args.refresh) {
-        Ok(m) => Some(m),
-        Err(e) => {
-            errors.push(format!("includes do not resolve: {e:#}"));
-            None
-        }
-    };
+    let effective =
+        match members_for_output(&cl, &args.file, &registry, args.refresh, None, Some(&db)) {
+            Ok(m) => Some(m),
+            Err(e) if e.is::<DatabaseConflict>() => return Err(e),
+            Err(e) => {
+                errors.push(format!("includes do not resolve: {e:#}"));
+                None
+            }
+        };
 
     // Check active concepts against the database.
+    let conn = open_db(&db)?;
     for line in &cl.body {
         match line {
             ConceptLine::Active { id, term, .. } => match lookup_concept_row(&conn, id)? {
@@ -1599,14 +1712,13 @@ fn render_stats_header(file: &Path, fm: &FrontMatter) -> String {
 fn cmd_stats(args: StatsArgs) -> Result<()> {
     let cl = read_codelist(&args.file)?;
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
-    let conn = open_db(&db)?;
-
-    let fm = &cl.front_matter;
-    print!("{}", render_stats_header(&args.file, fm));
 
     // Effective active set (own + included, minus exclusions).
     let registry = crate::paths::codelist_registry(args.codelists.as_deref());
-    let members = effective_members_of(&cl, &args.file, &registry, false)?;
+    let members = members_for_output(&cl, &args.file, &registry, false, None, Some(&db))?;
+    let conn = open_db(&db)?;
+    let fm = &cl.front_matter;
+    print!("{}", render_stats_header(&args.file, fm));
     let active: Vec<&str> = members.iter().map(|m| m.id.as_str()).collect();
     let direct = members
         .iter()
@@ -1962,37 +2074,49 @@ fn cmd_export(args: ExportArgs) -> Result<()> {
         bail!("--include-maps is only supported for the csv and markdown formats");
     }
 
+    let db = if args.needs_database() {
+        let reason = if args.format == "ecl" {
+            "--format ecl needs a SNOMED CT database to resolve the concept hierarchy"
+        } else {
+            "--include-maps needs a SNOMED CT database to resolve crosswalks"
+        };
+        Some(
+            crate::paths::resolve_db(args.db.as_deref())
+                .context(reason)?
+                .path,
+        )
+    } else {
+        args.db.clone()
+    };
     if let Some(output) = &args.output {
+        output_path::check_config(output)?;
         output_path::check(output, "codelist", &args.file)?;
         // An explicit --db deserves protection even for a plain CSV export.
-        if !args.needs_database() {
-            if let Some(db) = &args.db {
-                output_path::check_database(output, db)?;
-            }
+        if let Some(db) = &db {
+            output_path::check_database(output, db)?;
         }
     }
 
     let cl = read_codelist(&args.file)?;
     let registry = crate::paths::codelist_registry(args.codelists.as_deref());
-    let members = members_for_output(&cl, &args.file, &registry, false, args.output.as_deref())?;
+    let members = members_for_output(
+        &cl,
+        &args.file,
+        &registry,
+        false,
+        args.output.as_deref(),
+        db.as_deref(),
+    )?;
     let active: Vec<(&str, &str)> = members
         .iter()
         .map(|m| (m.id.as_str(), m.term.as_str()))
         .collect();
 
-    let connect = |reason: &'static str| {
-        let db = crate::paths::resolve_db(args.db.as_deref())
-            .context(reason)?
-            .path;
-        if let Some(output) = &args.output {
-            output_path::check_database(output, &db)?;
-        }
-        open_db(&db)
-    };
+    let connect = || open_db(db.as_deref().context("missing export database")?);
     let maps: Option<CrosswalkMaps> = if terminologies.is_empty() {
         None
     } else {
-        let conn = connect("--include-maps needs a SNOMED CT database to resolve crosswalks")?;
+        let conn = connect()?;
         let sctids: Vec<&str> = active.iter().map(|(id, _)| *id).collect();
         Some(lookup_crosswalks(&conn, &sctids, terminologies)?)
     };
@@ -2005,9 +2129,7 @@ fn cmd_export(args: ExportArgs) -> Result<()> {
         "opencodelists-csv" => export_opencodelists_csv(&active),
         "fhir-json" => export_fhir_json(&cl.front_matter, &active, args.url.as_deref())?,
         "ecl" => {
-            let conn = connect(
-                "--format ecl needs a SNOMED CT database to resolve the concept hierarchy",
-            )?;
+            let conn = connect()?;
             export_ecl(&active, &conn)?
         }
         "rf2" => bail!(
@@ -2038,6 +2160,7 @@ fn cmd_export(args: ExportArgs) -> Result<()> {
 }
 
 fn cmd_include(args: IncludeArgs) -> Result<()> {
+    output_path::check_config(&args.file)?;
     if args.refs.is_empty() {
         bail!("provide at least one codelist reference to include or remove");
     }
@@ -2079,6 +2202,7 @@ fn cmd_include(args: IncludeArgs) -> Result<()> {
                     if !path.exists() {
                         bail!("include {raw:?} -> {} does not exist", path.display());
                     }
+                    output_path::check(&args.file, "included codelist", &path)?;
                 }
             }
             includes.push(raw);
@@ -2100,6 +2224,9 @@ fn cmd_include(args: IncludeArgs) -> Result<()> {
 }
 
 fn cmd_resolve(args: ResolveArgs) -> Result<()> {
+    if let Some(output) = &args.output {
+        output_path::check_config(output)?;
+    }
     let cl = read_codelist(&args.file)?;
     let registry = crate::paths::codelist_registry(args.codelists.as_deref());
     // Flattening a list in place is allowed; replacing one it includes is not.
@@ -2109,6 +2236,7 @@ fn cmd_resolve(args: ResolveArgs) -> Result<()> {
         &registry,
         args.refresh,
         args.output.as_deref(),
+        None,
     )?;
     let include_count = cl.front_matter.includes.as_ref().map_or(0, |v| v.len());
 

@@ -18,7 +18,6 @@ use crate::commands::semantic::{self, ScoredConcept};
 use crate::format::single_line;
 use crate::index::Index;
 use crate::output::OutputFormat;
-use crate::sdk::Snomed;
 
 const DEFAULT_CORPUS: &str = include_str!("../../benchmarks/scenarios/semantic-search.yaml");
 const REPORT_SCHEMA_VERSION: u32 = 1;
@@ -546,11 +545,14 @@ fn check_report_output(
     db: Option<&Path>,
     index: Option<&Path>,
 ) -> Result<()> {
-    let Some(output) = output else {
-        return Ok(());
-    };
+    if let Some(output) = output {
+        super::output_path::check_config(output)?;
+        if let Some(db) = db {
+            super::output_path::check_database(output, db)?;
+        }
+    }
     if let Some(db) = db {
-        super::output_path::check_database(output, db)?;
+        super::output_path::check_db_config(db)?;
     }
     for (kind, input) in [
         ("embeddings artefact", Some(embeddings)),
@@ -558,7 +560,12 @@ fn check_report_output(
         ("FST index", index),
     ] {
         if let Some(input) = input {
-            super::output_path::check(output, kind, input)?;
+            if let Some(output) = output {
+                super::output_path::check(output, kind, input)?;
+            }
+            if let Some(db) = db {
+                super::output_path::check_db_input(db, kind, input)?;
+            }
         }
     }
     Ok(())
@@ -836,7 +843,7 @@ fn build_comparison(
     dense_batch_ns: u64,
     policy: FusionPolicy,
 ) -> Result<ComparisonReport> {
-    let snomed = Snomed::open(db).with_context(|| format!("opening {}", db.display()))?;
+    let snomed = super::open_snomed(db).with_context(|| format!("opening {}", db.display()))?;
     let index = Index::open(index_path)
         .with_context(|| format!("opening FST index {}", index_path.display()))?;
     policy.check_index(&index)?;

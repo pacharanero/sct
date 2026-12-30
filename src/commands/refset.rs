@@ -245,7 +245,7 @@ pub fn dispatch(args: Args) -> super::dispatch::Invocation {
 
 fn run_list(args: ListArgs) -> Result<()> {
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
-    let snomed = Snomed::open(&db)?;
+    let snomed = super::open_snomed(&db)?;
     let out = args.format.or_json_flag(args.json);
     let mode = if out.is_structured() {
         OutputMode::Json
@@ -312,8 +312,8 @@ fn run_list(args: ListArgs) -> Result<()> {
 }
 
 fn run_info(args: InfoArgs) -> Result<()> {
-    let db = crate::paths::resolve_db(args.db.as_deref())?.path;
-    let snomed = Snomed::open(&db)?;
+    let db = batch::resolve_db(args.db.as_deref(), &args.id)?;
+    let snomed = super::open_snomed(&db)?;
     let prov = snomed.provenance().cloned();
     let out = args.format.or_json_flag(args.json);
     let mode = if out.is_structured() {
@@ -363,8 +363,8 @@ fn run_info(args: InfoArgs) -> Result<()> {
 }
 
 fn run_members(args: MembersArgs) -> Result<()> {
-    let db = crate::paths::resolve_db(args.db.as_deref())?.path;
-    let snomed = Snomed::open(&db)?;
+    let db = batch::resolve_db(args.db.as_deref(), &args.id)?;
+    let snomed = super::open_snomed(&db)?;
     let prov = snomed.provenance().cloned();
     let out = args.format.or_json_flag(args.json);
     let mode = if out.is_structured() {
@@ -436,7 +436,7 @@ fn run_members(args: MembersArgs) -> Result<()> {
 
 fn run_compare(args: CompareArgs) -> Result<()> {
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
-    let snomed = Snomed::open(&db)?;
+    let snomed = super::open_snomed(&db)?;
     let prov = snomed.provenance().cloned();
     let out = args.format.or_json_flag(args.json);
     let mode = if out.is_structured() {
@@ -508,8 +508,8 @@ fn run_compare(args: CompareArgs) -> Result<()> {
 }
 
 fn run_profile(args: ProfileArgs) -> Result<()> {
-    let db = crate::paths::resolve_db(args.db.as_deref())?.path;
-    let snomed = Snomed::open(&db)?;
+    let db = batch::resolve_db(args.db.as_deref(), &args.id)?;
+    let snomed = super::open_snomed(&db)?;
     let prov = snomed.provenance().cloned();
     let out = args.format.or_json_flag(args.json);
     let mode = if out.is_structured() {

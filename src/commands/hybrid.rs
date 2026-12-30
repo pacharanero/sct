@@ -26,7 +26,7 @@ use crate::format::{single_line, INACTIVE_MARKER};
 use crate::index::Index;
 use crate::output::OutputFormat;
 use crate::provenance::{self, OutputMode, Provenance, ProvenanceFlags};
-use crate::sdk::{SearchHit, Snomed};
+use crate::sdk::SearchHit;
 
 pub(crate) const FUSION_METHOD: &str = "weighted-reciprocal-rank-fusion-v1";
 const MAX_LIMIT: usize = 1_000;
@@ -377,10 +377,12 @@ pub fn run(args: Args) -> Result<()> {
     .with_exact_preference(args.prefer_exact)?;
     let depth = args.depth.max(args.limit);
 
-    let db = crate::paths::resolve_db(args.db.as_deref())?.path;
+    let db = batch::resolve_db(args.db.as_deref(), &args.query)?;
     let embeddings = crate::paths::resolve_embeddings(args.embeddings.as_deref())?.path;
     let index_path = resolve_index(args.index.as_deref(), &db)?;
-    let snomed = Snomed::open(&db).with_context(|| format!("opening {}", db.display()))?;
+    super::output_path::check_db_input(&db, "FST index", &index_path)?;
+    super::output_path::check_db_input(&db, "embeddings artefact", &embeddings)?;
+    let snomed = super::open_snomed(&db).with_context(|| format!("opening {}", db.display()))?;
     let index = Index::open(&index_path)
         .with_context(|| format!("opening FST index {}", index_path.display()))?;
     policy.check_index(&index)?;

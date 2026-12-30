@@ -188,3 +188,9 @@ Notes:
 - `--output`/`-o` overrides all of it. A derived name is always printed as `Output: …` on stderr.
 
 One-shot runs write to the current directory; the `sct trud` pipeline writes to the data home. Either way the read chain finds the result, and `sct paths` shows which rule matched.
+
+### Keeping inputs safe
+
+Choose an output separate from the files the command reads, including the active configuration, companion files and any regular file redirected to stdin. The checks apply to derived names too. A different spelling, symlink or hard link to the same file still counts as a collision. Keep the [SQLite journal names](commands/sqlite.md) free for SQLite.
+
+Use `--output` where available. The shell can truncate a file in `> file` before `sct` starts. The checks also assume that other processes leave the paths in place during the command.

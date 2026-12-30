@@ -170,6 +170,7 @@ sct trud auth [KEY] [--api-key-file <PATH>] [--config <PATH>] [--no-verify] [--d
 
 A project-local `./sct.toml` is deliberately *not* written unless you name it with `--config`,
 since such files are usually version-controlled.
+Keep the destination separate from `--api-key-file` or the file you redirect to stdin. `trud auth` refuses to replace either source.
 
 ### `sct trud list`
 
@@ -295,7 +296,8 @@ not match, the partial download is deleted and an error is returned.
 Built artefacts produced by `--pipeline` (NDJSON and SQLite) are written to
 `~/.local/share/sct/data/` (or `data_dir` from config, or `--data-dir`),
 keeping source zips and built files in separate directories.
-The pipeline stops if the database or one of its journal files points to the release ZIP.
+
+Before downloading archive bytes, `sct` checks the release names and all planned artefacts, including NDJSON companions and SQLite journals, against one another, the active configuration and any API key file. With `--with-read2` or `--multi-terminology`, it looks up both release names first. This protects the item 9 ZIP even during the earlier RF2 build.
 
 #### Download the latest UK Monolith
 

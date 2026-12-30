@@ -103,6 +103,10 @@ struct SemanticConfig {
 
 pub fn run(args: Args) -> Result<()> {
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
+    super::output_path::check_db_stdin(&db)?;
+    if let Some(embeddings) = &args.embeddings {
+        super::output_path::check_db_input(&db, "embeddings artefact", embeddings)?;
+    }
     let conn = crate::commands::open_db_readonly(&db, Some(32768))?;
 
     // Validate the database schema_version before serving.
@@ -125,7 +129,9 @@ pub fn run(args: Args) -> Result<()> {
         None
     };
 
-    let codelist_root = CodelistRoot::new(&args.codelist_root)?;
+    let mut codelist_root = CodelistRoot::new(&args.codelist_root)?;
+    codelist_root.db = Some(db);
+    codelist_root.embeddings = semantic_cfg.as_ref().map(|cfg| cfg.embeddings.clone());
 
     // Read provenance once at startup so we can advertise it on every
     // initialize handshake and inject it into per-concept tool responses.
@@ -580,6 +586,8 @@ where
 #[derive(Debug)]
 struct CodelistRoot {
     root: PathBuf,
+    db: Option<PathBuf>,
+    embeddings: Option<PathBuf>,
 }
 
 impl CodelistRoot {
@@ -591,7 +599,11 @@ impl CodelistRoot {
             "codelist root is not a directory: {}",
             root.display()
         );
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            db: None,
+            embeddings: None,
+        })
     }
 
     fn resolve_existing_file(&self, raw: &str) -> Result<PathBuf> {
@@ -2059,6 +2071,19 @@ fn cl_path(args: &Value, root: &CodelistRoot) -> Result<PathBuf> {
     root.resolve_existing_file(s)
 }
 
+fn editable_list(args: &Value, root: &CodelistRoot) -> Result<PathBuf> {
+    let path = cl_path(args, root)?;
+    super::output_path::check_config(&path)?;
+    super::output_path::check_stdin(&path)?;
+    if let Some(db) = &root.db {
+        super::output_path::check_database(&path, db)?;
+    }
+    if let Some(input) = &root.embeddings {
+        super::output_path::check(&path, "embeddings artefact", input)?;
+    }
+    Ok(path)
+}
+
 fn tool_codelist_list(args: &Value, root: &CodelistRoot) -> Result<String> {
     let dir = args["directory"].as_str().unwrap_or(".");
     let base = root.resolve_existing_directory(dir)?;
@@ -2245,7 +2270,7 @@ fn tool_codelist_new(args: &Value, root: &CodelistRoot) -> Result<String> {
 }
 
 fn tool_codelist_add(conn: &Connection, args: &Value, root: &CodelistRoot) -> Result<String> {
-    let path = cl_path(args, root)?;
+    let path = editable_list(args, root)?;
     let sctids: Vec<String> = args["sctids"]
         .as_array()
         .context("codelist_add requires sctids array")?
@@ -2308,7 +2333,7 @@ fn tool_codelist_add(conn: &Connection, args: &Value, root: &CodelistRoot) -> Re
 }
 
 fn tool_codelist_remove(args: &Value, root: &CodelistRoot) -> Result<String> {
-    let path = cl_path(args, root)?;
+    let path = editable_list(args, root)?;
     let sctid = args["sctid"]
         .as_str()
         .context("codelist_remove requires sctid")?;
@@ -3360,6 +3385,35 @@ mod tests {
         .unwrap();
         let conn = Connection::open(&db_path).unwrap();
         (dir, conn)
+    }
+
+    #[test]
+    fn codelist_edits_protect_the_servers_input_files() {
+        let (dir, conn) = build_fixture_db();
+        let mut root = CodelistRoot::new(dir.path()).unwrap();
+        let args = json!({"file": "list.codelist", "title": "Test", "sctids": ["22298006"], "sctid": "22298006"});
+        tool_codelist_new(&args, &root).unwrap();
+        tool_codelist_add(&conn, &args, &root).unwrap();
+        let path = dir.path().join("list.codelist");
+        let before = std::fs::read(&path).unwrap();
+        let alias = dir.path().join("input.arrow");
+        std::fs::hard_link(&path, &alias).unwrap();
+        root.embeddings = Some(alias);
+        let err = tool_codelist_remove(&args, &root).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("would overwrite the embeddings artefact"));
+
+        root.db = Some(PathBuf::from(conn.path().unwrap()));
+        std::fs::hard_link(root.db.as_ref().unwrap(), dir.path().join("db.codelist")).unwrap();
+        let err = tool_codelist_add(
+            &conn,
+            &json!({"file": "db.codelist", "sctids": ["22298006"]}),
+            &root,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("would overwrite the database"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]

@@ -280,24 +280,33 @@ fn run_performance(args: Args) -> Result<()> {
 
     // The baseline alone may be replaced, after it has been read in full.
     if let Some(output) = &args.output {
+        output_path::check_config(output)?;
         output_path::check_database(output, &db_path)?;
-        if let Some(index) = &fst_file {
-            output_path::check(output, "FST index", index)?;
-        }
-        if let Some(path) = &embeddings {
-            output_path::check(output, "embeddings artefact", path)?;
-        }
-        if let Some(rf2) = &args.pipeline {
-            output_path::check(output, "RF2 archive", rf2)?;
-            // The builder only sees its temporary destination, not the report.
-            if rf2.is_dir() && output.try_exists()? {
-                crate::rf2::discover_rf2_files_checked(rf2, |input| {
-                    output_path::check(output, "RF2 file", input)
-                })?;
+    }
+    for (kind, input) in [
+        ("FST index", fst_file.as_ref()),
+        ("embeddings artefact", embeddings.as_ref()),
+        ("RF2 archive", args.pipeline.as_ref()),
+    ] {
+        if let Some(path) = input {
+            if let Some(output) = &args.output {
+                output_path::check(output, kind, path)?;
             }
+            output_path::check_db_input(&db_path, kind, path)?;
         }
     }
-    let mut snomed = Snomed::open(&db_path)?;
+    if let Some(path) = &args.baseline {
+        output_path::check_db_input(&db_path, "benchmark baseline", path)?;
+    }
+    if let (Some(output), Some(rf2)) = (&args.output, &args.pipeline) {
+        // The builder only sees its temporary destination, not the report.
+        if rf2.is_dir() && output.try_exists()? {
+            crate::rf2::discover_rf2_files_checked(rf2, |input| {
+                output_path::check(output, "RF2 file", input)
+            })?;
+        }
+    }
+    let mut snomed = super::open_snomed(&db_path)?;
 
     // An index next door is only usable if the SDK accepts it as belonging to
     // this database (matching release and content fingerprint). One that is

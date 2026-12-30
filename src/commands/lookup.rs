@@ -64,8 +64,8 @@ pub fn run(args: Args) -> Result<()> {
     if args.owl && crate::sctid::validate_syntax(code).is_err() {
         bail!("--owl requires one numeric SCTID, e.g. `sct lookup 22298006 --owl`");
     }
-    let db = crate::paths::resolve_db(args.db.as_deref())?.path;
-    let snomed = Snomed::open(&db)?;
+    let db = batch::resolve_db(args.db.as_deref(), code)?;
+    let snomed = super::open_snomed(&db)?;
     let prov = snomed.provenance().cloned();
     let format = args.format.or_json_flag(args.json);
     let mode = if format.is_structured() {

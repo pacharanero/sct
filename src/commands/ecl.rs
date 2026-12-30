@@ -116,6 +116,7 @@ pub fn dispatch(args: Args) -> super::dispatch::Invocation {
 }
 
 fn expand(args: ExpandArgs) -> Result<()> {
+    let db = super::batch::resolve_db(args.db.as_deref(), &args.expr)?;
     let expr = if args.expr == "-" {
         let mut s = String::new();
         std::io::stdin()
@@ -126,7 +127,6 @@ fn expand(args: ExpandArgs) -> Result<()> {
         args.expr
     };
 
-    let db = crate::paths::resolve_db(args.db.as_deref())?.path;
     let conn = crate::commands::open_db_readonly(&db, None)?;
     let parsed = crate::ecl::parse(&expr).with_context(|| format!("parsing ECL {expr:?}"))?;
     let uses_tct = crate::ecl::eval::uses_transitive_hierarchy(&parsed);
@@ -163,15 +163,12 @@ fn expand(args: ExpandArgs) -> Result<()> {
 
 fn compress(args: CompressArgs) -> Result<()> {
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
-    let conn = crate::commands::open_db_readonly(&db, None)?;
-    let _snapshot = crate::ecl::eval::ReadSnapshot::begin(&conn)?;
-    let tct = crate::ecl::warn_if_tct_unusable(&conn, "transitive ECL hierarchy compression")?;
 
     // Gather the requested ids from --codelist, positional args, or stdin.
     let requested: Vec<String> = if let Some(path) = &args.codelist {
         let cl = crate::commands::codelist::read_codelist(path)?;
         let registry = crate::paths::codelist_registry(args.codelists.as_deref());
-        crate::commands::codelist::effective_members_of(&cl, path, &registry, false)?
+        super::codelist::members_for_output(&cl, path, &registry, false, None, Some(&db))?
             .into_iter()
             .map(|m| m.id)
             .collect()
@@ -186,6 +183,7 @@ fn compress(args: CompressArgs) -> Result<()> {
             requested.extend(ids);
         }
         if args.ids.iter().any(|s| s == "-") || args.ids.is_empty() {
+            super::output_path::check_db_stdin(&db)?;
             let mut s = String::new();
             std::io::stdin()
                 .read_to_string(&mut s)
@@ -199,6 +197,10 @@ fn compress(args: CompressArgs) -> Result<()> {
         !requested.is_empty(),
         "no SCTIDs to compress (pass ids as arguments, on stdin, or via --codelist)"
     );
+
+    let conn = crate::commands::open_db_readonly(&db, None)?;
+    let _snapshot = crate::ecl::eval::ReadSnapshot::begin(&conn)?;
+    let tct = crate::ecl::warn_if_tct_unusable(&conn, "transitive ECL hierarchy compression")?;
 
     // Keep only ids that exist and are active; report the rest. An id that
     // does not parse as u64 cannot be a valid SCTID, so it drops with the

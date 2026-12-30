@@ -74,6 +74,97 @@ fn open_is_read_only_and_missing_paths_are_not_created() {
     assert!(!missing.exists());
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn sqlite_readers_and_writers_refuse_linked_and_undersized_sidecars() {
+    use std::fs;
+    let (dir, db) = build();
+    let original = fs::read(&db).unwrap();
+    let unrelated = dir.path().join("unrelated");
+    fs::write(&unrelated, vec![1; 32768]).unwrap();
+    for suffix in ["-shm", "-wal", "-journal"] {
+        let sidecar = dir.path().join(format!("synthetic.db{suffix}"));
+        let check = || {
+            let before = fs::read(&sidecar).unwrap();
+            assert!(matches!(
+                Snomed::open(&db),
+                Err(SctError::DatabasePath { .. })
+            ));
+            let error = sct_rs::commands::tct::run(sct_rs::commands::tct::Args {
+                db: db.clone(),
+                include_self: false,
+            })
+            .unwrap_err();
+            assert!(format!("{error:#}").contains("SQLite sidecar"));
+            assert!(fs::read(&db).unwrap() == original);
+            assert!(fs::read(&sidecar).unwrap() == before);
+            fs::remove_file(&sidecar).unwrap();
+        };
+        for source in [&db, &unrelated] {
+            fs::hard_link(source, &sidecar).unwrap();
+            check();
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(source, &sidecar).unwrap();
+                check();
+            }
+        }
+        fs::write(&sidecar, "not a journal").unwrap();
+        check();
+        fs::create_dir(&sidecar).unwrap();
+        assert!(matches!(
+            Snomed::open(&db),
+            Err(SctError::DatabasePath { .. })
+        ));
+        fs::remove_dir(&sidecar).unwrap();
+    }
+    // A genuine live WAL must still be visible to a second reader.
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer
+        .execute(
+            "UPDATE concepts SET preferred_term = 'Live change' WHERE id = '22298006'",
+            [],
+        )
+        .unwrap();
+    assert!(
+        dir.path()
+            .join("synthetic.db-wal")
+            .metadata()
+            .unwrap()
+            .len()
+            > 32
+    );
+    let reader = Snomed::open(&db).unwrap();
+    assert_eq!(
+        reader.concept("22298006").unwrap().unwrap().preferred_term,
+        "Live change"
+    );
+}
+
+#[test]
+fn database_writers_check_sidecars_on_caller_supplied_connections() {
+    use std::fs;
+    for operation in ["tct", "metadata"] {
+        let (dir, db) = build();
+        let mut conn = rusqlite::Connection::open(&db).unwrap();
+        let other = dir.path().join("unrelated");
+        let before = vec![1; 32768];
+        fs::write(&other, &before).unwrap();
+        fs::hard_link(&other, dir.path().join("synthetic.db-shm")).unwrap();
+        let result = if operation == "tct" {
+            sct_rs::commands::tct::build(&mut conn, true)
+        } else {
+            sct_rs::provenance::create_sqlite_table(&conn)
+        };
+        drop(conn);
+        assert!(
+            fs::read(&other).unwrap() == before,
+            "{operation} changed a linked file"
+        );
+        assert!(result.unwrap_err().to_string().contains("SQLite sidecar"));
+    }
+}
+
 #[test]
 fn hierarchy_queries_fall_back_cleanly_without_transitive_closure() {
     let (_dir, db) = build_all();

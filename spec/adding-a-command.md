@@ -151,6 +151,10 @@ let db = crate::paths::resolve_db(args.db.as_deref())?.path;
 let conn = crate::commands::open_db_readonly(&db, None)?;
 ```
 
+For an SDK session, use `crate::commands::open_snomed(&db)` so the same configuration check runs. Before either opener, check each additional file with `output_path::check_db_input` and redirected stdin with `output_path::check_db_stdin`. `batch::resolve_db` handles the single `-` argument convention. SQLite can write shared memory on the first read.
+
+Check every output, including derived names and files a rebuild removes, against the active configuration and each input before writing. Use `output_path::check_database` for database inputs, `check_ndjson` for bundles and `check_planned` for paths that a later stage will create. Add collision and successful-use cases in `tests/cli/output-overwrite.rs`.
+
 ### `--format` / `OutputFormat`
 
 Keep data separate from output syntax. Read [output-boundaries.md](output-boundaries.md) before adding a renderer, identifier stream, generated filename or query-language operand. Reuse the shared encoders and identifier validator, and add an adversarial-value regression test. Codelist writes must use the shared checked renderer; do not assemble body lines directly.

@@ -3363,6 +3363,7 @@ dependencies = [
  "ureq",
  "url",
  "walkdir 3.1.1",
+ "winapi-util",
  "wiremock",
  "zip",
 ]

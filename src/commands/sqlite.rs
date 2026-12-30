@@ -27,6 +27,7 @@ use crate::schema::{
     ConceptRecord, RefsetMemberRecord, RefsetSidecarProvenance, REFSET_SIDECAR_SCHEMA_VERSION,
     REFSET_SIDECAR_TYPE_TAG,
 };
+use crate::sqlite_paths::{is_memory, journal_paths};
 
 #[derive(Parser, Debug)]
 pub struct Args {
@@ -82,11 +83,17 @@ pub fn run(args: Args) -> Result<()> {
         &args.input,
         crate::paths::suffix::DB,
     )?;
-    if output != Path::new(":memory:") {
-        for path in journal_paths(&super::output_path::destination(&output)?) {
+    // Reserve the target of a dangling symlink too. Reserving the link itself
+    // would skip orphan journal checks and cleanup of a failed build.
+    let target = if is_memory(&output) {
+        output.clone()
+    } else {
+        let target = super::output_path::destination(&output)?;
+        for path in journal_paths(&target) {
             super::output_path::check_ndjson(&path, "NDJSON input", &args.input)?;
         }
-    }
+        target
+    };
 
     let (reader, pb) = crate::progress::ndjson_reader(&args.input)?;
 
@@ -95,8 +102,8 @@ pub fn run(args: Args) -> Result<()> {
     // existing destination is protected by the load transaction; a destination
     // this run creates is removed if loading fails, so no empty-but-queryable
     // database is left behind to answer "not found" for every concept.
-    let mut created_output = CreatedOutputGuard::new(&output)?;
-    let mut conn = Connection::open(crate::sdk::sqlite_filename(&output))
+    let mut created_output = CreatedOutputGuard::new(&target)?;
+    let mut conn = Connection::open(super::output_path::writable_database(&target)?)
         .with_context(|| format!("opening database {}", output.display()))?;
 
     // Performance pragmas - safe for a build-time operation
@@ -340,12 +347,25 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn journal_paths(db: &Path) -> [PathBuf; 3] {
-    ["-wal", "-shm", "-journal"].map(|suffix| {
-        let mut path = db.as_os_str().to_os_string();
-        path.push(suffix);
-        PathBuf::from(path)
-    })
+/// A fresh database must never adopt or clean up another file's journals.
+/// Also used to preflight TRUD before it writes any pipeline outputs.
+pub(super) fn check_new_sidecars(target: &Path) -> Result<[PathBuf; 3]> {
+    let sidecars = journal_paths(target);
+    for candidate in &sidecars {
+        match std::fs::symlink_metadata(candidate) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => anyhow::bail!(
+                "refusing new database {} with pre-existing SQLite sidecar {}",
+                target.display(),
+                candidate.display()
+            ),
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("checking sidecar {}", candidate.display()));
+            }
+        }
+    }
+    Ok(sidecars)
 }
 
 /// Removes a database file (and its journal siblings) that this run created,
@@ -358,7 +378,7 @@ struct CreatedOutputGuard {
 impl CreatedOutputGuard {
     fn new(path: &Path) -> Result<Self> {
         // SQLite's special in-memory name must not reserve a real disk file.
-        if path == Path::new(":memory:") {
+        if is_memory(path) {
             return Ok(Self { paths: Vec::new() });
         }
         // Atomically reserve a new destination rather than inferring ownership
@@ -382,26 +402,9 @@ impl CreatedOutputGuard {
         let mut guard = Self {
             paths: vec![path.to_path_buf()],
         };
-        let mut sidecars = Vec::new();
-        for candidate in journal_paths(path) {
-            match std::fs::symlink_metadata(&candidate) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    sidecars.push(candidate);
-                }
-                Ok(_) => anyhow::bail!(
-                    "refusing new database {} with pre-existing SQLite sidecar {}",
-                    path.display(),
-                    candidate.display()
-                ),
-                Err(error) => {
-                    return Err(error)
-                        .with_context(|| format!("checking sidecar {}", candidate.display()));
-                }
-            }
-        }
         // Register sidecars only after all checks pass. On refusal, Drop
         // removes only our reserved database, never a pre-existing sidecar.
-        guard.paths.extend(sidecars);
+        guard.paths.extend(check_new_sidecars(path)?);
         Ok(guard)
     }
 

@@ -22,6 +22,7 @@ fn python_error(error: RustSctError) -> PyErr {
     let message = error.to_string();
     match error {
         RustSctError::Open { .. }
+        | RustSctError::DatabasePath { .. }
         | RustSctError::UnsupportedSchema { .. }
         | RustSctError::InconsistentSchema { .. } => DatabaseError::new_err(message),
         RustSctError::InvalidSctid { .. }

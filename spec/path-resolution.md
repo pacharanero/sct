@@ -172,6 +172,7 @@ Rules:
 - Output is always a **bare filename in the working directory**, never beside the input, which may live somewhere read-only. `sct trud` is the exception: it writes into the data home by design.
 - Input from stdin (`-`) has no name to inherit, so it falls back to the `snomed` stem.
 - A derived name is printed to stderr as `Output: <path>`. A name the user did not type must never be a surprise, and the next command in the pipeline needs to know what to consume.
+- Check explicit and derived destinations against the [inputs of the same operation](named-guarantees.md#3-strict-unsupported-input-handling). This includes configuration and indirect writes such as cache refreshes and SQLite journals. Check all planned paths together when one pipeline stage produces the next stage's input.
 
 ### FST index lookup
 

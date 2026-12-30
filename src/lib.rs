@@ -38,5 +38,6 @@ pub mod scg;
 pub mod schema;
 pub mod sctid;
 pub mod sdk;
+mod sqlite_paths;
 mod text;
 mod yaml;

@@ -78,18 +78,26 @@ pub(crate) fn resolve_output(flag: Option<&Path>, input: &Path, suffix: &str) ->
             derived
         }
     };
+    output_path::check_config(&output)?;
     output_path::check_ndjson(&output, "NDJSON input", input)?;
     Ok(output)
+}
+
+/// CLI sessions have a configuration file to protect. The standalone SDK
+/// has no such input and must not consult the CLI's environment.
+fn open_snomed(path: &Path) -> Result<crate::sdk::Snomed> {
+    output_path::check_db_config(path)?;
+    Ok(crate::sdk::Snomed::open(path)?)
 }
 
 /// Open a SNOMED CT SQLite database in read-only query mode.
 ///
 /// Sets `PRAGMA query_only = ON` so any accidental write attempt fails fast,
 /// and applies an optional cache size hint (KiB; pass `None` for SQLite's
-/// default page-based cache). Used by every read-side subcommand
-/// (`sct lookup`, `sct lexical`, `sct refset`, `sct codelist`, `sct info`,
-/// `sct mcp`) so they share one consistent connection profile.
+/// default page-based cache). Commands that need a raw connection use this
+/// instead of the higher-level session returned by [`open_snomed`].
 pub(crate) fn open_db_readonly(path: &Path, cache_size_kib: Option<u32>) -> Result<Connection> {
+    output_path::check_db_config(path)?;
     crate::sdk::open_db_readonly(path, cache_size_kib).map_err(Into::into)
 }
 

@@ -86,17 +86,29 @@ impl ValueSetRegistry {
 /// so one bad list never takes the server down. A missing directory yields an
 /// empty registry (the ValueSet routes then simply 404).
 pub fn load_registry(dir: &Path, base_url: &str) -> ValueSetRegistry {
+    load_registry_for_database(dir, base_url, None)
+        .expect("a registry without a database cannot collide with its journals")
+}
+
+pub(super) fn load_registry_for_database(
+    dir: &Path,
+    base_url: &str,
+    db: Option<&Path>,
+) -> anyhow::Result<ValueSetRegistry> {
     let mut reg = ValueSetRegistry::default();
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
-        Err(_) => return reg,
+        Err(_) => return Ok(reg),
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("codelist") {
             continue;
         }
-        match build_one(&path, dir, base_url) {
+        if let Some(db) = db {
+            super::super::output_path::check_db_input(db, "registered codelist", &path)?;
+        }
+        match build_one(&path, dir, base_url, db) {
             Ok(rvs) => {
                 let id = rvs.front_matter.id.clone();
                 if let Some(prev) = reg.by_id.get(&id) {
@@ -117,20 +129,22 @@ pub fn load_registry(dir: &Path, base_url: &str) -> ValueSetRegistry {
                 reg.by_url.insert(rvs.canonical_url.clone(), id.clone());
                 reg.by_id.insert(id, rvs);
             }
+            Err(e) if e.is::<codelist::DatabaseConflict>() => return Err(e),
             Err(e) => eprintln!("warning: skipping {}: {e:#}", path.display()),
         }
     }
-    reg
+    Ok(reg)
 }
 
 fn build_one(
     path: &Path,
     registry_dir: &Path,
     base_url: &str,
+    db: Option<&Path>,
 ) -> anyhow::Result<RegisteredValueSet> {
     let cl = codelist::read_codelist(path)?;
     codelist::validate_fhir_id(&cl.front_matter.id)?;
-    let members = codelist::effective_members_of(&cl, path, registry_dir, false)?
+    let members = codelist::members_for_output(&cl, path, registry_dir, false, None, db)?
         .into_iter()
         .map(|m| (m.id, m.term))
         .collect();
