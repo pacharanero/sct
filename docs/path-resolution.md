@@ -29,6 +29,8 @@ Directory layout under `$SCT_DATA_HOME`:
 
 ## Database resolution (`--db`)
 
+Supply a filesystem path. `sct` treats a leading `file:` as part of the filename. For example, use `--db snomed.db` to open `snomed.db` in the current directory.
+
 When `--db` is not supplied, `sct` walks this chain and uses the first match:
 
 1. **`$SCT_DB`** environment variable

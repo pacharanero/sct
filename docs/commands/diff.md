@@ -19,7 +19,7 @@ sct diff --old <NDJSON> --new <NDJSON> [-f text|ndjson|json|yaml] [--output <FIL
 | `--old <FILE>` | *(required)* | The older NDJSON artefact (baseline). |
 | `--new <FILE>` | *(required)* | The newer NDJSON artefact (comparison target). |
 | `-f, --format <FMT>` | `text` | Output format: `text` (human-readable summary; alias `summary`), `ndjson` (one diff record per line, streaming), `json` (array of all records), or `yaml` (alias `yml`). |
-| `-o, --output <FILE>` | stdout | Output file for the structured formats (`ndjson`/`json`/`yaml`). |
+| `-o, --output <FILE>` | stdout | Output file for the structured formats (`ndjson`/`json`/`yaml`). Choose a path separate from both inputs and their NDJSON companions. The text summary ignores this option. |
 
 ---
 

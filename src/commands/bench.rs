@@ -44,6 +44,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::Instant;
 
+use super::output_path;
 use crate::format::single_line;
 use crate::humanize::{fmt_count, human_bytes};
 use crate::sdk::Snomed;
@@ -262,15 +263,46 @@ fn run_performance(args: Args) -> Result<()> {
         }
     }
 
+    let mut profiles = args
+        .profiles
+        .unwrap_or_else(|| vec![Profile::Sdk, Profile::Cli, Profile::Artefact]);
+    profiles.sort_unstable();
+    profiles.dedup();
+
     let db_path = crate::paths::resolve_db(args.db.as_deref())?.path;
     let db_dir = containing_dir(&db_path);
+    let fst_file = crate::paths::find_fst_index(&db_dir).filter(|p| p.is_file());
+    let embeddings = if profiles.contains(&Profile::Artefact) {
+        find_embeddings(&db_path, &db_dir)
+    } else {
+        None
+    };
+
+    // The baseline alone may be replaced, after it has been read in full.
+    if let Some(output) = &args.output {
+        output_path::check_database(output, &db_path)?;
+        if let Some(index) = &fst_file {
+            output_path::check(output, "FST index", index)?;
+        }
+        if let Some(path) = &embeddings {
+            output_path::check(output, "embeddings artefact", path)?;
+        }
+        if let Some(rf2) = &args.pipeline {
+            output_path::check(output, "RF2 archive", rf2)?;
+            // The builder only sees its temporary destination, not the report.
+            if rf2.is_dir() && output.try_exists()? {
+                crate::rf2::discover_rf2_files_checked(rf2, |input| {
+                    output_path::check(output, "RF2 file", input)
+                })?;
+            }
+        }
+    }
     let mut snomed = Snomed::open(&db_path)?;
 
     // An index next door is only usable if the SDK accepts it as belonging to
     // this database (matching release and content fingerprint). One that is
     // absent, unreadable, or paired with a different release is not fatal: the
     // FST cases report themselves as skipped, with the reason.
-    let fst_file = crate::paths::find_fst_index(&db_dir).filter(|p| p.is_file());
     let mut fst_usable: Option<PathBuf> = None;
     let mut fst_skip_reason =
         "no FST index alongside this database (build one with `sct fst build`)".to_string();
@@ -285,12 +317,6 @@ fn run_performance(args: Args) -> Result<()> {
             }
         }
     }
-
-    let mut profiles = args
-        .profiles
-        .unwrap_or_else(|| vec![Profile::Sdk, Profile::Cli, Profile::Artefact]);
-    profiles.sort_unstable();
-    profiles.dedup();
 
     let exe =
         std::env::current_exe().context("locating the running sct binary for the cli profile")?;
@@ -333,7 +359,11 @@ fn run_performance(args: Args) -> Result<()> {
     }
 
     let artefacts = if profiles.contains(&Profile::Artefact) {
-        Some(inspect_artefacts(&db_path, &db_dir, fst_file.as_deref()))
+        Some(inspect_artefacts(
+            &db_path,
+            fst_file.as_deref(),
+            embeddings.as_deref(),
+        ))
     } else {
         None
     };
@@ -940,11 +970,11 @@ fn containing_dir(path: &Path) -> PathBuf {
 }
 
 /// Sizes and presence of the artefacts sitting next to the database.
-fn inspect_artefacts(db: &Path, db_dir: &Path, fst: Option<&Path>) -> Artefacts {
+fn inspect_artefacts(db: &Path, fst: Option<&Path>, embeddings: Option<&Path>) -> Artefacts {
     Artefacts {
         database_bytes: file_bytes(db).unwrap_or(0),
         fst_bytes: fst.and_then(file_bytes),
-        embeddings_bytes: find_embeddings(db, db_dir).as_deref().and_then(file_bytes),
+        embeddings_bytes: embeddings.and_then(file_bytes),
     }
 }
 

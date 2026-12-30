@@ -229,6 +229,15 @@ pub struct Rf2Files {
 /// println!("{} concept file(s)", files.concept_files.len());
 /// ```
 pub fn discover_rf2_files(rf2_dir: &Path) -> Result<Rf2Files> {
+    discover_rf2_files_checked(rf2_dir, |_| Ok(()))
+}
+
+/// Check each recognised Snapshot file before any import-mode filtering.
+/// Keep this in discovery so new RF2 families automatically get the same check.
+pub(crate) fn discover_rf2_files_checked(
+    rf2_dir: &Path,
+    check: impl Fn(&Path) -> Result<()>,
+) -> Result<Rf2Files> {
     let mut files = Rf2Files::default();
 
     for entry in crate::paths::walk_tree(rf2_dir) {
@@ -297,7 +306,10 @@ pub fn discover_rf2_files(rf2_dir: &Path) -> Result<Rf2Files> {
             && name.ends_with(".txt")
         {
             files.owl_expression_files.push(path.to_path_buf());
+        } else {
+            continue;
         }
+        check(path)?;
     }
 
     files.concept_files.sort();

@@ -116,6 +116,12 @@ pub fn run(args: Args) -> Result<()> {
 
     validate_graph_id(&concept)?;
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
+    if let Some(output) = &args.output {
+        super::output_path::check_database(output, &db)?;
+        if args.concept == "-" {
+            super::output_path::check_stdin(output)?;
+        }
+    }
     let conn = crate::commands::open_db_readonly(&db, None)?;
 
     let labeler = Labeler::new(&conn, args.labels);

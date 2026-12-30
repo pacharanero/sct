@@ -292,9 +292,10 @@ Downloads the release zip to `~/.local/share/sct/releases/` (or `download_dir` f
 or `--output-dir`). The SHA-256 checksum is verified before the file is committed - if it does
 not match, the partial download is deleted and an error is returned.
 
-Built artefacts produced by `--pipeline` (NDJSON, SQLite, Parquet, Arrow) are written to
+Built artefacts produced by `--pipeline` (NDJSON and SQLite) are written to
 `~/.local/share/sct/data/` (or `data_dir` from config, or `--data-dir`),
 keeping source zips and built files in separate directories.
+The pipeline stops if the database or one of its journal files points to the release ZIP.
 
 #### Download the latest UK Monolith
 

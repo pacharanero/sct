@@ -81,7 +81,12 @@ pub fn run(args: Args) -> Result<()> {
         args.output.as_deref(),
         &args.input,
         crate::paths::suffix::DB,
-    );
+    )?;
+    if output != Path::new(":memory:") {
+        for path in journal_paths(&super::output_path::destination(&output)?) {
+            super::output_path::check_ndjson(&path, "NDJSON input", &args.input)?;
+        }
+    }
 
     let (reader, pb) = crate::progress::ndjson_reader(&args.input)?;
 
@@ -91,7 +96,7 @@ pub fn run(args: Args) -> Result<()> {
     // this run creates is removed if loading fails, so no empty-but-queryable
     // database is left behind to answer "not found" for every concept.
     let mut created_output = CreatedOutputGuard::new(&output)?;
-    let mut conn = Connection::open(&output)
+    let mut conn = Connection::open(crate::sdk::sqlite_filename(&output))
         .with_context(|| format!("opening database {}", output.display()))?;
 
     // Performance pragmas - safe for a build-time operation
@@ -335,6 +340,14 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn journal_paths(db: &Path) -> [PathBuf; 3] {
+    ["-wal", "-shm", "-journal"].map(|suffix| {
+        let mut path = db.as_os_str().to_os_string();
+        path.push(suffix);
+        PathBuf::from(path)
+    })
+}
+
 /// Removes a database file (and its journal siblings) that this run created,
 /// unless [`disarm`](Self::disarm)ed after the load transaction commits.
 /// A destination that already existed is never touched.
@@ -370,10 +383,7 @@ impl CreatedOutputGuard {
             paths: vec![path.to_path_buf()],
         };
         let mut sidecars = Vec::new();
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let mut candidate = path.as_os_str().to_os_string();
-            candidate.push(suffix);
-            let candidate = PathBuf::from(candidate);
+        for candidate in journal_paths(path) {
             match std::fs::symlink_metadata(&candidate) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     sidecars.push(candidate);

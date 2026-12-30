@@ -15,6 +15,9 @@ mod database;
 #[path = "cli/empty-results.rs"]
 mod empty_results;
 
+#[path = "cli/output-overwrite.rs"]
+mod output_overwrite;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "cli/interactive.rs"]
 mod interactive;

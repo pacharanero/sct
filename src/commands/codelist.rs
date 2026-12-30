@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use time::macros::format_description;
 use time::{Date, OffsetDateTime};
 
+use super::output_path;
 #[cfg(test)]
 use crate::codelist::{parse_body_line, split_term_comment};
 pub use crate::codelist::{
@@ -224,6 +225,12 @@ pub struct ExportArgs {
     pub codelists: Option<PathBuf>,
 }
 
+impl ExportArgs {
+    fn needs_database(&self) -> bool {
+        self.format == "ecl" || !self.include_maps.is_empty()
+    }
+}
+
 #[derive(Parser, Debug)]
 pub struct IncludeArgs {
     /// Path to the .codelist file to add includes to.
@@ -304,7 +311,7 @@ pub fn dispatch(args: Args) -> super::dispatch::Invocation {
                 .map(|t| t.trim().to_lowercase())
                 .filter(|t| !t.is_empty())
                 .collect();
-            let access = if a.format == "ecl" || !a.include_maps.is_empty() {
+            let access = if a.needs_database() {
                 ReadOnly
             } else {
                 NoDatabase
@@ -366,9 +373,9 @@ pub fn resolve_effective_members(
         cl,
         including_file_dir,
         registry,
-        refresh,
         visited,
-        &mut fetch_url_codelist,
+        &|url| fetch_url_codelist(url, refresh, None),
+        &read_codelist,
     )
 }
 
@@ -381,19 +388,35 @@ pub fn effective_members_of(
     registry: &Path,
     refresh: bool,
 ) -> Result<Vec<EffectiveMember>> {
+    members_for_output(cl, file, registry, refresh, None)
+}
+
+/// Check the exact inputs read by composition, without a second recursive walk.
+fn members_for_output(
+    cl: &CodelistFile,
+    file: &Path,
+    registry: &Path,
+    refresh: bool,
+    output: Option<&Path>,
+) -> Result<Vec<EffectiveMember>> {
     crate::codelist::effective_members_of_with_resolver(
         cl,
         file,
         registry,
-        refresh,
-        fetch_url_codelist,
+        |url| fetch_url_codelist(url, refresh, output),
+        |path| {
+            if let Some(output) = output {
+                output_path::check(output, "included codelist", path)?;
+            }
+            read_codelist(path)
+        },
     )
 }
 
 /// Fetch a remote `.codelist` into the local cache and return its path. Uses the
 /// cached copy unless `refresh` is set or it is absent. The cache lives under
 /// `$SCT_DATA_HOME/cache/codelists/` keyed by a hash of the URL.
-fn fetch_url_codelist(url: &str, refresh: bool) -> Result<PathBuf> {
+fn fetch_url_codelist(url: &str, refresh: bool, output: Option<&Path>) -> Result<PathBuf> {
     let cache_dir = crate::paths::data_home().join("cache").join("codelists");
     std::fs::create_dir_all(&cache_dir)
         .with_context(|| format!("creating cache dir {}", cache_dir.display()))?;
@@ -407,7 +430,11 @@ fn fetch_url_codelist(url: &str, refresh: bool) -> Result<PathBuf> {
         .map(|b| format!("{b:02x}"))
         .collect();
     let cached = cache_dir.join(format!("{hex}.codelist"));
-    if refresh || !cached.exists() {
+    if refresh || !cached.try_exists()? {
+        // A refresh writes the cache before the include reader sees the file.
+        if let Some(output) = output {
+            output_path::check(output, "included codelist", &cached)?;
+        }
         let body = ureq::get(url)
             .call()
             .with_context(|| format!("fetching {url}"))?
@@ -1910,13 +1937,9 @@ fn export_fhir_json(
 /// exact ECL expression via `sct ecl compress`'s heuristic (§7 slice 3 of
 /// `spec/commands/ecl-compress.md`). Always exact - literal residuals are
 /// appended for anything the subsumption heuristic cannot express cleanly.
-fn export_ecl(active: &[(&str, &str)], db: Option<&Path>) -> Result<String> {
-    let db_path = crate::paths::resolve_db(db)
-        .context("--format ecl needs a SNOMED CT database to resolve the concept hierarchy")?
-        .path;
-    let conn = open_db(&db_path)?;
-    let _snapshot = crate::ecl::eval::ReadSnapshot::begin(&conn)?;
-    let tct = crate::ecl::warn_if_tct_unusable(&conn, "codelist ECL export")?;
+fn export_ecl(active: &[(&str, &str)], conn: &Connection) -> Result<String> {
+    let _snapshot = crate::ecl::eval::ReadSnapshot::begin(conn)?;
+    let tct = crate::ecl::warn_if_tct_unusable(conn, "codelist ECL export")?;
 
     let mut target = crate::ecl::eval::IdSet::new();
     for (id, _) in active {
@@ -1926,49 +1949,67 @@ fn export_ecl(active: &[(&str, &str)], db: Option<&Path>) -> Result<String> {
         target.insert(parsed);
     }
 
-    let result = crate::ecl::compress::compress_with_tct(&conn, &target, 32, true, true, tct)?;
+    let result = crate::ecl::compress::compress_with_tct(conn, &target, 32, true, true, tct)?;
     Ok(format!("{}\n", result.expr))
 }
 
 fn cmd_export(args: ExportArgs) -> Result<()> {
+    let terminologies = &args.include_maps;
+    if !terminologies.is_empty() && args.format == "opencodelists-csv" {
+        bail!("--include-maps is not supported for opencodelists-csv (fixed schema: code,term)");
+    }
+    if !terminologies.is_empty() && matches!(args.format.as_str(), "fhir-json" | "rf2" | "ecl") {
+        bail!("--include-maps is only supported for the csv and markdown formats");
+    }
+
+    if let Some(output) = &args.output {
+        output_path::check(output, "codelist", &args.file)?;
+        // An explicit --db deserves protection even for a plain CSV export.
+        if !args.needs_database() {
+            if let Some(db) = &args.db {
+                output_path::check_database(output, db)?;
+            }
+        }
+    }
+
     let cl = read_codelist(&args.file)?;
     let registry = crate::paths::codelist_registry(args.codelists.as_deref());
-    // Effective members flatten any `includes:`; for a plain list this is just
-    // the file's own active concepts in body order.
-    let members = effective_members_of(&cl, &args.file, &registry, false)?;
+    let members = members_for_output(&cl, &args.file, &registry, false, args.output.as_deref())?;
     let active: Vec<(&str, &str)> = members
         .iter()
         .map(|m| (m.id.as_str(), m.term.as_str()))
         .collect();
 
-    let terminologies = args.include_maps;
-    if !terminologies.is_empty() && args.format == "opencodelists-csv" {
-        bail!("--include-maps is not supported for opencodelists-csv (fixed schema: code,term)");
-    }
-
+    let connect = |reason: &'static str| {
+        let db = crate::paths::resolve_db(args.db.as_deref())
+            .context(reason)?
+            .path;
+        if let Some(output) = &args.output {
+            output_path::check_database(output, &db)?;
+        }
+        open_db(&db)
+    };
     let maps: Option<CrosswalkMaps> = if terminologies.is_empty() {
         None
     } else {
-        let db = crate::paths::resolve_db(args.db.as_deref())
-            .context("--include-maps needs a SNOMED CT database to resolve crosswalks")?
-            .path;
-        let conn = open_db(&db)?;
+        let conn = connect("--include-maps needs a SNOMED CT database to resolve crosswalks")?;
         let sctids: Vec<&str> = active.iter().map(|(id, _)| *id).collect();
-        Some(lookup_crosswalks(&conn, &sctids, &terminologies)?)
+        Some(lookup_crosswalks(&conn, &sctids, terminologies)?)
     };
 
-    if !terminologies.is_empty() && matches!(args.format.as_str(), "fhir-json" | "rf2" | "ecl") {
-        bail!("--include-maps is only supported for the csv and markdown formats");
-    }
-
     let output = match args.format.as_str() {
-        "csv" => export_csv_with_maps(&active, &terminologies, maps.as_ref()),
+        "csv" => export_csv_with_maps(&active, terminologies, maps.as_ref()),
         "markdown" => {
-            export_markdown_with_maps(&cl.front_matter, &active, &terminologies, maps.as_ref())
+            export_markdown_with_maps(&cl.front_matter, &active, terminologies, maps.as_ref())
         }
         "opencodelists-csv" => export_opencodelists_csv(&active),
         "fhir-json" => export_fhir_json(&cl.front_matter, &active, args.url.as_deref())?,
-        "ecl" => export_ecl(&active, args.db.as_deref())?,
+        "ecl" => {
+            let conn = connect(
+                "--format ecl needs a SNOMED CT database to resolve the concept hierarchy",
+            )?;
+            export_ecl(&active, &conn)?
+        }
         "rf2" => bail!(
             "`rf2` export is not yet implemented.\n\
              Emitting a codelist as an RF2 Simple Reference Set needs a real SNOMED CT \
@@ -2061,7 +2102,14 @@ fn cmd_include(args: IncludeArgs) -> Result<()> {
 fn cmd_resolve(args: ResolveArgs) -> Result<()> {
     let cl = read_codelist(&args.file)?;
     let registry = crate::paths::codelist_registry(args.codelists.as_deref());
-    let members = effective_members_of(&cl, &args.file, &registry, args.refresh)?;
+    // Flattening a list in place is allowed; replacing one it includes is not.
+    let members = members_for_output(
+        &cl,
+        &args.file,
+        &registry,
+        args.refresh,
+        args.output.as_deref(),
+    )?;
     let include_count = cl.front_matter.includes.as_ref().map_or(0, |v| v.len());
 
     // Flatten into a standalone codelist: drop `includes`, inline every member.
@@ -3329,12 +3377,12 @@ misuse: Not for clinical decision support.
     fn export_ecl_round_trips_a_clean_subtree() {
         let (_dir, db_path) = ecl_export_fixture();
         let active = vec![("1", "root"), ("2", "a"), ("3", "b")];
-        let out = export_ecl(&active, Some(&db_path)).unwrap();
+        let conn = open_db(&db_path).unwrap();
+        let out = export_ecl(&active, &conn).unwrap();
         assert_eq!(out, "<<1 MINUS <<4 MINUS <<5 MINUS <<6 MINUS <<7\n");
 
         // Re-expanding the emitted ECL against the same database must yield
         // exactly the input SCTIDs - the whole point of `--format ecl`.
-        let conn = Connection::open(&db_path).unwrap();
         let reexpanded = crate::ecl::expand_set(&conn, out.trim()).unwrap();
         let expected: crate::ecl::eval::IdSet =
             active.iter().map(|(id, _)| id.parse().unwrap()).collect();
@@ -3348,66 +3396,17 @@ misuse: Not for clinical decision support.
         // cannot be excluded (it would drop 7 too), so 3 must appear as a
         // literal `MINUS 3` residual and the result must stay exact.
         let active = vec![("1", "r"), ("2", "a"), ("4", "b"), ("5", "c"), ("7", "d")];
-        let out = export_ecl(&active, Some(&db_path)).unwrap();
+        let conn = open_db(&db_path).unwrap();
+        let out = export_ecl(&active, &conn).unwrap();
         assert!(
             out.contains("MINUS 3"),
             "expected a literal residual: {out}"
         );
 
-        let conn = Connection::open(&db_path).unwrap();
         let reexpanded = crate::ecl::expand_set(&conn, out.trim()).unwrap();
         let expected: crate::ecl::eval::IdSet =
             active.iter().map(|(id, _)| id.parse().unwrap()).collect();
         assert_eq!(reexpanded, expected);
-    }
-
-    #[test]
-    fn export_ecl_without_a_resolvable_db_errors() {
-        // Serialise against sibling env/cwd-touching tests elsewhere in the
-        // crate (see `crate::paths::ENV_LOCK`'s doc comment).
-        let _guard = crate::paths::ENV_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-
-        let saved_home = std::env::var_os("HOME");
-        let saved_sct_db = std::env::var_os("SCT_DB");
-        let saved_sct_data_home = std::env::var_os("SCT_DATA_HOME");
-        let saved_xdg = std::env::var_os("XDG_DATA_HOME");
-        let saved_cwd = std::env::current_dir().unwrap();
-
-        let home = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        unsafe {
-            std::env::set_var("HOME", home.path());
-            std::env::remove_var("SCT_DB");
-            std::env::remove_var("SCT_DATA_HOME");
-            std::env::remove_var("XDG_DATA_HOME");
-        }
-        std::env::set_current_dir(cwd.path()).unwrap();
-
-        let result = export_ecl(&[("1", "root")], None);
-
-        std::env::set_current_dir(&saved_cwd).unwrap();
-        unsafe {
-            match saved_home {
-                Some(v) => std::env::set_var("HOME", v),
-                None => std::env::remove_var("HOME"),
-            }
-            match saved_sct_db {
-                Some(v) => std::env::set_var("SCT_DB", v),
-                None => std::env::remove_var("SCT_DB"),
-            }
-            match saved_sct_data_home {
-                Some(v) => std::env::set_var("SCT_DATA_HOME", v),
-                None => std::env::remove_var("SCT_DATA_HOME"),
-            }
-            match saved_xdg {
-                Some(v) => std::env::set_var("XDG_DATA_HOME", v),
-                None => std::env::remove_var("XDG_DATA_HOME"),
-            }
-        }
-
-        assert!(result.is_err());
     }
 
     // -----------------------------------------------------------------------

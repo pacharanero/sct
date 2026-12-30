@@ -190,6 +190,46 @@ async fn download_verifies_sha256() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipeline_preserves_a_verified_release_linked_to_a_database_journal() {
+    let body = b"synthetic release";
+    let server = MockServer::start().await;
+    mount_health(&server).await;
+    mount_releases(
+        &server,
+        releases_json(
+            "rel.zip",
+            &format!("{}/rel.zip", server.uri()),
+            &sha256_hex(body),
+        ),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("rel.zip");
+    let journal = dir.path().join("rel.db-wal");
+    std::fs::write(&archive, body).unwrap();
+    std::fs::hard_link(&archive, &journal).unwrap();
+    let mut cmd = sct_trud(&server.uri(), &format!("{}/health", server.uri()));
+    cmd.args([
+        "trud",
+        "download",
+        "--item",
+        ITEM,
+        "--pipeline",
+        "--output-dir",
+    ])
+    .arg(dir.path())
+    .arg("--data-dir")
+    .arg(dir.path());
+    run(cmd)
+        .await
+        .code(1)
+        .stderr(predicate::str::contains("would overwrite the RF2 archive"));
+    assert_eq!(std::fs::read(archive).unwrap(), body);
+    assert_eq!(std::fs::read(journal).unwrap(), body);
+    assert!(!dir.path().join("rel.ndjson").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn download_rejects_sha256_mismatch() {
     let body = b"synthetic snomed release archive";
     let wrong_sha = "0".repeat(64);

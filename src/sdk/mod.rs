@@ -11,6 +11,7 @@
 use indexmap::IndexMap;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -56,7 +57,8 @@ pub struct Snomed {
 }
 
 impl Snomed {
-    /// Open an `sct sqlite` database in read-only query mode.
+    /// Open an `sct sqlite` database in read-only query mode. The path is a
+    /// literal filesystem path, including any leading `file:` in a filename.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, SctError> {
         let path = path.as_ref().to_path_buf();
         let conn = open_db_readonly(&path, None)?;
@@ -861,12 +863,23 @@ impl Error for SctError {
     }
 }
 
+/// Bundled SQLite enables URI parsing even without `SQLITE_OPEN_URI`. Give
+/// names starting with `file:` an explicit directory so SQLite opens the same
+/// file that path discovery, output checks and file reservation inspected.
+pub(crate) fn sqlite_filename(path: &Path) -> Cow<'_, Path> {
+    if path.as_os_str().as_encoded_bytes().starts_with(b"file:") {
+        Cow::Owned(Path::new(".").join(path))
+    } else {
+        Cow::Borrowed(path)
+    }
+}
+
 pub(crate) fn open_db_readonly(
     path: &Path,
     cache_size_kib: Option<u32>,
 ) -> Result<Connection, SctError> {
     let conn = Connection::open_with_flags(
-        path,
+        sqlite_filename(path),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|source| SctError::Open {

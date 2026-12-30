@@ -22,6 +22,10 @@ sct ndjson --rf2 <DIR|ZIP> [--rf2 <DIR|ZIP>...] [OPTIONS]
 | `--include-inactive` | off | Include inactive concepts (omitted by default). |
 | `--refsets <MODE>` | `simple` | `simple` loads concept-level Simple refsets (SCR exclusion, care connect, etc.); `none` skips them. `all` also loads ComplexMap, ExtendedMap and AttributeValue into `<stem>.refsets.ndjson`, Association history into `<stem>.history.ndjson` and OWLExpression members into `<stem>.owl.ndjson`. Use file output when the release contains these families. |
 
+`sct ndjson` checks the main output and all three companion paths against each release ZIP and every recognised Snapshot file, including files skipped by `--refsets`. A collision stops the build before it replaces or removes any bundle member.
+
+Use `--output` for file output. A shell can truncate a file in a `>` redirection before `sct` starts.
+
 ---
 
 ## Examples

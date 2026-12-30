@@ -515,62 +515,62 @@ pub struct EffectiveMember {
 
 /// Resolve a file's effective members using local id/path includes only.
 ///
-/// URL includes are rejected. Hosts that support URLs can call
-/// [`effective_members_of_with_resolver`] with an explicit resolver.
+/// URL includes are rejected. The CLI supplies its own URL resolver.
 pub fn effective_members_of(
     cl: &CodelistFile,
     file: &Path,
     registry: &Path,
 ) -> Result<Vec<EffectiveMember>> {
-    effective_members_of_with_resolver(cl, file, registry, false, |url, _| {
-        bail!("URL includes are unavailable in offline composition: {url}")
-    })
+    effective_members_of_with_resolver(
+        cl,
+        file,
+        registry,
+        |url| bail!("URL includes are unavailable in offline composition: {url}"),
+        read_codelist,
+    )
 }
 
-pub(crate) fn effective_members_of_with_resolver<F>(
+/// All includes go through `read_include` once their canonical path is known,
+/// including cached URLs and the local files included by those cached lists.
+pub(crate) fn effective_members_of_with_resolver(
     cl: &CodelistFile,
     file: &Path,
     registry: &Path,
-    refresh: bool,
-    mut resolve_url: F,
-) -> Result<Vec<EffectiveMember>>
-where
-    F: FnMut(&str, bool) -> Result<PathBuf>,
-{
-    let dir = file.parent().unwrap_or(Path::new(".")).to_path_buf();
+    resolve_url: impl Fn(&str) -> Result<PathBuf>,
+    read_include: impl Fn(&Path) -> Result<CodelistFile>,
+) -> Result<Vec<EffectiveMember>> {
+    let dir = file.parent().unwrap_or(Path::new("."));
     let mut visited = HashSet::new();
     if let Ok(canonical) = std::fs::canonicalize(file) {
         visited.insert(canonical);
     }
     resolve_effective_members_with_resolver(
         cl,
-        &dir,
+        dir,
         registry,
-        refresh,
         &mut visited,
-        &mut resolve_url,
+        &resolve_url,
+        &read_include,
     )
 }
 
-pub(crate) fn resolve_effective_members_with_resolver<F>(
+pub(crate) fn resolve_effective_members_with_resolver(
     cl: &CodelistFile,
     including_file_dir: &Path,
     registry: &Path,
-    refresh: bool,
     visited: &mut HashSet<PathBuf>,
-    resolve_url: &mut F,
-) -> Result<Vec<EffectiveMember>>
-where
-    F: FnMut(&str, bool) -> Result<PathBuf>,
-{
+    resolve_url: &impl Fn(&str) -> Result<PathBuf>,
+    read_include: &impl Fn(&Path) -> Result<CodelistFile>,
+) -> Result<Vec<EffectiveMember>> {
     let mut members: indexmap::IndexMap<String, EffectiveMember> = indexmap::IndexMap::new();
 
     if let Some(includes) = &cl.front_matter.includes {
         for raw in includes {
             let reference = parse_include_ref(raw);
             let path = match &reference {
-                IncludeRef::Url(url) => resolve_url(url, refresh)
-                    .with_context(|| format!("fetching include {raw:?}"))?,
+                IncludeRef::Url(url) => {
+                    resolve_url(url).with_context(|| format!("fetching include {raw:?}"))?
+                }
                 _ => resolve_include_path(&reference, including_file_dir, registry)
                     .with_context(|| format!("resolving include {raw:?}"))?,
             };
@@ -582,18 +582,15 @@ where
                     canonical.display()
                 );
             }
-            let child = read_codelist(&canonical)?;
-            let child_dir = canonical
-                .parent()
-                .unwrap_or(including_file_dir)
-                .to_path_buf();
+            let child = read_include(&canonical)?;
+            let child_dir = canonical.parent().unwrap_or(including_file_dir);
             let child_members = resolve_effective_members_with_resolver(
                 &child,
-                &child_dir,
+                child_dir,
                 registry,
-                refresh,
                 visited,
                 resolve_url,
+                read_include,
             )?;
             visited.remove(&canonical);
             for member in child_members {

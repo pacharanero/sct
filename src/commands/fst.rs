@@ -117,7 +117,7 @@ fn build(args: BuildArgs) -> Result<()> {
         args.output.as_deref(),
         &args.input,
         crate::paths::suffix::FST,
-    );
+    )?;
 
     let (reader, pb) = crate::progress::ndjson_reader(&args.input)?;
     pb.set_message("Building FST index...");

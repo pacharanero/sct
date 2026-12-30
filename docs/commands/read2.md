@@ -23,7 +23,7 @@ sct read2 import --archive nhs_datamigration_29.0.0_20200401000001.zip --db snom
 | Option | Description |
 |---|---|
 | `--archive <ZIP>` | TRUD item 9 NHS Data Migration archive. |
-| `--db <FILE>` | SQLite database to update. Auto-discovered when omitted. |
+| `--db <FILE>` | Existing SQLite database to update. Auto-discovered when omitted. The archive must be separate from the database and its `-wal`, `-shm` and `-journal` files. |
 
 ## What It Imports
 

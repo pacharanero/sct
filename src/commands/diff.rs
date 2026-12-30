@@ -93,6 +93,16 @@ pub enum DiffRecord {
 // ---------------------------------------------------------------------------
 
 pub fn run(args: Args) -> Result<()> {
+    // The text report goes to stdout whatever `--output` says.
+    if let Some(output) = args
+        .output
+        .as_deref()
+        .filter(|_| args.format != DiffFormat::Text)
+    {
+        super::output_path::check_ndjson(output, "--old artefact", &args.old)?;
+        super::output_path::check_ndjson(output, "--new artefact", &args.new)?;
+    }
+
     let old_map = load_ndjson(&args.old)?;
     let new_map = load_ndjson(&args.new)?;
 

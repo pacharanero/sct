@@ -29,6 +29,7 @@ pub mod markdown;
 pub mod mcp;
 pub mod ndjson;
 mod ollama;
+mod output_path;
 pub mod parquet;
 pub mod paths;
 pub mod proximal_primitives;
@@ -66,15 +67,19 @@ use std::path::{Path, PathBuf};
 /// type should never be a surprise - and because the next command in the
 /// pipeline needs to know what to consume. An explicit `--output` is not
 /// announced; they already know where it went.
-pub(crate) fn resolve_output(flag: Option<&Path>, input: &Path, suffix: &str) -> PathBuf {
-    match flag {
+///
+/// Protect the source bundle, including a regular file redirected to stdin.
+pub(crate) fn resolve_output(flag: Option<&Path>, input: &Path, suffix: &str) -> Result<PathBuf> {
+    let output = match flag {
         Some(path) => path.to_path_buf(),
         None => {
             let derived = crate::paths::derived_output(input, suffix);
             eprintln!("Output: {}", derived.display());
             derived
         }
-    }
+    };
+    output_path::check_ndjson(&output, "NDJSON input", input)?;
+    Ok(output)
 }
 
 /// Open a SNOMED CT SQLite database in read-only query mode.

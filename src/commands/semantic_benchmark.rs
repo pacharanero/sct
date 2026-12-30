@@ -342,7 +342,7 @@ pub fn run(args: Args) -> Result<()> {
     .with_exact_preference(args.prefer_exact)?;
     let resolved = crate::paths::resolve_embeddings(args.embeddings.as_deref())?;
     let embeddings = resolved.path;
-    ensure_distinct_output(
+    check_report_output(
         args.output.as_deref(),
         &embeddings,
         args.corpus.as_deref(),
@@ -539,7 +539,7 @@ fn read_corpus(path: Option<&Path>) -> Result<(Corpus, String, String)> {
     Ok((corpus, text, source))
 }
 
-fn ensure_distinct_output(
+fn check_report_output(
     output: Option<&Path>,
     embeddings: &Path,
     corpus: Option<&Path>,
@@ -549,20 +549,16 @@ fn ensure_distinct_output(
     let Some(output) = output else {
         return Ok(());
     };
-    let Ok(output) = output.canonicalize() else {
-        return Ok(());
-    };
+    if let Some(db) = db {
+        super::output_path::check_database(output, db)?;
+    }
     for (kind, input) in [
         ("embeddings artefact", Some(embeddings)),
         ("corpus", corpus),
-        ("database", db),
         ("FST index", index),
     ] {
         if let Some(input) = input {
-            anyhow::ensure!(
-                input.canonicalize().ok().as_ref() != Some(&output),
-                "--output must not overwrite the semantic benchmark {kind}"
-            );
+            super::output_path::check(output, kind, input)?;
         }
     }
     Ok(())
@@ -1109,24 +1105,27 @@ cases:
 
     #[test]
     fn report_output_cannot_replace_an_input() {
-        let embeddings = tempfile::NamedTempFile::new().unwrap();
-        let corpus = tempfile::NamedTempFile::new().unwrap();
-        assert!(ensure_distinct_output(
-            Some(embeddings.path()),
-            embeddings.path(),
-            None,
-            None,
-            None,
-        )
-        .is_err());
-        assert!(ensure_distinct_output(
-            Some(corpus.path()),
-            embeddings.path(),
-            Some(corpus.path()),
-            None,
-            None,
-        )
-        .is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let [embeddings, corpus, db, index] =
+            ["embeddings.arrow", "corpus.yaml", "test.db", "test.fst"]
+                .map(|name| dir.path().join(name));
+        let check = |output| {
+            check_report_output(
+                Some(output),
+                &embeddings,
+                Some(&corpus),
+                Some(&db),
+                Some(&index),
+            )
+        };
+        for path in [&embeddings, &corpus, &db, &index] {
+            std::fs::write(path, "input").unwrap();
+            assert!(check(path).is_err());
+        }
+        let report = dir.path().join("report.json");
+        check(&report).unwrap();
+        std::fs::hard_link(&corpus, &report).unwrap();
+        assert!(check(&report).is_err());
     }
 
     #[test]
