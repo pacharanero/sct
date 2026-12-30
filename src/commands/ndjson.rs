@@ -9,9 +9,10 @@ use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
+use super::output_path;
 use crate::format::single_line;
 use crate::provenance::{self, Provenance};
-use crate::rf2::{discover_rf2_files, Rf2Dataset};
+use crate::rf2::{discover_rf2_files_checked, Rf2Dataset};
 
 /// Which reference sets to load from RF2.
 #[derive(ValueEnum, Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -91,15 +92,41 @@ fn stream_records_to(dataset: &Rf2Dataset, args: &Args, writer: &mut impl Write)
 }
 
 pub fn run(args: Args) -> Result<()> {
+    let output_path = match &args.output {
+        Some(p) if p.as_os_str() == "-" => None,
+        Some(p) => Some(p.clone()),
+        None => {
+            let first = args.rf2_dirs.first().context("missing RF2 input")?;
+            let slug = slugify_path(first);
+            let filename = format!("{}.ndjson", slug);
+            eprintln!("Output: {}", filename);
+            Some(PathBuf::from(filename))
+        }
+    };
+    // Publication also removes stale companions. Check every destination
+    // against each layer, including families skipped by this import mode.
+    let destinations: Vec<_> = output_path
+        .iter()
+        .flat_map(|main| std::iter::once(main.clone()).chain(companion_paths(main)))
+        .collect();
+
     // Scan in layer order and keep extracted files alive until the build finishes.
     let mut temp_dirs = Vec::new();
     let mut all_files = crate::rf2::Rf2Files::default();
     for path in &args.rf2_dirs {
+        for dest in &destinations {
+            output_path::check(dest, "RF2 archive", path)?;
+        }
         let (dir, temp) = maybe_extract_zip(path)?;
         temp_dirs.extend(temp);
         eprintln!("Scanning {}", path.display());
-        let found =
-            discover_rf2_files(&dir).with_context(|| format!("scanning {}", path.display()))?;
+        let found = discover_rf2_files_checked(&dir, |input| {
+            for dest in &destinations {
+                output_path::check(dest, "RF2 file", input)?;
+            }
+            Ok(())
+        })
+        .with_context(|| format!("scanning {}", path.display()))?;
         all_files.concept_files.extend(found.concept_files);
         all_files.description_files.extend(found.description_files);
         all_files
@@ -154,21 +181,7 @@ pub fn run(args: Args) -> Result<()> {
         all_files.owl_expression_files.len(),
     );
 
-    let output_path = match &args.output {
-        Some(p) if p.as_os_str() == "-" => None,
-        Some(p) => Some(p.clone()),
-        None => {
-            let slug = slugify_path(&args.rf2_dirs[0]);
-            let filename = format!("{}.ndjson", slug);
-            eprintln!("Output: {}", filename);
-            Some(PathBuf::from(filename))
-        }
-    };
-
     if let Some(path) = &output_path {
-        for input in &args.rf2_dirs {
-            crate::commands::ensure_distinct_output(path, "RF2 archive", input)?;
-        }
         check_owl_destination(path)?;
     }
     // Stage OWL first. Only the file and manifest survive into the concept join.
@@ -367,6 +380,14 @@ pub fn run(args: Args) -> Result<()> {
     crate::progress::debug_mem("ndjson written");
     eprintln!("Done.");
     Ok(())
+}
+
+pub(super) fn companion_paths(main: &Path) -> [PathBuf; 3] {
+    [
+        refset_sidecar_path(main),
+        history_sidecar_path(main),
+        owl_sidecar_path(main),
+    ]
 }
 
 /// Derive the OWL expression companion path: `foo.ndjson` → `foo.owl.ndjson`.

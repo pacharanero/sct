@@ -57,6 +57,8 @@ Step 6 runs last deliberately: it cannot shadow a flag, env var, config entry, o
 
 Explicit `--db <path>` always wins over the chain. The path may use `~` for `$HOME`.
 
+SQLite readers and writers use filesystem paths. Bundled SQLite recognises `file:` URIs even when the caller omits `SQLITE_OPEN_URI`. `sdk::sqlite_filename` prefixes relative names starting with `file:` with the current directory so SQLite opens the same path checked by the CLI. `sqlite_opens_the_literal_path_it_reserved` covers a build and lookup with such a filename on Unix.
+
 ### Why `$SCT_DB` beats `./snomed.db`
 
 Earlier `tui.rs` / `gui.rs` did the opposite (CWD first, env var second). This spec inverts it: an env var is a user's *active* override and should not be silently overridden by whatever happens to be in CWD. `./snomed.db` remains step 2 - high priority, but lower than an explicit env.

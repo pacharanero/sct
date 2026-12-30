@@ -316,7 +316,7 @@ RF2 reference-set import is deliberately unavailable because valid RF2 identity 
 
 ### `sct codelist export <file> --format <fmt>`
 
-`--output` cannot be the codelist itself, a codelist it includes, or the database the export reads.
+`--output` cannot replace the source codelist, an included list or a database supplied with `--db` or discovered for the export. Both `export` and `resolve` protect nested includes, including locally cached URL references.
 
 ```bash
 sct codelist export codelists/asthma.codelist --format csv

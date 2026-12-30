@@ -69,13 +69,7 @@ pub fn expand(conn: &Connection, ecl: &str) -> Result<Vec<String>> {
 /// against it. Convenience for callers that have a path rather than a live
 /// connection (e.g. integration tests).
 pub fn expand_path(db: &Path, ecl: &str) -> Result<Vec<String>> {
-    let conn = Connection::open_with_flags(
-        db,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .with_context(|| format!("opening {} read-only", db.display()))?;
-    conn.execute_batch("PRAGMA query_only = ON; PRAGMA mmap_size = 2147483648;")
-        .context("configuring read-only database")?;
+    let conn = crate::sdk::open_db_readonly(db, None)?;
     expand(&conn, ecl)
 }
 

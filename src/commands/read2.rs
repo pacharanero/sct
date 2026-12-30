@@ -7,7 +7,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use csv::StringRecord;
 use indicatif::{ProgressBar, ProgressStyle};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -86,8 +86,12 @@ pub fn dispatch(args: Args) -> super::dispatch::Invocation {
 }
 
 pub fn import_archive(db: &Path, archive: &Path) -> Result<ImportSummary> {
-    let mut conn =
-        Connection::open(db).with_context(|| format!("opening database {}", db.display()))?;
+    super::output_path::check_archive(db, "Read v2 archive", archive)?;
+    let mut conn = Connection::open_with_flags(
+        crate::sdk::sqlite_filename(db),
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("opening database {}", db.display()))?;
     import_archive_conn(&mut conn, archive)
 }
 

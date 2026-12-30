@@ -32,7 +32,7 @@ pub struct Args {
 
 pub fn run(args: Args) -> Result<()> {
     let mut conn = Connection::open_with_flags(
-        &args.db,
+        crate::sdk::sqlite_filename(&args.db),
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .with_context(|| format!("opening database {}", args.db.display()))?;

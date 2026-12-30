@@ -99,8 +99,8 @@ pub fn run(args: Args) -> Result<()> {
         .as_deref()
         .filter(|_| args.format != DiffFormat::Text)
     {
-        crate::commands::ensure_distinct_output(output, "--old artefact", &args.old)?;
-        crate::commands::ensure_distinct_output(output, "--new artefact", &args.new)?;
+        super::output_path::check_ndjson(output, "--old artefact", &args.old)?;
+        super::output_path::check_ndjson(output, "--new artefact", &args.new)?;
     }
 
     let old_map = load_ndjson(&args.old)?;

@@ -29,7 +29,7 @@ sct fst search <QUERY> [--index <FST>] [--prefix | --fuzzy <N> | --words] [--lim
 | Flag | Default | Description |
 |---|---|---|
 | `--ndjson <FILE>` | *(required)* | NDJSON file produced by `sct ndjson`. Use `-` for stdin. Accepts `--input` as an alias. |
-| `--output <FILE>` | *(input name + `.fst`)* | Output index file. `uk-monolith-42.ndjson` → `uk-monolith-42.fst`; stdin input gives `snomed.fst`. Cannot be the input file. |
+| `--output <FILE>` | *(input name + `.fst`)* | Output index file. `uk-monolith-42.ndjson` → `uk-monolith-42.fst`; stdin input gives `snomed.fst`. Cannot replace the input file or its NDJSON companions. |
 | `--no-terms` | off | Omit the display side-tables (preferred-term labels). Produces a much smaller, search-only index for use alongside SQLite, where labels are resolved from the database. `sct fst search` on such an index returns SCTIDs without labels. |
 
 For [search-as-you-type](sayt.md), build the index with display labels from [the NDJSON file you created](../walkthrough/getting-started.md#build-the-ndjson-artefact):

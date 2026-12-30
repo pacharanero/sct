@@ -29,6 +29,7 @@ pub mod markdown;
 pub mod mcp;
 pub mod ndjson;
 mod ollama;
+mod output_path;
 pub mod parquet;
 pub mod paths;
 pub mod proximal_primitives;
@@ -67,8 +68,7 @@ use std::path::{Path, PathBuf};
 /// pipeline needs to know what to consume. An explicit `--output` is not
 /// announced; they already know where it went.
 ///
-/// Fails if the output is the input itself (see [`ensure_distinct_output`]).
-/// `-` means stdin, so a file of that name is not the input.
+/// Protect the source bundle, including a regular file redirected to stdin.
 pub(crate) fn resolve_output(flag: Option<&Path>, input: &Path, suffix: &str) -> Result<PathBuf> {
     let output = match flag {
         Some(path) => path.to_path_buf(),
@@ -78,47 +78,8 @@ pub(crate) fn resolve_output(flag: Option<&Path>, input: &Path, suffix: &str) ->
             derived
         }
     };
-    if input.as_os_str() != "-" {
-        ensure_distinct_output(&output, "NDJSON input", input)?;
-    }
+    output_path::check_ndjson(&output, "NDJSON input", input)?;
     Ok(output)
-}
-
-/// Refuse to write a command's output over a file the same command reads.
-///
-/// Call this before opening the output: creating a file truncates it, so by
-/// then the input is already lost. `kind` names the input in the error.
-pub(crate) fn ensure_distinct_output(output: &Path, kind: &str, input: &Path) -> Result<()> {
-    anyhow::ensure!(
-        !is_same_regular_file(output, input),
-        "output {} would overwrite the {kind} {}; choose a different output path",
-        crate::format::single_line(&output.to_string_lossy()),
-        crate::format::single_line(&input.to_string_lossy())
-    );
-    Ok(())
-}
-
-/// Whether two paths reach one existing regular file. Pipes, terminals and
-/// `/dev/null` never count, because writing to them does not destroy an input.
-///
-/// Unix compares device and inode, which also catches hard links. Elsewhere
-/// only the resolved paths are compared: std has no stable file identity there.
-fn is_same_regular_file(a: &Path, b: &Path) -> bool {
-    let (Ok(a_meta), Ok(b_meta)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
-        return false;
-    };
-    if !a_meta.is_file() || !b_meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        (a_meta.dev(), a_meta.ino()) == (b_meta.dev(), b_meta.ino())
-    }
-    #[cfg(not(unix))]
-    {
-        matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
-    }
 }
 
 /// Open a SNOMED CT SQLite database in read-only query mode.

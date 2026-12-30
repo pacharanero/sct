@@ -31,6 +31,8 @@ sct bench semantic [--embeddings <ARROW>] [--model <MODEL>] [--corpus <YAML>]
 | `--baseline <PATH>` | *(none)* | Compare medians against a previous `--format json` result and show per-case deltas. A change is only called `slower`/`faster` when it is outside ±15% **and** at least 0.5 ms in absolute terms. |
 | `--no-provenance` | *(flag)* | Withhold dataset release identity (edition, release date, release id). Concept count and schema version are still shown. |
 
+`--output` cannot replace the database, its SQLite sidecars, the FST index, the embeddings file measured by `artefact` or the RF2 inputs to `--pipeline`. For a rolling baseline, use the same JSON file for `--baseline` and `--output`. The comparison reads the previous result before writing the new one.
+
 ---
 
 ## Profiles
@@ -46,6 +48,8 @@ The `sdk`/`cli` pairing is the point of the exercise. The `startup cost` column 
 ## Semantic Retrieval
 
 `sct bench semantic` measures dense semantic-search quality against the versioned R15 clinical regression corpus embedded in the binary. It sends every query to Ollama as one batch, scans the Arrow artefact once, and reports top-1/top-5/top-10 case hit rates, mean reciprocal rank at the configured cutoff, per-class metrics, timings, artefact metadata, and each case's retained ranked evidence.
+
+Choose a report path separate from the embeddings, corpus, database and FST index. `sct` checks these paths before sending any queries.
 
 ```bash
 sct bench semantic \

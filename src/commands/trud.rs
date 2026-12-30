@@ -1084,6 +1084,7 @@ fn run_pipeline_if_requested(
     let stem = super::ndjson::slugify_path(zip_path);
     let ndjson_path = data_dir.join(format!("{stem}.ndjson"));
     let db_path = data_dir.join(format!("{stem}{}", paths::suffix::DB));
+    super::output_path::check_archive(&db_path, "RF2 archive", zip_path)?;
 
     // --- sct ndjson ---
     println!("\n→ Running: sct ndjson");

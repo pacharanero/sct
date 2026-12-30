@@ -21,7 +21,7 @@ sct embed --ndjson <NDJSON> [--output <FILE>] [--model <MODEL>] [--batch-size <N
 | Flag | Default | Description |
 |---|---|---|
 | `--ndjson <FILE>` | *(required)* | NDJSON file produced by `sct ndjson`. Use `-` for stdin. Accepts `--input` as an alias. |
-| `--output <FILE>` | *(input name + `-embeddings.arrow`)* | Output Arrow IPC file. `uk-monolith-42.ndjson` → `uk-monolith-42-embeddings.arrow`; stdin input gives `snomed-embeddings.arrow`. Cannot be the input file. |
+| `--output <FILE>` | *(input name + `-embeddings.arrow`)* | Output Arrow IPC file. `uk-monolith-42.ndjson` → `uk-monolith-42-embeddings.arrow`; stdin input gives `snomed-embeddings.arrow`. Cannot replace the input file or its NDJSON companions. |
 | `--model <MODEL>` | `nomic-embed-text` | Supported profile: `nomic-embed-text` (or pinned `:v1.5`), `nomic-embed-text-v2-moe`, `qwen3-embedding:0.6b`, or `embeddinggemma`. Other models are rejected until correctly adapted. |
 | `--batch-size <N>` | `64` | Number of concepts to embed per Ollama API call. Must be at least 1. |
 | `--ollama-url <URL>` | `http://localhost:11434` | Ollama base URL. |

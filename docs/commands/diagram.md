@@ -21,7 +21,7 @@ sct diagram <CONCEPT> [--view <VIEW>] [--format <FORMAT>]
 | `--depth <N>` | view-dependent | Max hops for `ancestors` / `descendants` (default: ancestors to root, descendants 1). |
 | `--labels <STYLE>` | `pt` | Node captions: `pt`, `fsn`, `both`, or `id`. |
 | `--ascii` | off | Use 7-bit ASCII tree glyphs instead of Unicode box-drawing. |
-| `-o, --output <FILE>` | stdout | Write to a file (the format is set by `--format`, not the extension). |
+| `-o, --output <FILE>` | stdout | Write to a file in the selected `--format`. Choose a path separate from the database, its SQLite sidecars and any file redirected to stdin. |
 | `--db <FILE>` | discovered (see [Path resolution](../path-resolution.md)) | SQLite database from `sct sqlite`. |
 
 The node/edge count is written to **stderr**, so it never pollutes a pipe.
