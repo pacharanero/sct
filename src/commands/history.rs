@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use crate::output::OutputFormat;
 use crate::provenance::{self, OutputMode, ProvenanceFlags};
-use crate::sdk::{ConceptHistory, Snomed};
+use crate::sdk::ConceptHistory;
 
 #[derive(Parser, Debug)]
 pub struct Args {
@@ -31,7 +31,7 @@ pub struct Args {
 
 pub fn run(args: Args) -> Result<()> {
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
-    let snomed = Snomed::open(&db)?;
+    let snomed = super::open_snomed(&db)?;
     // This command exists to report retirement and replacement, so a database
     // that never ingested Association reference sets cannot answer it. Refuse
     // rather than print an inactive concept with no replacements, which reads as

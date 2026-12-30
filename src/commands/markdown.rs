@@ -124,8 +124,8 @@ fn run_concept_mode<R: std::io::Read>(
 
         let path = dir.join(format!("{}.md", record.id));
         let content = render_concept(&record);
-        let mut f =
-            std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+        let mut f = std::fs::File::create_new(&path)
+            .with_context(|| format!("creating {}", path.display()))?;
         f.write_all(content.as_bytes())?;
 
         n += 1;
@@ -209,8 +209,8 @@ fn run_hierarchy_mode<R: std::io::Read>(
             render_concept_hierarchy_entry(concept, &mut buf);
         }
 
-        let mut f =
-            std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+        let mut f = std::fs::File::create_new(&path)
+            .with_context(|| format!("creating {}", path.display()))?;
         f.write_all(buf.as_bytes())?;
         files_written += 1;
     }

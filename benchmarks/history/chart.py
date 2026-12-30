@@ -123,5 +123,7 @@ if __name__ == '__main__':
     report = json.loads(args.report.read_text())
     versions, series = summarise(report)
     if args.svg:
+        if args.svg.is_file() and args.svg.samefile(args.report):
+            parser.error('--svg would overwrite the source report')
         args.svg.write_text(chart(report, versions, series), encoding='utf-8')
     print(*table(versions, series), sep='\n')

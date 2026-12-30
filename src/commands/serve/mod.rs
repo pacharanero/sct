@@ -156,17 +156,8 @@ pub struct ServeListenerUrls<'a> {
 
 pub fn run(args: Args) -> Result<()> {
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
-    // Open once up front so a bad/missing DB fails before we bind the port, and
-    // nudge the user about the transitive-closure table while we're here.
-    {
-        let conn = crate::commands::open_db_readonly(&db, None)
-            .with_context(|| format!("opening database {}", db.display()))?;
-        crate::ecl::warn_if_tct_unusable(&conn, "transitive FHIR hierarchy evaluation")?;
-    }
-
     let addr = format!("{}:{}", args.host, args.port);
     let listener = std::net::TcpListener::bind(&addr).with_context(|| format!("binding {addr}"))?;
-    let base = normalise_base(&args.fhir_base);
     let loopback = is_loopback_listener(&listener)?;
     if !loopback {
         eprintln!(
@@ -184,13 +175,6 @@ pub fn run(args: Args) -> Result<()> {
             );
         }
     }
-    let addr = listener
-        .local_addr()
-        .context("reading bound listener address")?;
-    eprintln!(
-        "sct serve: FHIR R4 terminology server on http://{addr}{base}\n  database: {}\n  try: curl 'http://{addr}{base}/metadata'",
-        db.display()
-    );
     let codelists = crate::paths::codelist_registry(args.codelists.as_deref());
     let fst = resolve_fst(args.fst.as_deref(), &db);
     serve_configured_listener(
@@ -300,8 +284,13 @@ fn serve_configured_listener(
     let base = normalise_base(urls.fhir_base);
     let addr = listener.local_addr().context("listener address")?;
     let impl_url = advertised_url(urls.public_url, addr, &base)?;
+    // SQLite can write SHM as soon as we inspect the schema. Check every
+    // local input, including nested ValueSets, before opening a connection.
+    if let Some(index) = &fst {
+        super::output_path::check_db_input(&db, "FST index", index)?;
+    }
     let registry = match &codelists {
-        Some(dir) => valuesets::load_registry(dir, &impl_url),
+        Some(dir) => valuesets::load_registry_for_database(dir, &impl_url, Some(&db))?,
         None => ValueSetRegistry::default(),
     };
     if !registry.is_empty() {
@@ -332,7 +321,7 @@ fn serve_configured_listener(
         }
     });
 
-    let translate_available = table_exists(&db, "crossmaps")?;
+    let translate_available = inspect_database(&db)?;
     let pool_size = resolve_pool_size(pool_size);
     let pool = ConnectionPool::open(&db, pool_size, POOL_CACHE_KIB)
         .with_context(|| format!("opening connection pool for {}", db.display()))?;
@@ -366,22 +355,20 @@ fn serve_configured_listener(
         listener.set_nonblocking(true).context("set_nonblocking")?;
         let listener = tokio::net::TcpListener::from_std(listener).context("from_std")?;
         let app = build_router(state, &base);
+        eprintln!(
+            "sct serve: FHIR R4 terminology server on http://{addr}{base}\n  database: {}\n  try: curl 'http://{addr}{base}/metadata'",
+            db.display()
+        );
         axum::serve(listener, app).await.context("serving")?;
         Ok::<_, anyhow::Error>(())
     })
 }
 
-fn table_exists(db: &FsPath, table: &str) -> Result<bool> {
+fn inspect_database(db: &FsPath) -> Result<bool> {
     let conn = crate::commands::open_db_readonly(db, None)
         .with_context(|| format!("opening database {}", db.display()))?;
-    let exists: i64 = conn.query_row(
-        "SELECT EXISTS(
-            SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1
-        )",
-        [table],
-        |r| r.get(0),
-    )?;
-    Ok(exists != 0)
+    crate::ecl::warn_if_tct_unusable(&conn, "transitive FHIR hierarchy evaluation")?;
+    Ok(conn.table_exists(None, "crossmaps")?)
 }
 
 fn is_loopback_listener(listener: &std::net::TcpListener) -> Result<bool> {

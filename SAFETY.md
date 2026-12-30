@@ -193,6 +193,8 @@ For SCT-H06, `workers_keep_admission_skip_cancelled_jobs_and_recover_from_panics
 
 The [read-only query tests](spec/named-guarantees.md#1-read-only-database-queries) check known answers and compare synthetic database files across terminal sessions, GUI API requests and FHIR operations. `fhir_routes_leave_the_database_and_codelists_unchanged` also checks method refusals under `/fhir`. These comparisons cannot rule out transient writes. The strict directory checks use DELETE journal mode; the sidecar policy for default WAL builds remains open.
 
+For SCT-H01, even read-only SQLite access can initialise shared memory. A hard link from `-shm` to the database could truncate the terminology during a lookup. The [SDK regression test](tests/sdk.rs) checks refusal before SQLite opens and verifies that a reader still sees a live writer's committed change. [CLI collision tests](tests/cli/output-overwrite.rs) also cover indirect inputs such as included codelists, and [TRUD tests](tests/trud_api.rs) check both release archives before a pipeline writes. Deployers must reserve SQLite journal names and keep paths stable during use. File metadata alone cannot identify every unrelated file at a journal path.
+
 ### Supplier / deployer evidence interface
 
 No particular deployer or evidence transfer is recorded. A link to an available document is not evidence that a receiving organisation requested, received, reviewed or accepted it. Those handover states remain `[PENDING]` until recorded for a named deployment.

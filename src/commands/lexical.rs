@@ -104,8 +104,8 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> Result<()> {
-    let db = crate::paths::resolve_db(args.db.as_deref())?.path;
-    let snomed = Snomed::open(&db)?;
+    let db = batch::resolve_db(args.db.as_deref(), &args.query)?;
+    let snomed = super::open_snomed(&db)?;
     let prov = snomed.provenance().cloned();
     let out = args.format;
     let mode = if out.is_structured() {

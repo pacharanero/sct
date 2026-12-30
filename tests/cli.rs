@@ -9,6 +9,7 @@
 //! naming, and command exit codes - that the in-process unit and end-to-end
 //! tests do not exercise across the actual binary boundary.
 
+mod archives;
 mod child;
 mod database;
 

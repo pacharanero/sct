@@ -99,6 +99,7 @@ pub fn run(args: Args) -> Result<()> {
         .as_deref()
         .filter(|_| args.format != DiffFormat::Text)
     {
+        super::output_path::check_config(output)?;
         super::output_path::check_ndjson(output, "--old artefact", &args.old)?;
         super::output_path::check_ndjson(output, "--new artefact", &args.new)?;
     }

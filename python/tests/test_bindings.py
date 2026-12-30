@@ -89,3 +89,13 @@ def test_specific_errors_and_limit_validation(database_path: Path, tmp_path: Pat
             snomed.expand(
                 "<<404684003 : { 363698007 = 74281007, { 116676008 = 55641003 } }"
             )
+
+
+def test_linked_shared_memory_cannot_truncate_database(database_path: Path, tmp_path: Path) -> None:
+    db = tmp_path / "copy.db"
+    before = database_path.read_bytes()
+    db.write_bytes(before)
+    (tmp_path / "copy.db-shm").hardlink_to(db)
+    with pytest.raises(DatabaseError, match="SQLite sidecar"):
+        Snomed(db)
+    assert db.read_bytes() == before

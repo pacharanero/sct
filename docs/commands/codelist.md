@@ -107,10 +107,11 @@ Semantics:
 - **Live, not flattened.** `includes:` stays in the file; `stats`, `validate`, `export`, `diff`, and `sct serve` compute the *effective member set* (own concepts + included concepts, recursively) on demand, so it always reflects the current source lists. Use `sct codelist resolve` to freeze a flattened snapshot.
 - **Exclusions win.** An `# <id>` excluded line in the parent removes that concept even if an included list contributes it.
 - **Cycles are detected** and reported as an error; `validate` fails if any include is missing or circular.
+- **Cache refreshes** wait until the included lists have resolved. If a local include also uses the file that `--refresh` would replace, the command stops and keeps the old cache entry. Relative paths in a downloaded list resolve from its cache directory.
 
 ### `sct codelist include <file> <ref...>`
 
-Add (or, with `--remove`, drop) `includes:` references. Each reference is validated to resolve before being written.
+Add (or, with `--remove`, drop) `includes:` references. Local references must exist and must point to a different file. URL references are recorded for the next resolution.
 
 ```bash
 sct codelist include codelists/diabetes.codelist type-1-diabetes type-2-diabetes

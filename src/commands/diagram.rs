@@ -115,8 +115,9 @@ pub fn run(args: Args) -> Result<()> {
     };
 
     validate_graph_id(&concept)?;
-    let db = crate::paths::resolve_db(args.db.as_deref())?.path;
+    let db = super::batch::resolve_db(args.db.as_deref(), &args.concept)?;
     if let Some(output) = &args.output {
+        super::output_path::check_config(output)?;
         super::output_path::check_database(output, &db)?;
         if args.concept == "-" {
             super::output_path::check_stdin(output)?;

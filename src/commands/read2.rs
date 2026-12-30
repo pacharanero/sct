@@ -86,16 +86,23 @@ pub fn dispatch(args: Args) -> super::dispatch::Invocation {
 }
 
 pub fn import_archive(db: &Path, archive: &Path) -> Result<ImportSummary> {
-    super::output_path::check_archive(db, "Read v2 archive", archive)?;
+    super::output_path::check_db_input(db, "Read v2 archive", archive)?;
     let mut conn = Connection::open_with_flags(
-        crate::sdk::sqlite_filename(db),
+        super::output_path::writable_database(db)?,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .with_context(|| format!("opening database {}", db.display()))?;
-    import_archive_conn(&mut conn, archive)
+    import_checked_archive(&mut conn, archive)
 }
 
 pub fn import_archive_conn(conn: &mut Connection, archive: &Path) -> Result<ImportSummary> {
+    if let Some(db) = crate::sqlite_paths::check_connection(conn)? {
+        super::output_path::check_db_input(db, "Read v2 archive", archive)?;
+    }
+    import_checked_archive(conn, archive)
+}
+
+fn import_checked_archive(conn: &mut Connection, archive: &Path) -> Result<ImportSummary> {
     ensure_target_database(conn)?;
     ensure_map_schema(conn)?;
 

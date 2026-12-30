@@ -63,6 +63,9 @@ pub struct Args {
 
 pub fn run(args: Args) -> Result<()> {
     let db_path = crate::paths::resolve_db(args.db.as_deref())?.path;
+    if let Some(html) = &args.dev_html {
+        super::output_path::check_db_input(&db_path, "development HTML", html)?;
+    }
     let port = args.port;
     let no_open = args.no_open;
 

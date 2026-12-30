@@ -431,7 +431,7 @@ fn maybe_build_tct(db_path: &Path, conn: &Connection, access: DatabaseAccess) ->
     // dedicated writable handle with the same build-time pragmas `sct tct` uses.
     eprintln!("Building or repairing transitive closure table...");
     let mut wconn = Connection::open_with_flags(
-        crate::sdk::sqlite_filename(db_path),
+        super::output_path::writable_database(db_path)?,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .with_context(|| format!("opening {} for writing", db_path.display()))?;

@@ -354,6 +354,7 @@ pub fn try_parse_ndjson_line(line: &str) -> Option<Provenance> {
 
 /// Create the `metadata` key/value table if it doesn't exist.
 pub fn create_sqlite_table(conn: &Connection) -> Result<()> {
+    crate::sqlite_paths::check_connection(conn)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS metadata (
              key   TEXT PRIMARY KEY,

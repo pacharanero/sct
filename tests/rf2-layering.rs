@@ -388,6 +388,35 @@ fn missing_extension_cannot_replace_an_existing_bundle_with_just_the_base() {
 }
 
 #[test]
+fn zip_extraction_refuses_two_names_for_the_same_file() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("release.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+    for name in ["a/test.txt", "a/./test.txt"] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(name.as_bytes()).unwrap();
+    }
+    drop(zip.finish().unwrap());
+    let output = dir.path().join("release.ndjson");
+    fs::write(&output, "previous output").unwrap();
+    let error = ndjson::run(ndjson::Args {
+        rf2_dirs: vec![archive],
+        locale: "en-GB".into(),
+        output: Some(output.clone()),
+        include_inactive: false,
+        refsets: RefsetMode::All,
+    })
+    .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read_to_string(output).unwrap(), "previous output");
+}
+
+#[test]
 fn zip_includes_files_beside_a_single_top_level_directory() {
     let dir = tempfile::tempdir().unwrap();
     let archive = dir.path().join("release.zip");

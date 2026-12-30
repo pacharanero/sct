@@ -11,7 +11,6 @@
 use indexmap::IndexMap;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -721,6 +720,11 @@ pub enum SctError {
         path: PathBuf,
         source: rusqlite::Error,
     },
+    /// The database or one of its sidecars failed inspection before open.
+    DatabasePath {
+        path: PathBuf,
+        source: std::io::Error,
+    },
     Query {
         source: Box<dyn Error + Send + Sync>,
     },
@@ -791,6 +795,7 @@ impl fmt::Display for SctError {
             Self::Open { path, .. } => {
                 write!(f, "failed to open {} read-only", path.display())
             }
+            Self::DatabasePath { path, source } => write!(f, "failed to open {path:?} read-only: {source}"),
             Self::Query { .. } => write!(f, "SNOMED CT query failed"),
             Self::Ecl { message, .. } => write!(f, "ECL expansion failed: {message}"),
             Self::InvalidData { field, .. } => {
@@ -845,6 +850,7 @@ impl Error for SctError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Open { source, .. } => Some(source),
+            Self::DatabasePath { source, .. } => Some(source),
             Self::Query { source } => Some(source.as_ref()),
             Self::Ecl { source, .. } => Some(source.as_ref()),
             Self::InvalidData { source, .. } => Some(source),
@@ -863,29 +869,30 @@ impl Error for SctError {
     }
 }
 
-/// Bundled SQLite enables URI parsing even without `SQLITE_OPEN_URI`. Give
-/// names starting with `file:` an explicit directory so SQLite opens the same
-/// file that path discovery, output checks and file reservation inspected.
-pub(crate) fn sqlite_filename(path: &Path) -> Cow<'_, Path> {
-    if path.as_os_str().as_encoded_bytes().starts_with(b"file:") {
-        Cow::Owned(Path::new(".").join(path))
-    } else {
-        Cow::Borrowed(path)
-    }
-}
-
 pub(crate) fn open_db_readonly(
     path: &Path,
     cache_size_kib: Option<u32>,
 ) -> Result<Connection, SctError> {
+    let open_error = |source| SctError::Open {
+        path: path.to_owned(),
+        source,
+    };
+    let filename = crate::sqlite_paths::checked_filename(path).map_err(|source| {
+        // Preserve the SDK's public error variant for missing databases.
+        if source.kind() == std::io::ErrorKind::NotFound {
+            open_error(source.into())
+        } else {
+            SctError::DatabasePath {
+                path: path.to_owned(),
+                source,
+            }
+        }
+    })?;
     let conn = Connection::open_with_flags(
-        sqlite_filename(path),
+        filename,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(|source| SctError::Open {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    .map_err(open_error)?;
 
     let mut pragmas = String::from("PRAGMA query_only = ON; PRAGMA mmap_size = 2147483648;");
     if let Some(kib) = cache_size_kib {

@@ -6,6 +6,7 @@
 //! `sct transcode` over the synthetic fixture built with `--refsets all`
 //! (so ICD-10/OPCS-4 crossmaps + concept history are present).
 
+mod archives;
 mod child;
 
 use rusqlite::Connection;
@@ -53,31 +54,6 @@ fn targets(c: &Connection, from: &str, code: &str, to: &str, fwd: bool) -> Vec<S
     v
 }
 
-fn item9_zip() -> (tempfile::TempDir, PathBuf) {
-    use std::io::Write;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir
-        .path()
-        .join("nhs_datamigration_29.0.0_20200401000001.zip");
-    let file = std::fs::File::create(&path).unwrap();
-    let mut zip = zip::ZipWriter::new(file);
-    let opts = zip::write::SimpleFileOptions::default();
-    zip.start_file(
-        "Mapping Tables/Updated/Clinically Assured/rcsctmap2_uk_20200401000001.txt",
-        opts,
-    )
-    .unwrap();
-    write!(
-        zip,
-        "MapId\tReadCode\tTermCode\tConceptId\tDescriptionId\tIS_ASSURED\tEffectiveDate\tMapStatus\r\n\
-         rm1\t0111.\t00\t22298006\t1001\t1\t20200401\t1\r\n\
-         rm2\tH33..\t11\t195967001\t1002\t0\t20200401\t1\r\n"
-    )
-    .unwrap();
-    zip.finish().unwrap();
-    (dir, path)
-}
-
 #[test]
 fn snomed_to_icd10_and_reverse() {
     let (_d, c) = build();
@@ -101,8 +77,11 @@ fn ctv3_to_icd10_two_hop() {
 
 #[test]
 fn read2_item9_import_feeds_transcode() {
-    let (_d, mut c) = build();
-    let (_zdir, archive) = item9_zip();
+    let (dir, mut c) = build();
+    let archive = dir
+        .path()
+        .join("nhs_datamigration_29.0.0_20200401000001.zip");
+    std::fs::write(&archive, archives::item9()).unwrap();
     read2::import_archive_conn(&mut c, &archive).unwrap();
 
     // Read v2 -> SNOMED -> ICD-10 uses the imported item 9 map plus RF2
@@ -111,6 +90,34 @@ fn read2_item9_import_feeds_transcode() {
 
     // Reverse through SNOMED also exposes the Read v2 source key.
     assert_eq!(targets(&c, "icd10", "I219", "read2", false), ["0111.00"]);
+}
+
+#[test]
+fn read2_checks_caller_supplied_connections_before_the_first_query() {
+    use std::fs;
+    let (dir, mut conn) = build();
+    let wal = dir.path().join("syn.db-wal");
+    let archive = dir.path().join("maps.zip");
+    let bytes = archives::item9();
+    fs::write(&wal, &bytes).unwrap();
+    let error = read2::import_archive_conn(&mut conn, &wal).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("would overwrite the Read v2 archive"));
+    assert_eq!(fs::read(&wal).unwrap(), bytes);
+
+    fs::rename(&wal, &archive).unwrap();
+    let shm = dir.path().join("syn.db-shm");
+    let other = dir.path().join("unrelated");
+    let original = vec![1; 32768];
+    fs::write(&other, &original).unwrap();
+    fs::hard_link(&other, &shm).unwrap();
+    let result = read2::import_archive_conn(&mut conn, &archive);
+    assert!(
+        fs::read(&other).unwrap() == original,
+        "overwrote a linked file"
+    );
+    assert!(result.unwrap_err().to_string().contains("SQLite sidecar"));
 }
 
 #[test]

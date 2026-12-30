@@ -32,7 +32,7 @@ pub struct Args {
 
 pub fn run(args: Args) -> Result<()> {
     let mut conn = Connection::open_with_flags(
-        crate::sdk::sqlite_filename(&args.db),
+        super::output_path::writable_database(&args.db)?,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .with_context(|| format!("opening database {}", args.db.display()))?;
@@ -56,6 +56,7 @@ pub fn run(args: Args) -> Result<()> {
 /// Refuses to replace a usable closure, repairs its indexes or self rows when
 /// requested, and transactionally rebuilds any legacy or incomplete closure.
 pub fn build(conn: &mut Connection, include_self: bool) -> Result<()> {
+    crate::sqlite_paths::check_connection(conn)?;
     // Acquire the write lock before reading the hierarchy. A concurrent
     // `sct sqlite` rebuild can therefore run wholly before or after this build,
     // but cannot leave a closure derived from a different hierarchy snapshot.

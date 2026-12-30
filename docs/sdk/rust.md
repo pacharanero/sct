@@ -165,6 +165,8 @@ If you use `Snomed` alone, you can keep using your existing database without add
 
 SDK functions return `SctError`. A missing concept is `Ok(None)`; database access, unsupported terminology/schema versions, malformed stored JSON, mismatched FST provenance, and codelist failures are typed errors. SDK methods never print messages or hints, leaving presentation and logging policy to the application.
 
+`Snomed::open` resolves the database path and checks its [SQLite journals](../commands/sqlite.md) before opening a connection. A missing database still returns `SctError::Open`. Other path inspection errors, including unsafe journals, return `SctError::DatabasePath`. Keep journal names reserved for SQLite even when your application only reads the database.
+
 `schema_compatibility()` reports current, older, or unknown database schemas. Opening fails for a newer schema because the crate cannot safely infer forward compatibility.
 
 ## Concurrency

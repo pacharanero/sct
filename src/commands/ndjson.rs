@@ -109,6 +109,9 @@ pub fn run(args: Args) -> Result<()> {
         .iter()
         .flat_map(|main| std::iter::once(main.clone()).chain(companion_paths(main)))
         .collect();
+    for dest in &destinations {
+        output_path::check_config(dest)?;
+    }
 
     // Scan in layer order and keep extracted files alive until the build finishes.
     let mut temp_dirs = Vec::new();
@@ -390,19 +393,40 @@ pub(super) fn companion_paths(main: &Path) -> [PathBuf; 3] {
     ]
 }
 
-/// Derive the OWL expression companion path: `foo.ndjson` → `foo.owl.ndjson`.
-pub fn owl_sidecar_path(ndjson: &Path) -> PathBuf {
+// Preserve the native path bytes. Lossy UTF-8 conversion can redirect a
+// companion write or stale-file removal into a different directory.
+fn companion_path(ndjson: &Path, suffix: &str) -> PathBuf {
+    // Existing bundles named exactly `.ndjson` have an empty stem for history
+    // and refsets. OWL has always used Path::extension, giving `.ndjson.owl.ndjson`.
+    if suffix != ".owl.ndjson" && ndjson.file_name().is_some_and(|name| name == ".ndjson") {
+        return ndjson.with_file_name(suffix);
+    }
     let mut path = ndjson.to_path_buf();
     if path.extension().is_some_and(|ext| ext == "ndjson") {
         path.set_extension("");
     }
-    path.as_mut_os_string().push(".owl.ndjson");
+    path.as_mut_os_string().push(suffix);
     path
+}
+
+/// Derive the OWL expression companion path: `foo.ndjson` → `foo.owl.ndjson`.
+pub fn owl_sidecar_path(ndjson: &Path) -> PathBuf {
+    companion_path(ndjson, ".owl.ndjson")
+}
+
+/// Derive the history sidecar path: `foo.ndjson` → `foo.history.ndjson`.
+pub fn history_sidecar_path(ndjson: &Path) -> PathBuf {
+    companion_path(ndjson, ".history.ndjson")
+}
+
+/// Derive the payload-refset sidecar path: `foo.ndjson` → `foo.refsets.ndjson`.
+pub fn refset_sidecar_path(ndjson: &Path) -> PathBuf {
+    companion_path(ndjson, ".refsets.ndjson")
 }
 
 // Older versions never reserved this filename. Don't replace or remove an
 // unrelated file when upgrading an existing bundle.
-fn check_owl_destination(main: &Path) -> Result<()> {
+pub(super) fn check_owl_destination(main: &Path) -> Result<()> {
     let sidecar = owl_sidecar_path(main);
     if !sidecar.is_symlink() && !sidecar.try_exists()? {
         return Ok(());
@@ -483,22 +507,6 @@ pub(super) fn read_owl_sidecar(
         record_count,
         content_fingerprint: fingerprint.finish(),
     })
-}
-
-/// Derive the history sidecar path from an NDJSON path:
-/// `foo.ndjson` → `foo.history.ndjson`.
-pub fn history_sidecar_path(ndjson: &Path) -> PathBuf {
-    let s = ndjson.to_string_lossy();
-    let base = s.strip_suffix(".ndjson").unwrap_or(&s);
-    PathBuf::from(format!("{base}.history.ndjson"))
-}
-
-/// Derive the payload-refset sidecar path from an NDJSON path:
-/// `foo.ndjson` -> `foo.refsets.ndjson`.
-pub fn refset_sidecar_path(ndjson: &Path) -> PathBuf {
-    let s = ndjson.to_string_lossy();
-    let base = s.strip_suffix(".ndjson").unwrap_or(&s);
-    PathBuf::from(format!("{base}.refsets.ndjson"))
 }
 
 fn for_each_refset_record(
@@ -696,7 +704,9 @@ fn backup_existing_output(path: &Path, label: &str) -> Result<Option<tempfile::T
         Err(error) => {
             return Err(error).with_context(|| format!("reading metadata for {}", path.display()))
         }
-        Ok(metadata) if metadata.file_type().is_file() || metadata.file_type().is_symlink() => {}
+        // Renaming a directory symlink would remove access to the RF2 input
+        // tree, even though none of the individual Snapshot files collide.
+        Ok(metadata) if metadata.is_file() || (metadata.is_symlink() && path.is_file()) => {}
         Ok(_) => anyhow::bail!(
             "cannot replace {label} {}: path is not a file",
             path.display()
@@ -827,7 +837,7 @@ fn extract_zip(zip_path: &Path, dest: &Path) -> Result<()> {
             if let Some(parent) = entry_path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let mut out = std::fs::File::create(&entry_path)
+            let mut out = std::fs::File::create_new(&entry_path)
                 .with_context(|| format!("creating {}", entry_path.display()))?;
             std::io::copy(&mut entry, &mut out)?;
         }

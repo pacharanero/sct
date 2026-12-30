@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use crate::commands::crosswalk::equivalents;
 use crate::commands::transcode::{is_classification, read_codes, SYSTEMS};
 use crate::format::single_line;
-use crate::sdk::{Snomed, Terminology};
+use crate::sdk::Terminology;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum MapFormat {
@@ -93,7 +93,13 @@ pub fn run(args: Args) -> Result<()> {
     };
 
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
-    let snomed = Snomed::open(&db).with_context(|| format!("opening database {}", db.display()))?;
+    if let Some(input) = &args.input {
+        super::output_path::check_db_input(&db, "map input", input)?;
+    } else if args.code.as_deref().is_none_or(|code| code == "-") {
+        super::output_path::check_db_stdin(&db)?;
+    }
+    let snomed =
+        super::open_snomed(&db).with_context(|| format!("opening database {}", db.display()))?;
     let conn = snomed.connection();
 
     // Precondition checks, mirroring the old transcode behaviour.

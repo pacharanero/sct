@@ -11,7 +11,8 @@ against any FHIR R4 terminology server across six operations.
 |:---|:---|:---|
 | `bash` ≥ 4.0 | yes | system |
 | `curl` | yes (remote) | system |
-| `sqlite3` | yes | system |
+| `sqlite3` | local SQLite mode | system |
+| `python3` | local SQLite mode, for database and journal path checks | system |
 | `jq` | yes | `apt install jq` / `brew install jq` |
 | `hyperfine` | recommended | `cargo install hyperfine` |
 
@@ -29,10 +30,12 @@ benchmarks/bench.sh --db snomed.db --no-remote
 # compare against a FHIR terminology server
 benchmarks/bench.sh --db snomed.db --server https://terminology.myserver.org/fhir
 
-# write results to benchmarks.md in the project root
+# write a new timestamped report under benchmarks/reports/
 benchmarks/bench.sh --db snomed.db --server https://terminology.myserver.org/fhir \
   --write-benchmarks
 ```
+
+`bench.sh` opens SQLite read-only. Keep `--output` separate from the database, its journals and the benchmark fixtures. `conformance.sh` also refuses to overwrite its fixture TSVs. Timestamped reports fail if the name is already taken. `profile.sh` prints a fresh `benchmarks/profiles/run-…/` directory for each run.
 
 ## Conformance before benchmarks
 
@@ -69,7 +72,7 @@ checksum-verified package cache, then rejects errors and warning-baseline drift:
 cargo build --bin sct && benchmarks/fhir-validator-ci.sh
 ```
 
-Evidence is written to `target/fhir-validator/` and retained by CI.
+Each run prints its own evidence directory under `target/fhir-validator/` and leaves previous runs in place. CI retains the evidence. If a cached download fails its checksum, inspect and move it before retrying. The runner only publishes verified downloads to unused names.
 
 Run the full suite against any candidate server before using the benchmark numbers:
 
@@ -87,8 +90,7 @@ terminology-operation cases; see the
 
 ## Two comparison modes
 
-The **sct side** is either its native SQLite path or sct serve over FHIR; the
-**comparator** is always a FHIR server. This gives two comparisons:
+Choose one `sct` input: `--sct-sqlite` (alias `--db`) or `--sct-fhir`. The script rejects a mixture of the two. The comparator is always a FHIR server.
 
 ```bash
 # sct native (local SQLite) vs a FHIR server

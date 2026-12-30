@@ -55,10 +55,7 @@ cargo build --bin sct
 benchmarks/fhir-validator-ci.sh
 ```
 
-The complete local evidence is written to `target/fhir-validator/`. CI retains
-the same directory as the `fhir-validator-evidence` artefact on success or
-failure. A passing structural gate does not assert that an expansion contains
-the correct concepts; the repository semantic suite remains a separate gate.
+Each run prints a fresh evidence directory under `target/fhir-validator/` and keeps earlier runs. `FHIR_VALIDATOR_OUTPUT_DIR` changes the parent directory. CI retains the results as the `fhir-validator-evidence` artefact on success or failure. The repository semantic suite checks which concepts each expansion contains.
 
 Run the checksum-pinned HL7 general suite against a fresh synthetic database:
 
@@ -73,7 +70,7 @@ For [unknown codes in fragments](commands/serve.md#unknown-codes-in-fragments), 
 
 Since v0.31.0, the structural gate also checks [ConceptMap search and read](commands/serve.md#finding-and-reading-conceptmaps). The offline Validator cannot verify CTV3 membership. The live regression tests check the mappings against the synthetic fixture. The CapabilityStatement advertises the R4 terminology-server interactions when `$translate` is available. The ecosystem fixture also expects a test-version feature. [HL7 defines this as a version the application passes](https://github.com/HL7/fhir-tx-ecosystem-ig/blob/643b66c6539645977776c367aaf112b2e8399781/input/resources/FeatureDefinition-TestCasesVersion.json), so `sct` omits that claim while the fragment cases fail.
 
-CI retains the full output under `target/fhir-validator/tx-general/`. The wrapper checks execution and report integrity. A successful wrapper exit can include interoperability failures: check `summary.json` for the actual results and `run-manifest.json` for the runner exit status.
+CI retains the full output under `target/fhir-validator/tx-general/run-…/`. The wrapper checks execution and report integrity. A successful wrapper exit can include interoperability failures: check `summary.json` for the actual results and `run-manifest.json` for the runner exit status.
 
 The official command is:
 

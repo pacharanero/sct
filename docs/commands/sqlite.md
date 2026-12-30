@@ -25,6 +25,8 @@ sct sqlite --ndjson <NDJSON> [--output <DB>]
 
 Choose a database path separate from the NDJSON file and its companions. The builder also checks the database's `-wal`, `-shm` and `-journal` paths for collisions. `--output` takes a filesystem path. On systems that allow `:` in filenames, `file:example.db` names a file with that literal prefix.
 
+Reserve those three names beside the actual database, including when you access it through a symlink. Even a read-only query can initialise `-shm`. A new build refuses any pre-existing journal files. For an existing database, `sct` refuses linked, non-regular or undersized non-empty journals. It cannot distinguish every unrelated file from a real journal by size. If a check fails, keep the files together and investigate, or rebuild from NDJSON at a fresh path. Deleting a live WAL can lose committed changes.
+
 The database always includes a `concept_relationships` table (typed attribute triples) used by ECL attribute refinement - see [`sct codelist add --ecl`](codelist.md).
 
 ---

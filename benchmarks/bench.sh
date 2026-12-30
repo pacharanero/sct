@@ -40,6 +40,7 @@ BENCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # sct serve over FHIR (--sct-fhir <url>). The comparator is always a FHIR server
 # (--vs / --server). SCT_FHIR non-empty selects FHIR mode for the sct side.
 BENCH_DB="./snomed.db"
+BENCH_DB_EXPLICIT=false
 SCT_FHIR=""
 BENCH_SERVER=""
 # Bound so `set -u` never trips when there is no local DB to introspect
@@ -65,7 +66,7 @@ _show_help() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --server|--vs)       BENCH_SERVER="$2"; shift 2 ;;
-    --db|--sct-sqlite)   BENCH_DB="$2"; shift 2 ;;
+    --db|--sct-sqlite)   BENCH_DB="$2"; BENCH_DB_EXPLICIT=true; shift 2 ;;
     --sct-fhir)          SCT_FHIR="$2"; shift 2 ;;
     --runs)              BENCH_RUNS="$2"; shift 2 ;;
     --warmup)            BENCH_WARMUP="$2"; shift 2 ;;
@@ -80,13 +81,21 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if $BENCH_DB_EXPLICIT && [[ -n "$SCT_FHIR" ]]; then
+  _die "choose either --sct-sqlite (alias --db) or --sct-fhir"
+fi
+
 # ── dependency check ──────────────────────────────────────────────────────────
 _check_deps() {
   local missing=()
-  for cmd in sqlite3 jq awk; do
+  local required=(jq awk)
+  if [[ -z "$SCT_FHIR" ]]; then
+    required+=(sqlite3 python3)
+  fi
+  for cmd in "${required[@]}"; do
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
   done
-  if [[ -n "$BENCH_SERVER" ]]; then
+  if [[ -n "$BENCH_SERVER" || -n "$SCT_FHIR" ]]; then
     command -v curl >/dev/null 2>&1 || missing+=("curl")
   fi
   if (( ${#missing[@]} > 0 )); then
@@ -101,7 +110,9 @@ _check_deps() {
 # ── validate DB ───────────────────────────────────────────────────────────────
 _check_db() {
   [[ -f "$BENCH_DB" ]] || _die "database not found: $BENCH_DB (run sct sqlite first)"
-  sqlite3 "$BENCH_DB" "SELECT COUNT(*) FROM concepts LIMIT 1" >/dev/null 2>&1 \
+  BENCH_DB=$(python3 "$BENCH_DIR/history/sqlite_paths.py" "$BENCH_DB" \
+    "$BENCH_OUTPUT_FILE" "${inputs[@]}") || exit 1
+  sqlite3 -readonly "$BENCH_DB" "SELECT COUNT(*) FROM concepts LIMIT 1" >/dev/null 2>&1 \
     || _die "cannot query database: $BENCH_DB"
 }
 
@@ -137,7 +148,8 @@ fi
 
 # ── shared result accumulator ─────────────────────────────────────────────────
 # Columns (tab-separated): op | label | local_ms | local_sd | remote_ms | remote_sd | notes
-BENCH_TMPDIR=$(mktemp -d /tmp/bench_XXXXXX)
+BENCH_TMPDIR=$(mktemp -d) || exit 1
+trap 'rm -rf "$BENCH_TMPDIR"' EXIT
 BENCH_RESULTS_TSV="${BENCH_TMPDIR}/results.tsv"
 BENCH_DATE=$(date +%Y-%m-%d)
 BENCH_DATETIME=$(date +%Y-%m-%dT%H%M%S)
@@ -152,6 +164,13 @@ append_result() {
 
 # ── main ──────────────────────────────────────────────────────────────────────
 _check_deps
+inputs=("$BENCH_DB" "$BENCH_DIR/fixtures/concepts.txt" "$BENCH_DIR"/operations/*.sh
+        "$BENCH_DIR"/lib/*.sh "${BASH_SOURCE[0]}" "$BENCH_DIR/history/sqlite_paths.py")
+if [[ -n "$BENCH_OUTPUT_FILE" ]]; then
+  for input in "${inputs[@]}"; do
+    [[ ! "$BENCH_OUTPUT_FILE" -ef "$input" ]] || _die "output would overwrite $input"
+  done
+fi
 [[ -n "$SCT_FHIR" ]] || _check_db
 
 printf 'sct benchmark - %s\n' "$BENCH_DATE" >&2
@@ -162,9 +181,7 @@ if [[ -n "$SCT_FHIR" ]]; then
   check_fhir_server >/dev/null 2>&1 || _die "sct FHIR endpoint unreachable: $SCT_FHIR"
   BENCH_SERVER=$_s
 else
-  printf 'sct side: %s (SQLite)\n' "$(realpath "$BENCH_DB" 2>/dev/null || printf '%s' "$BENCH_DB")" >&2
-  # Resolve DB to absolute path for consistent display in report.
-  BENCH_DB="$(realpath "$BENCH_DB" 2>/dev/null || printf '%s' "$BENCH_DB")"
+  printf 'sct side: %s (SQLite)\n' "$BENCH_DB" >&2
   # Collect SNOMED metadata from the DB.
   local_snomed_info
   printf 'snomed version: %s (%s active concepts)\n' \
@@ -200,24 +217,16 @@ for op in "${OPS[@]}"; do
   "run_${op}"
 done
 
-# Render report.
+# Render once, so the file and stdout contain the same measurements.
 case "$BENCH_FORMAT" in
-  table) render_table "$BENCH_RESULTS_TSV" ;;
-  json)  render_json  "$BENCH_RESULTS_TSV" ;;
-  csv)   render_csv   "$BENCH_RESULTS_TSV" ;;
-  chart) render_chart "$BENCH_RESULTS_TSV" ;;
+  table|json|csv|chart) ;;
   *)     _die "unknown format: $BENCH_FORMAT (use table, json, csv, or chart)" ;;
 esac
-
-# Write to --output FILE if requested.
 if [[ -n "$BENCH_OUTPUT_FILE" ]]; then
-  case "$BENCH_FORMAT" in
-    table) render_table "$BENCH_RESULTS_TSV" > "$BENCH_OUTPUT_FILE" ;;
-    json)  render_json  "$BENCH_RESULTS_TSV" > "$BENCH_OUTPUT_FILE" ;;
-    csv)   render_csv   "$BENCH_RESULTS_TSV" > "$BENCH_OUTPUT_FILE" ;;
-    chart) render_chart "$BENCH_RESULTS_TSV" > "$BENCH_OUTPUT_FILE" ;;
-  esac
+  "render_$BENCH_FORMAT" "$BENCH_RESULTS_TSV" | tee -- "$BENCH_OUTPUT_FILE" || exit 1
   printf '\nwrote report to %s\n' "$BENCH_OUTPUT_FILE" >&2
+else
+  "render_$BENCH_FORMAT" "$BENCH_RESULTS_TSV" || exit 1
 fi
 
 # Write benchmarks file if requested.
@@ -236,8 +245,5 @@ if $BENCH_WRITE_BENCHMARKS; then
     _server_slug="local"
   fi
   _bench_outfile="${BENCH_DIR}/reports/${BENCH_DATETIME}-${_server_slug}.md"
-  render_markdown "$BENCH_RESULTS_TSV" "$_bench_outfile"
+  (set -C; render_markdown "$BENCH_RESULTS_TSV" "$_bench_outfile") || exit 1
 fi
-
-# Clean up temp files.
-rm -rf "$BENCH_TMPDIR"

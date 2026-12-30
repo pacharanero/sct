@@ -17,6 +17,8 @@ import re
 import sqlite3
 import tarfile
 
+from history.sqlite_paths import checked_database
+
 
 ARCHIVE_SHA = '9550e8cca393d18d5bbe92c3305a8e2e8d7bbfeb989bf36c34c0b7b3e6659193'
 KINDS = {'ConditionOnset': 'synthetic-condition', 'Procedure': 'synthetic-procedure'}
@@ -76,7 +78,8 @@ def main():
     prior = json.loads(args.guideline_report.read_text())
     if prior['corpus']['name'] != 'r62-guideline-derived' or len(prior['cases']) != 67:
         parser.error('expected a complete R62 guideline report')
-    with sqlite3.connect(args.db.resolve().as_uri() + '?mode=ro', uri=True) as db:
+    path = checked_database(args.db, [args.archive, args.guideline_report])
+    with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as db:
         groups = select(states(args.archive), db, prior['cases'])
     args.output_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     for kind, cases in groups.items():

@@ -252,6 +252,41 @@ fn output_boundaries_markdown_rejects_unsafe_ids_and_preserves_files() {
 }
 
 #[test]
+fn markdown_rejects_two_records_that_produce_the_same_filename() {
+    let (dir, input, _) = fixture();
+    let mut record = myocardial_infarction(&input);
+    record.hierarchy = "Clinical finding".into();
+    let first = serde_json::to_string(&record).unwrap();
+    record.hierarchy = "Clinical-finding".into();
+    record.preferred_term = "Second record".into();
+    let second = serde_json::to_string(&record).unwrap();
+    let stream = format!("{first}\n{second}\n");
+    std::fs::write(&input, &stream).unwrap();
+    for mode in [
+        markdown::OutputMode::Concept,
+        markdown::OutputMode::Hierarchy,
+    ] {
+        let output = dir.path().join(format!("{mode:?}"));
+        let path = match mode {
+            markdown::OutputMode::Concept => output.join("clinical-finding/22298006.md"),
+            markdown::OutputMode::Hierarchy => output.join("clinical-finding.md"),
+        };
+        let error = markdown::run(markdown::Args {
+            input: input.clone(),
+            output: Some(output),
+            mode,
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(!std::fs::read(path).unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), stream);
+    }
+}
+
+#[test]
 fn output_boundaries_markdown_keeps_display_values_in_their_sections() {
     let (dir, input, _) = fixture();
     let mut record = myocardial_infarction(&input);
