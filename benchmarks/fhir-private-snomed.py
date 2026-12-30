@@ -17,6 +17,8 @@ import tarfile
 import tempfile
 from urllib.request import build_opener, ProxyHandler, Request
 
+from history.sqlite_paths import checked_database
+
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / 'benchmarks/fixtures/fhir-validator-ci'
@@ -84,6 +86,7 @@ def main():
     db = args.db.resolve(strict=True)
     require(not os.getenv('CI') and not private.is_symlink() and db.is_relative_to(private),
             'Use an authorised workstation and a database under .private/')
+    checked_database(db, [args.binary, args.suite, *args.cache.iterdir()])
     with sqlite3.connect(db.as_uri() + '?mode=ro', uri=True) as conn:
         row = conn.execute("SELECT value FROM metadata WHERE key='release_id'").fetchone()
         require(row == (EDITION,), 'Wrong edition')

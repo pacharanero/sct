@@ -291,7 +291,7 @@ render_markdown() {
     printf '```text'
     render_table "$tsv"
     printf '\n```\n'
-  } > "$outfile"
+  } > "$outfile" || return 1
 
   printf 'wrote %s\n' "$outfile" >&2
 }

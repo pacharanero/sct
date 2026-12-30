@@ -3,7 +3,7 @@ target/
 python/target/
 python/.venv/
 python/.pytest_cache/
-python/**/__pycache__/
+__pycache__/
 python/dist/
 python/sct_py/*.so
 python/sct_py/*.pyd
@@ -13,6 +13,7 @@ python/sct_py/*.pyd
 *.parquet
 *.lance
 *.db
+*.db-journal
 *.db-shm
 *.db-wal
 *.arrow

@@ -22,6 +22,8 @@ import tempfile
 import time
 from urllib.parse import urlencode
 
+from sqlite_paths import checked_database
+
 
 ROOT = Path(__file__).resolve().parents[2]
 SYSTEM = 'http://snomed.info/sct'
@@ -39,7 +41,8 @@ def digest(path):
         return hashlib.file_digest(src, 'sha256').hexdigest()
 
 
-def dataset(db):
+def dataset(db, binaries=(), output=None):
+    db = checked_database(db, binaries, output)
     if Path(str(db) + '-wal').exists() and Path(str(db) + '-wal').stat().st_size:
         raise ValueError('Use a quiescent, checkpointed database copy')
     conn = sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)
@@ -150,7 +153,7 @@ def measure(args, work):
             raise ValueError('Supply the full Git commit of the unreleased build')
         binaries.append(Path(candidate).resolve(strict=True))
     db = args.db.resolve(strict=True) if args.db else synthetic(binaries[-1], work, env)
-    concepts, ids = dataset(db)
+    concepts, ids = dataset(db, binaries, args.out)
     sha = digest(db)
     cpu = platform.processor()
     if Path('/proc/cpuinfo').exists():

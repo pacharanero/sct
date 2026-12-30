@@ -16,7 +16,7 @@ local_time_lookup() {
   local code="$1"
   local sql="SELECT id, preferred_term, fsn, hierarchy
              FROM concepts WHERE id = '${code}' LIMIT 1"
-  time_cmd "$BENCH_RUNS" "$BENCH_WARMUP" sqlite3 "$BENCH_DB" "$sql"
+  time_cmd "$BENCH_RUNS" "$BENCH_WARMUP" sqlite3 -readonly "$BENCH_DB" "$sql"
 }
 
 # local_time_search TERM [LIMIT]
@@ -28,7 +28,7 @@ local_time_search() {
              FROM concepts_fts
              WHERE concepts_fts MATCH '${escaped_term}'
              LIMIT ${limit}"
-  time_cmd "$BENCH_RUNS" "$BENCH_WARMUP" sqlite3 "$BENCH_DB" "$sql"
+  time_cmd "$BENCH_RUNS" "$BENCH_WARMUP" sqlite3 -readonly "$BENCH_DB" "$sql"
 }
 
 # local_time_children PARENT_ID
@@ -38,7 +38,7 @@ local_time_children() {
              FROM concept_isa ci
              JOIN concepts c ON ci.child_id = c.id
              WHERE ci.parent_id = '${parent}'"
-  time_cmd "$BENCH_RUNS" "$BENCH_WARMUP" sqlite3 "$BENCH_DB" "$sql"
+  time_cmd "$BENCH_RUNS" "$BENCH_WARMUP" sqlite3 -readonly "$BENCH_DB" "$sql"
 }
 
 # local_time_ancestors CODE
@@ -56,7 +56,7 @@ local_time_ancestors() {
              SELECT c.id, c.preferred_term
              FROM concepts c
              WHERE c.id IN (SELECT id FROM anc)"
-  time_cmd "$BENCH_RUNS" "$BENCH_WARMUP" sqlite3 "$BENCH_DB" "$sql"
+  time_cmd "$BENCH_RUNS" "$BENCH_WARMUP" sqlite3 -readonly "$BENCH_DB" "$sql"
 }
 
 # local_time_subsumes CHILD_ID PARENT_ID
@@ -71,7 +71,7 @@ local_time_subsumes() {
              )
              SELECT CASE WHEN EXISTS(SELECT 1 FROM anc WHERE id='${parent}')
                     THEN 1 ELSE 0 END"
-  time_cmd "$BENCH_RUNS" "$BENCH_WARMUP" sqlite3 "$BENCH_DB" "$sql"
+  time_cmd "$BENCH_RUNS" "$BENCH_WARMUP" sqlite3 -readonly "$BENCH_DB" "$sql"
 }
 
 # local_time_bulk ID1 ID2 ...
@@ -83,7 +83,7 @@ local_time_bulk() {
   local sql="SELECT id, preferred_term, fsn
              FROM concepts
              WHERE id IN (${ids_csv})"
-  time_cmd "$BENCH_RUNS" "$BENCH_WARMUP" sqlite3 "$BENCH_DB" "$sql"
+  time_cmd "$BENCH_RUNS" "$BENCH_WARMUP" sqlite3 -readonly "$BENCH_DB" "$sql"
 }
 
 # local_concept_depth CODE
@@ -91,7 +91,7 @@ local_time_bulk() {
 # pre-computed hierarchy_path column - no recursive CTE needed.
 local_concept_depth() {
   local code="$1"
-  sqlite3 "$BENCH_DB" \
+  sqlite3 -readonly "$BENCH_DB" \
     "SELECT json_array_length(hierarchy_path) FROM concepts WHERE id='${code}'" \
     2>/dev/null
 }
@@ -99,9 +99,9 @@ local_concept_depth() {
 # local_snomed_info
 # Sets SNOMED_VERSION and SNOMED_CONCEPT_COUNT globals from the database.
 local_snomed_info() {
-  SNOMED_CONCEPT_COUNT=$(sqlite3 "$BENCH_DB" \
+  SNOMED_CONCEPT_COUNT=$(sqlite3 -readonly "$BENCH_DB" \
     "SELECT COUNT(*) FROM concepts WHERE active=1" 2>/dev/null || echo "?")
   # Derive version from the max effective_time stored in the DB
-  SNOMED_VERSION=$(sqlite3 "$BENCH_DB" \
+  SNOMED_VERSION=$(sqlite3 -readonly "$BENCH_DB" \
     "SELECT MAX(effective_time) FROM concepts" 2>/dev/null || echo "?")
 }

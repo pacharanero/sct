@@ -42,19 +42,17 @@ fi
 
 mkdir -p "$OUTPUT_DIR" "$DOWNLOAD_CACHE"
 OUTPUT_DIR=$(cd "$OUTPUT_DIR" && pwd)
+OUTPUT_DIR=$(mktemp -d "$OUTPUT_DIR/run-XXXXXXXX")
 DOWNLOAD_CACHE=$(cd "$DOWNLOAD_CACHE" && pwd)
-rm -rf "$OUTPUT_DIR/responses"
-rm -f "$OUTPUT_DIR/validator.log" "$OUTPUT_DIR/serve.log" \
-  "$OUTPUT_DIR/warnings.actual.tsv" "$OUTPUT_DIR/warnings.expected.tsv" \
-  "$OUTPUT_DIR/warnings.diff" "$OUTPUT_DIR/errors.actual.tsv" \
-  "$OUTPUT_DIR/downloads.tsv" "$OUTPUT_DIR/responses.tsv" \
-  "$OUTPUT_DIR/run-manifest.json"
-mkdir -p "$OUTPUT_DIR/responses"
+printf 'Validator evidence: %s\n' "$OUTPUT_DIR"
+mkdir "$OUTPUT_DIR/responses"
 
 tmp=$(mktemp -d)
 serve_pid=""
+partial=""
 cleanup() {
   [[ -n "$serve_pid" ]] && kill "$serve_pid" 2>/dev/null || true
+  [[ -z "$partial" ]] || rm -f "$partial"
   rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -82,20 +80,22 @@ while IFS=$'\t' read -r kind identifier filename url expected_sha; do
   }
 
   archive="$DOWNLOAD_CACHE/$filename"
-  if [[ ! -f "$archive" ]] || [[ "$(sha256 "$archive")" != "$expected_sha" ]]; then
-    rm -f "$archive.part"
-    curl --fail --location --silent --show-error "$url" --output "$archive.part"
-    actual_sha=$(sha256 "$archive.part")
+  if [[ ! -e "$archive" && ! -L "$archive" ]]; then
+    partial=$(mktemp "$DOWNLOAD_CACHE/.download-XXXXXXXX")
+    curl --fail --location --silent --show-error "$url" --output "$partial"
+    actual_sha=$(sha256 "$partial")
     [[ "$actual_sha" == "$expected_sha" ]] || {
       printf "error: checksum mismatch for '%s': expected %s, got %s\n" \
         "$identifier" "$expected_sha" "$actual_sha" >&2
       exit 1
     }
-    mv "$archive.part" "$archive"
+    ln "$partial" "$archive"
+    rm -f "$partial"
+    partial=""
   fi
   actual_sha=$(sha256 "$archive")
   [[ "$actual_sha" == "$expected_sha" ]] || {
-    printf "error: cached checksum mismatch for '%s'\n" "$identifier" >&2
+    printf "error: cached checksum mismatch for '%s'; check and move %s before retrying\n" "$identifier" "$archive" >&2
     exit 1
   }
 
@@ -176,7 +176,7 @@ if [[ ${1:-} == --tx-general ]]; then
   cases="$package_cache/$coordinate/package/tests/test-cases.json"
   [[ $(sha256 "$cases") == 74b6f00dc437d03012e4363950118ca9cff41a785d7f002272e4198aa935c887 ]] || exit 1
   jq -n --arg url "$base_url" '{servers:[{url:$url,type:"fhir",allowHttp:true,allowPrivateNetwork:true}]}' >"$tmp/settings.json"
-  tx=$(mktemp -d "$OUTPUT_DIR/run-XXXXXXXX")
+  tx="$OUTPUT_DIR"
   printf 'Official runner evidence: %s\n' "$tx"
   status=0
   java -Xmx2g -Duser.home="$tmp/home" -jar "$validator_jar" txTests \

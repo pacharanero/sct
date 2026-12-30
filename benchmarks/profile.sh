@@ -11,7 +11,7 @@
 #   benchmarks/profile.sh 'ecl expand <<404684003' --db snomed.db
 #   benchmarks/profile.sh 'lexical "myocardial infarction"' --db snomed.db
 #
-# It prefers a sampling flamegraph (perf + cargo-flamegraph -> clickable SVG) and
+# It prefers a sampling flamegraph (perf + flamegraph -> clickable SVG) and
 # falls back to valgrind/callgrind (deterministic instruction counts -> text
 # report + a .callgrind file you can open in kcachegrind). Neither needs the
 # other; callgrind works without perf permissions, which is why it is the
@@ -36,8 +36,9 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 done
 [[ -f "$db" ]] || { echo "error: database '$db' not found (pass --db PATH)"; exit 1; }
 
-out="benchmarks/profiles"
-mkdir -p "$out"
+mkdir -p benchmarks/profiles
+out=$(mktemp -d benchmarks/profiles/run-XXXXXXXX)
+printf 'Profile directory: %s\n' "$out"
 slug="$(printf '%s' "$query" | tr -cs 'A-Za-z0-9' '-' | sed 's/-*$//;s/^-*//')"
 
 echo "building sct (profile: profiling) ..."
@@ -50,11 +51,13 @@ cmd=($bin $query --db "$db")
 echo "profiling: ${cmd[*]}"
 
 paranoid="$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || echo 99)"
-if command -v cargo-flamegraph >/dev/null 2>&1 && command -v perf >/dev/null 2>&1 \
+if command -v flamegraph >/dev/null 2>&1 && command -v perf >/dev/null 2>&1 \
    && [[ "$paranoid" -le 1 ]]; then
   svg="$out/${slug}.svg"
   echo "sampling profiler: perf + flamegraph -> $svg"
-  CARGO_PROFILE=profiling flamegraph --profile profiling -o "$svg" -- "${cmd[@]:1}" >/dev/null
+  # The SVG flag alone leaves perf writing to ./perf.data and ./perf.data.old.
+  perf record -F 997 --call-graph dwarf,64000 -g -o "$out/perf.data" -- "${cmd[@]}" >/dev/null
+  flamegraph --perfdata "$out/perf.data" -o "$svg" >/dev/null
   echo "open $svg in a browser (click any frame to zoom)."
 elif command -v valgrind >/dev/null 2>&1; then
   cg="$out/${slug}.callgrind"
@@ -71,7 +74,7 @@ elif command -v valgrind >/dev/null 2>&1; then
     echo "raw profile: $cg (install kcachegrind to visualise)"
   fi
 else
-  echo "error: need either (perf + cargo-flamegraph, paranoid<=1) or valgrind." >&2
+  echo "error: need either (perf + flamegraph, paranoid<=1) or valgrind." >&2
   echo "  install: cargo install flamegraph  &&  sudo sysctl kernel.perf_event_paranoid=1" >&2
   echo "       or: your distro's valgrind package" >&2
   exit 1

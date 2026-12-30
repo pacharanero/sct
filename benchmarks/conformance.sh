@@ -59,6 +59,11 @@ done
 [[ -n "$SERVER" ]] || _die "--server is required"
 [[ -d "$FIXTURE_DIR" ]] || _die "fixture directory not found: $FIXTURE_DIR"
 [[ "$FORMAT" == "table" || "$FORMAT" == "jsonl" ]] || _die "--format must be table or jsonl"
+if [[ -n "$OUTPUT_FILE" ]]; then
+  for input in "$FIXTURE_DIR"/*.tsv "$BENCH_DIR/lib/fhir.sh" "${BASH_SOURCE[0]}"; do
+    [[ ! "$OUTPUT_FILE" -ef "$input" ]] || _die "output would overwrite $input"
+  done
+fi
 
 for cmd in curl jq awk; do
   command -v "$cmd" >/dev/null 2>&1 || _die "missing required tool: $cmd"
@@ -67,7 +72,7 @@ done
 # shellcheck source=lib/fhir.sh
 source "${BENCH_DIR}/lib/fhir.sh"
 
-TMPDIR=$(mktemp -d /tmp/sct_conformance_XXXXXX)
+TMPDIR=$(mktemp -d) || exit 1
 trap 'rm -rf "$TMPDIR"' EXIT
 RESULTS_JSONL="${TMPDIR}/results.jsonl"
 BODY_FILE="${TMPDIR}/body.json"
@@ -432,7 +437,7 @@ else
 fi
 
 if [[ -n "$OUTPUT_FILE" ]]; then
-  cp "$RESULTS_JSONL" "$OUTPUT_FILE"
+  cat "$RESULTS_JSONL" > "$OUTPUT_FILE" || exit 1
   if [[ "$FORMAT" == "table" ]]; then
     printf 'wrote JSONL results to %s\n' "$OUTPUT_FILE"
   else

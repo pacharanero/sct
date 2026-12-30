@@ -257,7 +257,8 @@ printf 'endpoint ok\n\n' >&2
 IFS=',' read -ra CONCS <<< "$LOAD_CONCURRENCIES"
 IFS=',' read -ra OPS   <<< "$LOAD_OPERATIONS"
 
-TMPDIR_LOAD=$(mktemp -d /tmp/load_XXXXXX)
+TMPDIR_LOAD=$(mktemp -d) || exit 1
+trap 'rm -rf "$TMPDIR_LOAD"' EXIT
 RESULTS_TSV="${TMPDIR_LOAD}/results.tsv"   # op conc rps p50 p95 p99 p999 errpct mem cpu
 : > "$RESULTS_TSV"
 PEAK_MEM=""
@@ -325,6 +326,7 @@ if $LOAD_WRITE_REPORT; then
   mkdir -p "${BENCH_DIR}/reports"
   slug=$(printf '%s' "$LOAD_URL" | sed 's|^[a-z]*://||' | tr -cs 'a-zA-Z0-9' '-' | sed 's/-$//')
   outfile="${BENCH_DIR}/reports/${LOAD_DATETIME}-loadtest-${slug}.md"
+  set -C # A timestamp collision must not replace an existing report or follow a link.
   {
     printf '# sct serve load test - %s\n\n' "$LOAD_DATE"
     printf -- '- target: `%s`\n- tool: `%s`, %s per level, warmup %s\n' \
@@ -346,8 +348,6 @@ if $LOAD_WRITE_REPORT; then
         }' "$RESULTS_TSV"
       printf '\n'
     done
-  } > "$outfile"
+  } > "$outfile" || exit 1
   printf 'wrote report to %s\n' "$outfile" >&2
 fi
-
-rm -rf "$TMPDIR_LOAD"
