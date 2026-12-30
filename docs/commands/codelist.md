@@ -119,7 +119,7 @@ sct codelist include codelists/diabetes.codelist type-2-diabetes --remove
 
 ### `sct codelist resolve <file>`
 
-Flatten a composed codelist into a standalone snapshot - every effective member written inline, `includes:` dropped. Writes to stdout by default, or to `--output <file>`.
+Flatten a composed codelist into a standalone snapshot - every effective member written inline, `includes:` dropped. Writes to stdout by default, or to `--output <file>`. The output may replace `<file>` itself, but not a codelist it includes.
 
 ```bash
 sct codelist resolve codelists/diabetes.codelist -o codelists/diabetes-flat.codelist
@@ -315,6 +315,8 @@ Every imported codelist starts at local version 1 with `status: draft`, `licence
 RF2 reference-set import is deliberately unavailable because valid RF2 identity and namespace handling remains undecided. See [issue #60](https://github.com/pacharanero/sct/issues/60) for the design questions, to add requirements, or to request that the feature be expedited.
 
 ### `sct codelist export <file> --format <fmt>`
+
+`--output` cannot be the codelist itself, a codelist it includes, or the database the export reads.
 
 ```bash
 sct codelist export codelists/asthma.codelist --format csv

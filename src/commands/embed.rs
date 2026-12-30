@@ -95,7 +95,7 @@ pub fn run(args: Args) -> Result<()> {
         args.output.as_deref(),
         &args.input,
         crate::paths::suffix::EMBEDDINGS,
-    );
+    )?;
 
     // Open input
     let input: Box<dyn std::io::Read> = if args.input.as_os_str() == "-" {

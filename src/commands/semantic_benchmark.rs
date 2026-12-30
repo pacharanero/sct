@@ -549,9 +549,6 @@ fn ensure_distinct_output(
     let Some(output) = output else {
         return Ok(());
     };
-    let Ok(output) = output.canonicalize() else {
-        return Ok(());
-    };
     for (kind, input) in [
         ("embeddings artefact", Some(embeddings)),
         ("corpus", corpus),
@@ -559,10 +556,7 @@ fn ensure_distinct_output(
         ("FST index", index),
     ] {
         if let Some(input) = input {
-            anyhow::ensure!(
-                input.canonicalize().ok().as_ref() != Some(&output),
-                "--output must not overwrite the semantic benchmark {kind}"
-            );
+            crate::commands::ensure_distinct_output(output, kind, input)?;
         }
     }
     Ok(())
@@ -1127,6 +1121,20 @@ cases:
             None,
         )
         .is_err());
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let link = dir.path().join("report.json");
+            std::fs::hard_link(corpus.path(), &link).unwrap();
+            assert!(ensure_distinct_output(
+                Some(&link),
+                embeddings.path(),
+                Some(corpus.path()),
+                None,
+                None,
+            )
+            .is_err());
+        }
     }
 
     #[test]

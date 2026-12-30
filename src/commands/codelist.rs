@@ -390,6 +390,31 @@ pub fn effective_members_of(
     )
 }
 
+/// Refuse an output that would replace a codelist `cl` includes, at any depth.
+/// Call after the members resolve, which proves the includes exist and do not
+/// form a cycle. URL includes are cached copies, so they are not followed.
+fn ensure_output_spares_includes(
+    output: &Path,
+    cl: &CodelistFile,
+    dir: &Path,
+    registry: &Path,
+) -> Result<()> {
+    for raw in cl.front_matter.includes.iter().flatten() {
+        let reference = parse_include_ref(raw);
+        if matches!(reference, IncludeRef::Url(_)) {
+            continue;
+        }
+        // Canonical, so a nested relative include resolves as it did for the
+        // members, from the real directory rather than a symlink's.
+        let path = std::fs::canonicalize(resolve_include_path(&reference, dir, registry)?)
+            .with_context(|| format!("resolving include {raw:?}"))?;
+        crate::commands::ensure_distinct_output(output, "included codelist", &path)?;
+        let child_dir = path.parent().unwrap_or(dir);
+        ensure_output_spares_includes(output, &read_codelist(&path)?, child_dir, registry)?;
+    }
+    Ok(())
+}
+
 /// Fetch a remote `.codelist` into the local cache and return its path. Uses the
 /// cached copy unless `refresh` is set or it is absent. The cache lives under
 /// `$SCT_DATA_HOME/cache/codelists/` keyed by a hash of the URL.
@@ -1910,10 +1935,13 @@ fn export_fhir_json(
 /// exact ECL expression via `sct ecl compress`'s heuristic (§7 slice 3 of
 /// `spec/commands/ecl-compress.md`). Always exact - literal residuals are
 /// appended for anything the subsumption heuristic cannot express cleanly.
-fn export_ecl(active: &[(&str, &str)], db: Option<&Path>) -> Result<String> {
+fn export_ecl(active: &[(&str, &str)], db: Option<&Path>, output: Option<&Path>) -> Result<String> {
     let db_path = crate::paths::resolve_db(db)
         .context("--format ecl needs a SNOMED CT database to resolve the concept hierarchy")?
         .path;
+    if let Some(output) = output {
+        crate::commands::ensure_distinct_output(output, "database", &db_path)?;
+    }
     let conn = open_db(&db_path)?;
     let _snapshot = crate::ecl::eval::ReadSnapshot::begin(&conn)?;
     let tct = crate::ecl::warn_if_tct_unusable(&conn, "codelist ECL export")?;
@@ -1941,6 +1969,12 @@ fn cmd_export(args: ExportArgs) -> Result<()> {
         .map(|m| (m.id.as_str(), m.term.as_str()))
         .collect();
 
+    if let Some(output) = &args.output {
+        crate::commands::ensure_distinct_output(output, "codelist", &args.file)?;
+        let dir = args.file.parent().unwrap_or(Path::new("."));
+        ensure_output_spares_includes(output, &cl, dir, &registry)?;
+    }
+
     let terminologies = args.include_maps;
     if !terminologies.is_empty() && args.format == "opencodelists-csv" {
         bail!("--include-maps is not supported for opencodelists-csv (fixed schema: code,term)");
@@ -1952,6 +1986,9 @@ fn cmd_export(args: ExportArgs) -> Result<()> {
         let db = crate::paths::resolve_db(args.db.as_deref())
             .context("--include-maps needs a SNOMED CT database to resolve crosswalks")?
             .path;
+        if let Some(output) = &args.output {
+            crate::commands::ensure_distinct_output(output, "database", &db)?;
+        }
         let conn = open_db(&db)?;
         let sctids: Vec<&str> = active.iter().map(|(id, _)| *id).collect();
         Some(lookup_crosswalks(&conn, &sctids, &terminologies)?)
@@ -1968,7 +2005,7 @@ fn cmd_export(args: ExportArgs) -> Result<()> {
         }
         "opencodelists-csv" => export_opencodelists_csv(&active),
         "fhir-json" => export_fhir_json(&cl.front_matter, &active, args.url.as_deref())?,
-        "ecl" => export_ecl(&active, args.db.as_deref())?,
+        "ecl" => export_ecl(&active, args.db.as_deref(), args.output.as_deref())?,
         "rf2" => bail!(
             "`rf2` export is not yet implemented.\n\
              Emitting a codelist as an RF2 Simple Reference Set needs a real SNOMED CT \
@@ -2063,6 +2100,11 @@ fn cmd_resolve(args: ResolveArgs) -> Result<()> {
     let registry = crate::paths::codelist_registry(args.codelists.as_deref());
     let members = effective_members_of(&cl, &args.file, &registry, args.refresh)?;
     let include_count = cl.front_matter.includes.as_ref().map_or(0, |v| v.len());
+    // Flattening a list in place is allowed; replacing one it includes is not.
+    if let Some(output) = &args.output {
+        let dir = args.file.parent().unwrap_or(Path::new("."));
+        ensure_output_spares_includes(output, &cl, dir, &registry)?;
+    }
 
     // Flatten into a standalone codelist: drop `includes`, inline every member.
     let mut fm = cl.front_matter;
@@ -3329,7 +3371,7 @@ misuse: Not for clinical decision support.
     fn export_ecl_round_trips_a_clean_subtree() {
         let (_dir, db_path) = ecl_export_fixture();
         let active = vec![("1", "root"), ("2", "a"), ("3", "b")];
-        let out = export_ecl(&active, Some(&db_path)).unwrap();
+        let out = export_ecl(&active, Some(&db_path), None).unwrap();
         assert_eq!(out, "<<1 MINUS <<4 MINUS <<5 MINUS <<6 MINUS <<7\n");
 
         // Re-expanding the emitted ECL against the same database must yield
@@ -3348,7 +3390,7 @@ misuse: Not for clinical decision support.
         // cannot be excluded (it would drop 7 too), so 3 must appear as a
         // literal `MINUS 3` residual and the result must stay exact.
         let active = vec![("1", "r"), ("2", "a"), ("4", "b"), ("5", "c"), ("7", "d")];
-        let out = export_ecl(&active, Some(&db_path)).unwrap();
+        let out = export_ecl(&active, Some(&db_path), None).unwrap();
         assert!(
             out.contains("MINUS 3"),
             "expected a literal residual: {out}"
@@ -3385,7 +3427,7 @@ misuse: Not for clinical decision support.
         }
         std::env::set_current_dir(cwd.path()).unwrap();
 
-        let result = export_ecl(&[("1", "root")], None);
+        let result = export_ecl(&[("1", "root")], None, None);
 
         std::env::set_current_dir(&saved_cwd).unwrap();
         unsafe {

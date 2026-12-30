@@ -81,7 +81,7 @@ pub fn run(args: Args) -> Result<()> {
         args.output.as_deref(),
         &args.input,
         crate::paths::suffix::DB,
-    );
+    )?;
 
     let (reader, pb) = crate::progress::ndjson_reader(&args.input)?;
 

@@ -166,6 +166,9 @@ pub fn run(args: Args) -> Result<()> {
     };
 
     if let Some(path) = &output_path {
+        for input in &args.rf2_dirs {
+            crate::commands::ensure_distinct_output(path, "RF2 archive", input)?;
+        }
         check_owl_destination(path)?;
     }
     // Stage OWL first. Only the file and manifest survive into the concept join.

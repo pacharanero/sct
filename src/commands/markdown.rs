@@ -69,7 +69,7 @@ pub fn run(args: Args) -> Result<()> {
         args.output.as_deref(),
         &args.input,
         crate::paths::suffix::MARKDOWN_DIR,
-    );
+    )?;
 
     // Updating selected files cannot remove concepts from an older export.
     // Refuse before reading input, rather than guessing which files we own.

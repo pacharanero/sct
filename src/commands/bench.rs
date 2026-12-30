@@ -271,6 +271,14 @@ fn run_performance(args: Args) -> Result<()> {
     // absent, unreadable, or paired with a different release is not fatal: the
     // FST cases report themselves as skipped, with the reason.
     let fst_file = crate::paths::find_fst_index(&db_dir).filter(|p| p.is_file());
+    // `--baseline` is allowed: it is read in full first, and replacing it with
+    // the new result keeps a rolling baseline.
+    if let Some(output) = &args.output {
+        crate::commands::ensure_distinct_output(output, "database", &db_path)?;
+        if let Some(index) = &fst_file {
+            crate::commands::ensure_distinct_output(output, "FST index", index)?;
+        }
+    }
     let mut fst_usable: Option<PathBuf> = None;
     let mut fst_skip_reason =
         "no FST index alongside this database (build one with `sct fst build`)".to_string();
