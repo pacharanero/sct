@@ -6,8 +6,8 @@
 mod child;
 
 use rmcp::model::{
-    object as arguments, CacheScope, CallToolRequestParams, ClientCapabilities, Implementation,
-    InitializeRequestParams, ProtocolVersion,
+    object as arguments, CacheScope, CallToolRequestParams, CallToolResult, ClientCapabilities,
+    Implementation, InitializeRequestParams, ProtocolVersion,
 };
 use rmcp::service::RunningService;
 use rmcp::{ClientHandler, ClientLifecycleMode, ClientServiceExt, RoleClient, ServiceExt};
@@ -108,6 +108,20 @@ async fn discover(
     (child, client)
 }
 
+// Keep stdin open while waiting for each reply. A handler that waits for
+// another read from the client must fail the test, including during setup.
+async fn call_tool(
+    client: &RunningService<RoleClient, ()>,
+    name: &'static str,
+    input: Value,
+) -> CallToolResult {
+    let request = CallToolRequestParams::new(name).with_arguments(arguments(input));
+    tokio::time::timeout(Duration::from_secs(10), client.call_tool(request))
+        .await
+        .unwrap_or_else(|_| panic!("no reply to {name}"))
+        .unwrap()
+}
+
 #[tokio::test]
 async fn current_discovery_lists_typed_tools_and_enforces_codelist_root() {
     let (_database_directory, db) = build_db();
@@ -184,39 +198,30 @@ async fn current_discovery_lists_typed_tools_and_enforces_codelist_root() {
     );
 
     let outside = codelists.path().parent().unwrap().join("outside.codelist");
-    let escaped = client
-        .call_tool(
-            CallToolRequestParams::new("codelist_new").with_arguments(arguments(json!({
-                "file": "../outside.codelist",
-                "title": "Outside"
-            }))),
-        )
-        .await
-        .unwrap();
+    let escaped = call_tool(
+        &client,
+        "codelist_new",
+        json!({ "file": "../outside.codelist", "title": "Outside" }),
+    )
+    .await;
     assert_eq!(escaped.is_error, Some(true));
     assert!(!outside.exists());
 
-    let created = client
-        .call_tool(
-            CallToolRequestParams::new("codelist_new").with_arguments(arguments(json!({
-                "file": "nested/diabetes.codelist",
-                "title": "Diabetes"
-            }))),
-        )
-        .await
-        .unwrap();
+    let created = call_tool(
+        &client,
+        "codelist_new",
+        json!({ "file": "nested/diabetes.codelist", "title": "Diabetes" }),
+    )
+    .await;
     assert_eq!(created.is_error, Some(false));
     assert!(codelists.path().join("nested/diabetes.codelist").is_file());
 
-    let added = client
-        .call_tool(
-            CallToolRequestParams::new("codelist_add").with_arguments(arguments(json!({
-                "file": "nested/diabetes.codelist",
-                "sctids": ["46635009", "46635009"]
-            }))),
-        )
-        .await
-        .unwrap();
+    let added = call_tool(
+        &client,
+        "codelist_add",
+        json!({ "file": "nested/diabetes.codelist", "sctids": ["46635009", "46635009"] }),
+    )
+    .await;
     assert_eq!(
         added.structured_content.as_ref().unwrap()["data"]["added"],
         1
@@ -228,6 +233,49 @@ async fn current_discovery_lists_typed_tools_and_enforces_codelist_root() {
         .is_err());
     client.close().await.unwrap();
     assert!(child.wait().await.unwrap().success());
+}
+
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn codelist_edits_refuse_a_hard_link_to_redirected_mcp_input() {
+    let (_database_directory, db) = build_db();
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("requests.jsonl");
+    let target = root.path().join("alias.codelist");
+    let request = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" }
+            },
+            "name": "codelist_add",
+            "arguments": { "file": "alias.codelist", "sctids": ["22298006"] }
+        }
+    });
+    let before = format!("{request}\n");
+    std::fs::write(&input, &before).unwrap();
+    std::fs::hard_link(&input, &target).unwrap();
+
+    let mut command = tokio_mcp_command(&db, root.path());
+    command
+        .kill_on_drop(true)
+        .stdin(std::fs::File::open(&input).unwrap());
+    let output = tokio::time::timeout(Duration::from_secs(10), command.output())
+        .await
+        .expect("no reply to redirected codelist_add")
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result = &reply["result"];
+    assert_eq!(result["isError"], true, "{reply}");
+    assert!(result["structuredContent"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("would overwrite the stdin file"));
+    assert_eq!(std::fs::read_to_string(input).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(target).unwrap(), before);
 }
 
 fn assert_has_id(rows: &Value, id: &str) {
@@ -273,11 +321,7 @@ async fn every_tool_leaves_a_delete_mode_database_unchanged() {
             .remove(tool)
             .unwrap_or_else(|| panic!("missing or repeated tool: {tool}"));
         let codelists_before = Snapshot::capture(codelists.path());
-        let request = CallToolRequestParams::new(tool).with_arguments(arguments(input));
-        let result = tokio::time::timeout(Duration::from_secs(10), client.call_tool(request))
-            .await
-            .unwrap_or_else(|_| panic!("no reply to {tool}"))
-            .unwrap();
+        let result = call_tool(&client, tool, input).await;
         assert_eq!(result.is_error, Some(false), "{tool}: {result:?}");
         baseline.assert_unchanged(tool);
         if read_only {
@@ -519,24 +563,19 @@ async fn concurrent_codelist_mutations_do_not_lose_updates() {
     let codelists = tempfile::tempdir().unwrap();
     let (mut child, mut client) = discover(&db, codelists.path()).await;
 
-    client
-        .call_tool(
-            CallToolRequestParams::new("codelist_new").with_arguments(arguments(json!({
-                "file": "concurrent.codelist",
-                "title": "Concurrent mutations"
-            }))),
-        )
-        .await
-        .unwrap();
-    let added = client
-        .call_tool(
-            CallToolRequestParams::new("codelist_add").with_arguments(arguments(json!({
-                "file": "concurrent.codelist",
-                "sctids": SCTIDS
-            }))),
-        )
-        .await
-        .unwrap();
+    let created = call_tool(
+        &client,
+        "codelist_new",
+        json!({ "file": "concurrent.codelist", "title": "Concurrent mutations" }),
+    )
+    .await;
+    assert_eq!(created.is_error, Some(false));
+    let added = call_tool(
+        &client,
+        "codelist_add",
+        json!({ "file": "concurrent.codelist", "sctids": SCTIDS }),
+    )
+    .await;
     assert_eq!(
         added.structured_content.as_ref().unwrap()["data"]["added"],
         SCTIDS.len()
@@ -562,14 +601,12 @@ async fn concurrent_codelist_mutations_do_not_lose_updates() {
         assert_eq!(result.is_error, Some(false));
     }
 
-    let read = client
-        .call_tool(
-            CallToolRequestParams::new("codelist_read").with_arguments(arguments(json!({
-                "file": "concurrent.codelist"
-            }))),
-        )
-        .await
-        .unwrap();
+    let read = call_tool(
+        &client,
+        "codelist_read",
+        json!({ "file": "concurrent.codelist" }),
+    )
+    .await;
     let data = &read.structured_content.as_ref().unwrap()["data"];
     assert_eq!(data["active_concepts"].as_array().unwrap().len(), 0);
     assert_eq!(

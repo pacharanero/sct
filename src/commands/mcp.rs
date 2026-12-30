@@ -60,7 +60,7 @@ use crate::commands::codelist::{
     lookup_hierarchy_and_children, read_codelist, today, write_codelist, CodelistFile, ConceptLine,
     FrontMatter, Warning,
 };
-use crate::commands::semantic;
+use crate::commands::{output_path::StdinFile, semantic};
 use crate::provenance::{self, Provenance};
 
 #[derive(Parser, Debug)]
@@ -103,7 +103,8 @@ struct SemanticConfig {
 
 pub fn run(args: Args) -> Result<()> {
     let db = crate::paths::resolve_db(args.db.as_deref())?.path;
-    super::output_path::check_db_stdin(&db)?;
+    let stdin = StdinFile::capture()?;
+    stdin.check_database(&db)?;
     if let Some(embeddings) = &args.embeddings {
         super::output_path::check_db_input(&db, "embeddings artefact", embeddings)?;
     }
@@ -130,6 +131,7 @@ pub fn run(args: Args) -> Result<()> {
     };
 
     let mut codelist_root = CodelistRoot::new(&args.codelist_root)?;
+    codelist_root.stdin = Some(stdin);
     codelist_root.db = Some(db);
     codelist_root.embeddings = semantic_cfg.as_ref().map(|cfg| cfg.embeddings.clone());
 
@@ -586,6 +588,7 @@ where
 #[derive(Debug)]
 struct CodelistRoot {
     root: PathBuf,
+    stdin: Option<StdinFile>,
     db: Option<PathBuf>,
     embeddings: Option<PathBuf>,
 }
@@ -601,6 +604,7 @@ impl CodelistRoot {
         );
         Ok(Self {
             root,
+            stdin: None,
             db: None,
             embeddings: None,
         })
@@ -2074,7 +2078,11 @@ fn cl_path(args: &Value, root: &CodelistRoot) -> Result<PathBuf> {
 fn editable_list(args: &Value, root: &CodelistRoot) -> Result<PathBuf> {
     let path = cl_path(args, root)?;
     super::output_path::check_config(&path)?;
-    super::output_path::check_stdin(&path)?;
+    // The transport may already be reading the next request while the
+    // client waits for this reply. Only consult the identity from startup.
+    if let Some(stdin) = &root.stdin {
+        stdin.check(&path)?;
+    }
     if let Some(db) = &root.db {
         super::output_path::check_database(&path, db)?;
     }

@@ -83,25 +83,53 @@ pub(super) fn check_planned(output: &Path, kind: &str, input: &Path) -> Result<(
     Ok(())
 }
 
-/// `-` names the input stream, not a file called `-` in the working directory.
-pub(super) fn check_stdin(output: &Path) -> Result<()> {
-    #[cfg(any(unix, windows))]
-    if let Some(id) = file_id(output)? {
+/// Capture before starting a concurrent reader. On Windows, querying a
+/// synchronous pipe's file information can wait for a pending read to finish.
+#[derive(Debug)]
+pub(super) struct StdinFile(Option<FileId>);
+
+impl StdinFile {
+    pub(super) fn capture() -> Result<Self> {
         #[cfg(unix)]
-        let stdin_id = {
+        let id = {
             use std::os::fd::AsFd;
             let file = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
-            unix_id(&file.metadata()?)
+            let metadata = file.metadata()?;
+            metadata.is_file().then(|| unix_id(&metadata))
         };
+        // same-file borrows the open handle and caches the volume and file
+        // index. Handles without file information never match a disk file.
         #[cfg(windows)]
-        let stdin_id = same_file::Handle::stdin()?;
-        ensure!(
-            id != stdin_id,
-            "output {} would overwrite the stdin file; choose a different output path",
-            single_line(&output.to_string_lossy())
-        );
+        let id = Some(same_file::Handle::stdin()?);
+        #[cfg(not(any(unix, windows)))]
+        let id = None;
+        Ok(Self(id))
     }
-    Ok(())
+
+    pub(super) fn check(&self, output: &Path) -> Result<()> {
+        if let Some(id) = &self.0 {
+            ensure!(
+                file_id(output)?.as_ref() != Some(id),
+                "output {} would overwrite the stdin file; choose a different output path",
+                single_line(&output.to_string_lossy())
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_database(&self, db: &Path) -> Result<()> {
+        if !is_memory(db) {
+            for path in journal_paths(&destination(db)?) {
+                self.check(&path)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `-` names the input stream, not a file called `-` in the working directory.
+pub(super) fn check_stdin(output: &Path) -> Result<()> {
+    StdinFile::capture()?.check(output)
 }
 
 /// The concept stream and its companions form one canonical input, even for
@@ -160,13 +188,7 @@ pub(super) fn check_db_input(db: &Path, kind: &str, input: &Path) -> Result<()> 
 }
 
 pub(super) fn check_db_stdin(db: &Path) -> Result<()> {
-    if is_memory(db) {
-        return Ok(());
-    }
-    for path in journal_paths(&destination(db)?) {
-        check_stdin(&path)?;
-    }
-    Ok(())
+    StdinFile::capture()?.check_database(db)
 }
 
 pub(super) fn check_db_config(db: &Path) -> Result<()> {
