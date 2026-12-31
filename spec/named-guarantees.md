@@ -95,7 +95,9 @@ MCP exposes lookup/search/hierarchy/refset/map and codelist tools, not generic E
 
 Judgement: **partial**.
 
-- **Gap - advertised argument matrix.** There is no table-driven test over every command's actual Clap surface proving that unknown arguments and invalid values, including each command's advertised format values, fail with a usage error. Not every command supports the shared text/JSON/YAML `OutputFormat`, and command-specific CSV/TSV/IDs modes must be tested only where advertised.
+- **Advertised arguments (`R99`).** `every_leaf_refuses_unadvertised_arguments_and_values` in `src/main.rs` walks the compiled Clap tree. Each leaf must refuse an unknown option, and each option with fixed values must refuse an unlisted one with exit code 2. Every listed value and alias must still parse. An option named `--format`, `--from` or `--to` must declare its values, so it cannot fall back to free text.
+    - `codelist_import_refuses_an_unknown_format_without_fetching_the_source` checks that a bad `--from` is refused before a URL is contacted. `fixed_choices_keep_their_aliases_case_rules_and_rf2_explanation` covers the import, export and map choices through the real binary.
+    - `codelist export --include-maps` stays open to any terminology, because the database decides which maps exist. Unknown names warn and leave an empty column. `--model` is checked by the command that uses it and exits 1. Positional values and formats that parse but do not apply to the selected mode are not covered.
 - **Gap - cross-surface semantic parity.** Shared capabilities need representative refusal tests through each adapter that actually exposes them: SDK, CLI, FHIR, MCP, Python, GUI, or TUI. This is capability-driven, not a Cartesian product over nonexistent operations.
 - **Gap - GUI/TUI controls.** Existing GUI boundary tests cover output encoding; unsupported user-input behaviour is not yet inventoried against the planned GUI/TUI controls.
 
@@ -179,7 +181,7 @@ Judgement: **partial**.
 
 ## Suggested sequence for the rest of `R99`
 
-1. Test refusal of unsupported inputs and outputs on each adapter and across each command's advertised formats.
+1. Test refusal of unsupported inputs and outputs on each adapter. Cover each command's advertised formats beyond argument parsing.
 2. Test for unintended outbound connections from native SQLite/FST/SDK queries and check the inventory of explicit network clients.
 3. Keep Parquet/Markdown identity decisions under `R98` until their carriage contract is specified.
 4. Test terminal width, redirected output, progress reporting and unexpected filesystem writes across representative commands.

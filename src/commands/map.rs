@@ -14,6 +14,7 @@
 //! stderr. See `docs/commands/map.md`.
 
 use anyhow::{bail, Context, Result};
+use clap::builder::PossibleValuesParser;
 use clap::{Parser, ValueEnum};
 use rusqlite::Connection;
 use std::io::{IsTerminal, Write};
@@ -43,11 +44,11 @@ pub struct Args {
     pub code: Option<String>,
 
     /// Source terminology: snomed (default) | read2 | ctv3 | icd10 | opcs4 | icdo.
-    #[arg(long, default_value = "snomed")]
+    #[arg(long, default_value = "snomed", ignore_case = true, value_parser = PossibleValuesParser::new(SYSTEMS))]
     pub from: String,
 
     /// Target terminology. Omit to show equivalents in every other terminology.
-    #[arg(long)]
+    #[arg(long, ignore_case = true, value_parser = PossibleValuesParser::new(SYSTEMS))]
     pub to: Option<String>,
 
     /// Read codes from this file (leading token per line) instead of stdin.

@@ -17,6 +17,7 @@
 //!   sct codelist export codelists/asthma-diagnosis.codelist --format csv
 
 use anyhow::{bail, Context, Result};
+use clap::builder::{PossibleValue, PossibleValuesParser};
 use clap::{Parser, Subcommand};
 use indexmap::IndexMap;
 use rusqlite::{params, Connection};
@@ -200,7 +201,7 @@ pub struct ExportArgs {
     /// (a FHIR R4 ValueSet resource), or ecl (a compact ECL expression that
     /// exactly reproduces the active members, via `sct ecl compress`; needs
     /// a database - see `--db`). RF2 is deferred; see issue #60.
-    #[arg(long, default_value = "csv")]
+    #[arg(long, default_value = "csv", value_parser = export_formats())]
     pub format: String,
     /// Write to file instead of stdout.
     #[arg(long, short, value_parser = crate::paths::tilde_pathbuf)]
@@ -225,6 +226,32 @@ pub struct ExportArgs {
     /// Registry directory bare-id `includes:` entries resolve against.
     #[arg(long, value_parser = crate::paths::tilde_pathbuf)]
     pub codelists: Option<PathBuf>,
+}
+
+/// Keep `rf2` parseable but hidden, so it reaches the explanation of why it is
+/// deferred instead of a list of alternatives.
+fn deferred_rf2() -> PossibleValue {
+    PossibleValue::new("rf2").hide(true)
+}
+
+fn export_formats() -> PossibleValuesParser {
+    PossibleValuesParser::new([
+        PossibleValue::new("csv"),
+        PossibleValue::new("opencodelists-csv"),
+        PossibleValue::new("markdown"),
+        PossibleValue::new("fhir-json"),
+        PossibleValue::new("ecl"),
+        deferred_rf2(),
+    ])
+}
+
+fn import_formats() -> PossibleValuesParser {
+    PossibleValuesParser::new([
+        PossibleValue::new("csv"),
+        PossibleValue::new("opencodelists-csv").alias("opencodelists"),
+        PossibleValue::new("fhir-json").alias("fhir"),
+        deferred_rf2(),
+    ])
 }
 
 impl ExportArgs {
@@ -285,8 +312,9 @@ pub struct ImportArgs {
     /// Path for the new .codelist file (must not already exist).
     #[arg(value_parser = crate::paths::tilde_pathbuf)]
     pub file: PathBuf,
-    /// Source type: csv, opencodelists-csv (or opencodelists), fhir-json, or rf2.
-    #[arg(long)]
+    /// Source type: csv, opencodelists-csv (or opencodelists), or fhir-json
+    /// (or fhir), in any case. RF2 is deferred; see issue #60.
+    #[arg(long, ignore_case = true, value_parser = import_formats())]
     pub from: String,
     /// URL or file path of the source. Use `-` to read from stdin.
     pub source: String,

@@ -237,10 +237,16 @@ mod tests {
             let flags: Vec<_> = command
                 .get_arguments()
                 .filter(|a| a.is_required_set())
-                .filter_map(|a| a.get_long().map(|name| format!("--{name}")))
+                .filter_map(|a| {
+                    let value = a.get_possible_values().first().map(|v| v.get_name().into());
+                    Some((
+                        format!("--{}", a.get_long()?),
+                        value.unwrap_or_else(|| "sample".to_string()),
+                    ))
+                })
                 .collect();
-            for flag in &flags {
-                args.extend([flag, "sample"]);
+            for (flag, value) in &flags {
+                args.extend([flag.as_str(), value]);
             }
             for _ in command.get_positionals().filter(|a| a.is_required_set()) {
                 args.push(if path == &["info"] {
@@ -252,6 +258,76 @@ mod tests {
             check(&args, expected);
         }
         visit(&Cli::command(), &mut Vec::new());
+    }
+
+    /// Walk the compiled feature set, so a new command or option joins this
+    /// check without being listed here.
+    #[test]
+    fn every_leaf_refuses_unadvertised_arguments_and_values() {
+        use clap::error::ErrorKind::{self, *};
+
+        fn parse(path: &[&str], extra: &[&str]) -> Option<ErrorKind> {
+            let args = ["sct"].iter().chain(path).chain(extra);
+            Cli::try_parse_from(args).err().map(|error| {
+                if matches!(error.kind(), UnknownArgument | InvalidValue) {
+                    assert_eq!(error.exit_code(), 2, "sct {path:?} {extra:?}");
+                }
+                error.kind()
+            })
+        }
+
+        fn visit<'a>(command: &'a clap::Command, path: &mut Vec<&'a str>, checked: &mut usize) {
+            for child in command.get_subcommands() {
+                path.push(child.get_name());
+                visit(child, path, checked);
+                path.pop();
+            }
+            // A group that needs a subcommand has no options of its own to test.
+            if command.is_subcommand_required_set() {
+                return;
+            }
+            assert_eq!(
+                parse(path, &["--not-an-option"]),
+                Some(UnknownArgument),
+                "sct {path:?}"
+            );
+            for arg in command.get_arguments() {
+                if !arg.get_action().takes_values() {
+                    continue;
+                }
+                let values = arg.get_possible_values();
+                let Some(long) = arg.get_long() else {
+                    continue;
+                };
+                // A choice held as free text would escape the checks below.
+                assert!(
+                    !values.is_empty() || !matches!(long, "format" | "from" | "to"),
+                    "sct {path:?} --{long} does not declare its values"
+                );
+                if values.is_empty() {
+                    continue;
+                }
+                let flag = format!("--{long}");
+                assert_eq!(
+                    parse(path, &[&flag, "not-a-value"]),
+                    Some(InvalidValue),
+                    "sct {path:?} {flag}"
+                );
+                for name in values.iter().flat_map(|v| v.get_name_and_aliases()) {
+                    // Another required argument may be missing, but the value is fine.
+                    let error = parse(path, &[&flag, name]);
+                    assert!(
+                        matches!(error, None | Some(MissingRequiredArgument)),
+                        "sct {path:?} {flag} {name}: {error:?}"
+                    );
+                }
+                *checked += 1;
+            }
+        }
+
+        let mut checked = 0;
+        visit(&Cli::command(), &mut Vec::new(), &mut checked);
+        assert!(checked >= 20, "only {checked} options with fixed values");
     }
 
     #[test]

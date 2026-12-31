@@ -148,6 +148,96 @@ fn unknown_subcommand_is_arg_error() {
         );
 }
 
+/// An unsupported source type must be refused before its source is opened.
+#[test]
+fn codelist_import_refuses_an_unknown_format_without_fetching_the_source() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/list.csv", listener.local_addr().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("new.codelist");
+    sct()
+        .args(["codelist", "import"])
+        .arg(&target)
+        .args(["--from", "xml", &url])
+        .timeout(std::time::Duration::from_secs(20))
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr(predicate::str::contains(
+            "[possible values: csv, opencodelists-csv, fhir-json]",
+        ));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "the source was contacted"
+    );
+    assert!(!target.exists());
+}
+
+#[test]
+fn fixed_choices_keep_their_aliases_case_rules_and_rf2_explanation() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = build_db(dir.path());
+    let source = dir.path().join("source.csv");
+    std::fs::write(&source, "code,term\n22298006,Myocardial infarction\n").unwrap();
+    let list = dir.path().join("mi.codelist");
+    sct()
+        .args(["codelist", "import"])
+        .arg(&list)
+        .args(["--from", "OpenCodelists"])
+        .arg(&source)
+        .assert()
+        .success();
+
+    let export = |format: &str| {
+        let mut command = sct();
+        command
+            .args(["codelist", "export"])
+            .arg(&list)
+            .args(["--format", format]);
+        command.assert()
+    };
+    export("csv")
+        .success()
+        .stdout("sctid,preferred_term\n22298006,Myocardial infarction\n");
+    export("xml")
+        .code(2)
+        .stdout("")
+        .stderr(predicate::str::contains(
+            "[possible values: csv, opencodelists-csv, markdown, fhir-json, ecl]",
+        ));
+    export("rf2")
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains("issues/60"));
+    sct()
+        .args(["codelist", "import"])
+        .arg(dir.path().join("rf2.codelist"))
+        .args(["--from", "rf2", "-"])
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains("issues/60"));
+
+    let map = |to: &str| {
+        let mut command = sct();
+        command
+            .args(["map", "22298006", "--from", "SNOMED", "--to", to, "--db"])
+            .arg(&db);
+        command.assert()
+    };
+    let lower = map("ctv3").success().get_output().stdout.clone();
+    assert!(!lower.is_empty());
+    map("CTV3").success().stdout(lower);
+    map("loinc")
+        .code(2)
+        .stdout("")
+        .stderr(predicate::str::contains(
+            "[possible values: snomed, read2, ctv3, icd10, opcs4, icdo]",
+        ));
+}
+
 #[test]
 fn missing_required_argument_is_arg_error() {
     // `sct info` requires a <FILE> positional; clap rejects with exit code 2.
