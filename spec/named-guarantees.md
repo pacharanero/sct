@@ -95,7 +95,10 @@ MCP exposes lookup/search/hierarchy/refset/map and codelist tools, not generic E
 
 Judgement: **partial**.
 
-- **Gap - advertised argument matrix.** There is no table-driven test over every command's actual Clap surface proving that unknown arguments and invalid values, including each command's advertised format values, fail with a usage error. Not every command supports the shared text/JSON/YAML `OutputFormat`, and command-specific CSV/TSV/IDs modes must be tested only where advertised.
+- **Advertised arguments (`R99`).** `commands_reject_unknown_options_and_enforce_declared_choices` in [`src/main.rs`](../src/main.rs) walks every runnable command in the compiled Clap tree, including commands with optional subcommands. It supplies the other required arguments and checks that an unknown option and an unlisted value for each fixed-choice long option give usage errors (exit 2). Each declared value and alias must parse successfully. `--format`, `--from` and `--to` must declare their choices.
+    - `refused_codelist_formats_leave_urls_and_caches_alone` uses a loopback listener to check an unknown import format and the deferred RF2 import and export paths. RF2 still exits 1 with the explanation in [issue #60](https://github.com/pacharanero/sct/issues/60). `direct_callers_get_format_errors_before_source_errors` covers Rust callers that bypass Clap.
+    - `codelist_formats_preserve_import_aliases_and_case_rules` checks a CSV and FHIR round trip. `map_accepts_mixed_case_and_rejects_unknown_systems_before_opening_the_database` checks the `map`, `transcode` and `crosswalk` commands against the synthetic CTV3 map for 22298006.
+    - `codelist export --include-maps` accepts names from the database. Missing maps produce a warning and an empty column for a non-empty list. Embedding commands check `--model` at runtime. The command-tree test does not cover positional values or formats that parse but do not apply to the selected mode.
 - **Gap - cross-surface semantic parity.** Shared capabilities need representative refusal tests through each adapter that actually exposes them: SDK, CLI, FHIR, MCP, Python, GUI, or TUI. This is capability-driven, not a Cartesian product over nonexistent operations.
 - **Gap - GUI/TUI controls.** Existing GUI boundary tests cover output encoding; unsupported user-input behaviour is not yet inventoried against the planned GUI/TUI controls.
 
@@ -179,7 +182,7 @@ Judgement: **partial**.
 
 ## Suggested sequence for the rest of `R99`
 
-1. Test refusal of unsupported inputs and outputs on each adapter and across each command's advertised formats.
+1. Test refusal of unsupported inputs and outputs on each adapter. Cover each command's advertised formats beyond argument parsing.
 2. Test for unintended outbound connections from native SQLite/FST/SDK queries and check the inventory of explicit network clients.
 3. Keep Parquet/Markdown identity decisions under `R98` until their carriage contract is specified.
 4. Test terminal width, redirected output, progress reporting and unexpected filesystem writes across representative commands.

@@ -6,7 +6,9 @@
 //! Opening an output truncates it, so without a check these commands exit 0
 //! having destroyed the canonical NDJSON, the database or a curated codelist.
 
-use super::{bench, build_db, build_db_from, build_fst_from, build_ndjson, build_ndjson_with, sct};
+use super::{
+    bench, build_db, build_db_from, build_fst_from, build_ndjson, build_ndjson_with, codelist, sct,
+};
 use predicates::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,26 +62,6 @@ fn refuses_to_replace(protected: &Path, kind: &str, args: &[&str]) {
             );
         }
     }
-}
-
-fn codelist(dir: &Path, id: &str, includes: &[&str], body: &str) -> PathBuf {
-    let includes = if includes.is_empty() {
-        String::new()
-    } else {
-        format!("includes: [{}]\n", includes.join(", "))
-    };
-    let path = dir.join(format!("{id}.codelist"));
-    fs::write(
-        &path,
-        format!(
-            "---\nid: {id}\ntitle: {id}\ndescription: Test\nterminology: SNOMED CT\n\
-             created: '2026-01-01'\nupdated: '2026-01-01'\nversion: 1\nstatus: draft\n\
-             licence: CC-BY-4.0\ncopyright: Test\nappropriate_use: Testing\nmisuse: None\n\
-             {includes}---\n\n{body}\n"
-        ),
-    )
-    .unwrap();
-    path
 }
 
 #[test]

@@ -30,10 +30,12 @@ sct map [CODE] [--from SYS] [--to SYS] [--input FILE]
 
 ## Options
 
+`--from` and `--to` accept the same terminology names and ignore case. An unknown name exits with code 2 before `sct` opens the database or reads any codes.
+
 | Argument / Flag | Default | Description |
 |---|---|---|
 | `[CODE]` | *(stdin)* | A single code to map. Omit (or pass `-`) to read codes from stdin; one code (leading token) per line. |
-| `--from <SYS>` | `snomed` | Source terminology: `snomed` \| `read2` \| `ctv3` \| `icd10` \| `opcs4`. |
+| `--from <SYS>` | `snomed` | Source terminology: `snomed` \| `read2` \| `ctv3` \| `icd10` \| `opcs4` \| `icdo`. |
 | `--to <SYS>` | *(all)* | Target terminology. **Omit to show equivalents in every other terminology.** |
 | `--input <FILE>` | - | Read codes from a file instead of stdin (leading token per line; `#` comments ignored). |
 | `--forward-history` | off | Forward inactive SNOMED pivots to their replacement(s) (needs a database built with `--refsets all`). |

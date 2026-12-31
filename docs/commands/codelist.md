@@ -288,6 +288,8 @@ Reports added, removed, moved-to-excluded, and preferred-term-changed concepts.
 
 Create a new draft codelist from an exported CSV or an extensional FHIR R4 ValueSet. The source can be a local file, an `http(s)` URL, or `-` for stdin. Import never overwrites an existing target file.
 
+`--from` ignores case and surrounding whitespace. An unknown format exits with code 2 before `sct` reads the source or contacts its URL.
+
 ```bash
 # sct's own CSV schema
 sct codelist import codelists/asthma.codelist --from csv asthma.csv
@@ -316,6 +318,8 @@ Every imported codelist starts at local version 1 with `status: draft`, `licence
 RF2 reference-set import is deliberately unavailable because valid RF2 identity and namespace handling remains undecided. See [issue #60](https://github.com/pacharanero/sct/issues/60) for the design questions, to add requirements, or to request that the feature be expedited.
 
 ### `sct codelist export <file> --format <fmt>`
+
+`--format` defaults to `csv` and is case-sensitive. An unknown format exits with code 2. Both unknown formats and the deferred `rf2` format fail before `sct` opens the list or fetches any includes.
 
 `--output` cannot replace the source codelist, an included list or a database supplied with `--db` or discovered for the export. Both `export` and `resolve` protect nested includes, including locally cached URL references.
 

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `sct map` - cross-terminology mapping between SNOMED CT, Read v2, CTV3,
-//! ICD-10, and OPCS-4. Unifies the former `crosswalk` (show all equivalents of
+//! ICD-10, OPCS-4 and ICD-O. Unifies the former `crosswalk` (show all equivalents of
 //! one code) and `transcode` (map a stream of codes to one target terminology),
 //! which remain as command aliases.
 //!
@@ -42,12 +42,12 @@ pub struct Args {
     /// means stdin.
     pub code: Option<String>,
 
-    /// Source terminology: snomed (default) | read2 | ctv3 | icd10 | opcs4 | icdo.
-    #[arg(long, default_value = "snomed")]
+    /// Source terminology (case-insensitive).
+    #[arg(long, default_value = "snomed", ignore_case = true, value_parser = SYSTEMS)]
     pub from: String,
 
-    /// Target terminology. Omit to show equivalents in every other terminology.
-    #[arg(long)]
+    /// Target terminology (case-insensitive). Omit to show all equivalents.
+    #[arg(long, ignore_case = true, value_parser = SYSTEMS)]
     pub to: Option<String>,
 
     /// Read codes from this file (leading token per line) instead of stdin.
@@ -74,16 +74,8 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> Result<()> {
-    let from = args.from.to_lowercase();
-    validate_system(&from)?;
-    let to = match &args.to {
-        Some(t) => {
-            let t = t.to_lowercase();
-            validate_system(&t)?;
-            Some(t)
-        }
-        None => None,
-    };
+    let from: Terminology = args.from.parse()?;
+    let to: Option<Terminology> = args.to.as_deref().map(str::parse).transpose()?;
 
     let format = if args.json {
         eprintln!("warning: --json is deprecated; use --format json");
@@ -107,9 +99,9 @@ pub fn run(args: Args) -> Result<()> {
         crate::provenance::require_history_evidence(conn, "--forward-history")?;
     }
     let has_crossmaps = crate::provenance::classification_maps_loaded(conn);
-    if let Some(to) = &to {
+    if let Some(to) = to {
         // An explicit conversion to/from a classification needs the maps present.
-        if (is_classification(&from) || is_classification(to)) && !has_crossmaps {
+        if (is_classification(from.as_str()) || is_classification(to.as_str())) && !has_crossmaps {
             bail!(
                 "this database has no ICD-10/OPCS-4 maps. Rebuild with \
                  `sct ndjson --rf2 <release> --refsets all` then `sct sqlite`."
@@ -129,27 +121,17 @@ pub fn run(args: Args) -> Result<()> {
     }
 
     let mut out = std::io::stdout().lock();
-    match &to {
+    match to {
         Some(to) => render_conversion(
             &mut out,
             conn,
-            &from,
+            from,
             to,
             &inputs,
             args.forward_history,
             format,
         )?,
-        None => render_equivalents(&mut out, conn, &from, &inputs, format)?,
-    }
-    Ok(())
-}
-
-fn validate_system(s: &str) -> Result<()> {
-    if !SYSTEMS.contains(&s) {
-        bail!(
-            "unknown terminology {s:?}; expected one of {}",
-            SYSTEMS.join(", ")
-        );
+        None => render_equivalents(&mut out, conn, from.as_str(), &inputs, format)?,
     }
     Ok(())
 }
@@ -180,21 +162,19 @@ fn gather_inputs(args: &Args) -> Result<Vec<String>> {
 fn render_conversion(
     out: &mut impl Write,
     conn: &Connection,
-    from: &str,
-    to: &str,
+    from: Terminology,
+    to: Terminology,
     inputs: &[String],
     forward_history: bool,
     format: MapFormat,
 ) -> Result<()> {
-    let source: Terminology = from.parse()?;
-    let target: Terminology = to.parse()?;
     if matches!(format, MapFormat::Tsv | MapFormat::Csv) {
         let sep = separator(format);
         writeln!(out, "input{sep}target{sep}snomed{sep}display")?;
     }
     let mut matched = 0usize;
     for code in inputs {
-        let rows = crate::sdk::query_map(conn, source, code, target, forward_history)?;
+        let rows = crate::sdk::query_map(conn, from, code, to, forward_history)?;
         if !rows.is_empty() {
             matched += 1;
         }
@@ -401,6 +381,13 @@ mod tests {
     use rusqlite::Connection;
 
     #[test]
+    fn advertised_map_systems_round_trip_through_the_sdk() {
+        for system in SYSTEMS {
+            assert_eq!(system.parse::<Terminology>().unwrap().as_str(), system);
+        }
+    }
+
+    #[test]
     fn equivalents_cells_cannot_turn_one_code_into_two() {
         let conn = fixture();
         conn.execute(
@@ -466,7 +453,16 @@ mod tests {
 
     fn render_conv(conn: &Connection, from: &str, to: &str, code: &str, f: MapFormat) -> String {
         let mut buf = Vec::new();
-        render_conversion(&mut buf, conn, from, to, &[code.to_string()], false, f).unwrap();
+        render_conversion(
+            &mut buf,
+            conn,
+            from.parse().unwrap(),
+            to.parse().unwrap(),
+            &[code.to_string()],
+            false,
+            f,
+        )
+        .unwrap();
         String::from_utf8(buf).unwrap()
     }
 
@@ -499,8 +495,11 @@ mod tests {
         let tsv = render_conv(&conn, "snomed", "icd10", "22298006", MapFormat::Tsv);
         assert!(tsv.starts_with("input\ttarget\tsnomed\tdisplay"));
         assert!(tsv.contains("22298006\tI21.9\t22298006\tMyocardial infarction"));
-        let json = render_conv(&conn, "snomed", "icd10", "22298006", MapFormat::Json);
-        assert!(json.contains("\"target\":\"I21.9\""));
+        let json = render_conv(&conn, "SNOMED", "Icd10", "22298006", MapFormat::Json);
+        let row: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(row["from"], "snomed");
+        assert_eq!(row["to"], "icd10");
+        assert_eq!(row["target"], "I21.9");
     }
 
     #[test]
