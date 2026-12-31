@@ -3,7 +3,7 @@
 
 //! `sct codelist` - Build, validate, and manage clinical code lists.
 //!
-//! Also accessible as `sct refset` and `sct valueset`.
+//! Also accessible as `sct valueset`.
 //!
 //! `.codelist` files are plain UTF-8 with YAML front-matter and a concept list body.
 //! They are designed to live in version control and be reviewed like source code.
@@ -17,13 +17,14 @@
 //!   sct codelist export codelists/asthma-diagnosis.codelist --format csv
 
 use anyhow::{bail, Context, Result};
-use clap::builder::{PossibleValue, PossibleValuesParser};
-use clap::{Parser, Subcommand};
+use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
+use clap::{Parser, Subcommand, ValueEnum};
 use indexmap::IndexMap;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
@@ -197,11 +198,10 @@ pub struct ExportArgs {
     /// Path to the .codelist file.
     #[arg(value_parser = crate::paths::tilde_pathbuf)]
     pub file: PathBuf,
-    /// Output format: csv (default), opencodelists-csv, markdown, fhir-json
-    /// (a FHIR R4 ValueSet resource), or ecl (a compact ECL expression that
-    /// exactly reproduces the active members, via `sct ecl compress`; needs
-    /// a database - see `--db`). RF2 is deferred; see issue #60.
-    #[arg(long, default_value = "csv", value_parser = export_formats())]
+    /// Output format. `fhir-json` produces a FHIR R4 ValueSet. `ecl` needs a
+    /// database and produces an exact expression for the active members.
+    /// RF2 is deferred; see issue #60.
+    #[arg(long, default_value = "csv", value_parser = formats::<ExportFormat>())]
     pub format: String,
     /// Write to file instead of stdout.
     #[arg(long, short, value_parser = crate::paths::tilde_pathbuf)]
@@ -212,15 +212,13 @@ pub struct ExportArgs {
     /// `opencodelists_url` is used if present; otherwise `url` is omitted.
     #[arg(long)]
     pub url: Option<String>,
-    /// Comma-separated list of crosswalk terminologies to append as extra columns:
-    /// `ctv3`, `read2` (any DB), and `icd10`, `opcs4` (need `sct ndjson --refsets all`).
-    /// Requires `--db`. Multiple codes per SCTID in one terminology are joined with
-    /// `|`. Not supported for `opencodelists-csv`.
+    /// Append crosswalk columns to CSV or Markdown, e.g. `ctv3,read2,icdo`.
+    /// Available maps depend on the database. `icd10` and `opcs4` need
+    /// `sct ndjson --refsets all`. Multiple codes in one cell are joined with `|`.
     #[arg(long, value_delimiter = ',')]
     pub include_maps: Vec<String>,
-    /// SNOMED CT SQLite database (required when `--include-maps` is set;
-    /// used to resolve the concept hierarchy for `--format ecl`, falling
-    /// back to standard discovery when omitted - `docs/path-resolution.md`).
+    /// SNOMED CT SQLite database for `--include-maps` or `--format ecl`.
+    /// Uses standard discovery when omitted (see `docs/path-resolution.md`).
     #[arg(long, value_parser = crate::paths::tilde_pathbuf)]
     pub db: Option<PathBuf>,
     /// Registry directory bare-id `includes:` entries resolve against.
@@ -228,30 +226,56 @@ pub struct ExportArgs {
     pub codelists: Option<PathBuf>,
 }
 
-/// Keep `rf2` parseable but hidden, so it reaches the explanation of why it is
-/// deferred instead of a list of alternatives.
-fn deferred_rf2() -> PossibleValue {
-    PossibleValue::new("rf2").hide(true)
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum ExportFormat {
+    Csv,
+    OpencodelistsCsv,
+    Markdown,
+    FhirJson,
+    Ecl,
 }
 
-fn export_formats() -> PossibleValuesParser {
-    PossibleValuesParser::new([
-        PossibleValue::new("csv"),
-        PossibleValue::new("opencodelists-csv"),
-        PossibleValue::new("markdown"),
-        PossibleValue::new("fhir-json"),
-        PossibleValue::new("ecl"),
-        deferred_rf2(),
-    ])
+#[derive(Clone, Copy, ValueEnum)]
+enum ImportFormat {
+    Csv,
+    #[value(alias = "opencodelists")]
+    OpencodelistsCsv,
+    #[value(alias = "fhir")]
+    FhirJson,
 }
 
-fn import_formats() -> PossibleValuesParser {
-    PossibleValuesParser::new([
-        PossibleValue::new("csv"),
-        PossibleValue::new("opencodelists-csv").alias("opencodelists"),
-        PossibleValue::new("fhir-json").alias("fhir"),
-        deferred_rf2(),
-    ])
+// The public argument fields remain strings. Derive Clap's choices from
+// the same enums the handlers match, including the import-only aliases.
+fn formats<F: ValueEnum>() -> PossibleValuesParser {
+    let supported = F::value_variants().iter().filter_map(F::to_possible_value);
+    // Let the handler explain the deferred RF2 design without advertising it.
+    PossibleValuesParser::new(supported.chain([PossibleValue::new("rf2").hide(true)]))
+}
+
+/// Import has always trimmed quoted values. Delegate validation and the
+/// choices shown in help and completions to Clap.
+#[derive(Clone)]
+struct Trimmed(PossibleValuesParser);
+
+impl TypedValueParser for Trimmed {
+    type Value = String;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<String, clap::Error> {
+        let trimmed = value
+            .to_str()
+            .map(|s| OsStr::new(s.trim()))
+            .unwrap_or(value);
+        self.0.parse_ref(cmd, arg, trimmed)
+    }
+
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
+        self.0.possible_values()
+    }
 }
 
 impl ExportArgs {
@@ -312,9 +336,9 @@ pub struct ImportArgs {
     /// Path for the new .codelist file (must not already exist).
     #[arg(value_parser = crate::paths::tilde_pathbuf)]
     pub file: PathBuf,
-    /// Source type: csv, opencodelists-csv (or opencodelists), or fhir-json
-    /// (or fhir), in any case. RF2 is deferred; see issue #60.
-    #[arg(long, ignore_case = true, value_parser = import_formats())]
+    /// Source format (case-insensitive). `opencodelists` and `fhir` are
+    /// aliases for `opencodelists-csv` and `fhir-json`. RF2 is deferred; see issue #60.
+    #[arg(long, ignore_case = true, value_parser = Trimmed(formats::<ImportFormat>()))]
     pub from: String,
     /// URL or file path of the source. Use `-` to read from stdin.
     pub source: String,
@@ -1152,6 +1176,14 @@ struct ImportPayload {
 }
 
 fn cmd_import(args: ImportArgs) -> Result<()> {
+    let name = args.from.trim().to_ascii_lowercase();
+    if name == "rf2" {
+        bail!(
+            "`rf2` codelist import is not implemented. RF2 reference sets need namespace, refsetId, moduleId, and member-identity decisions that are still open. See https://github.com/pacharanero/sct/issues/60 to follow the design or request that it be expedited. Supported today: csv, opencodelists-csv, fhir-json."
+        );
+    }
+    let format = ImportFormat::from_str(&name, false)
+        .map_err(|_| anyhow::anyhow!("unsupported import format: {name:?}"))?;
     if args.file.exists() {
         bail!(
             "{} already exists; import creates a new codelist and will not overwrite it",
@@ -1159,26 +1191,14 @@ fn cmd_import(args: ImportArgs) -> Result<()> {
         );
     }
 
-    let format = args.from.trim().to_ascii_lowercase();
-    if format == "rf2" {
-        bail!(
-            "`rf2` codelist import is not implemented. RF2 reference sets need namespace, refsetId, moduleId, and member-identity decisions that are still open. See https://github.com/pacharanero/sct/issues/60 to follow the design or request that it be expedited. Supported today: csv, opencodelists-csv, fhir-json."
-        );
-    }
-
     let source_text = read_import_source(&args.source)?;
-    let payload = match format.as_str() {
-        "csv" => parse_import_csv(&source_text, "sctid", "preferred_term")?,
-        "opencodelists" | "opencodelists-csv" => {
-            parse_import_csv(&source_text, "code", "term")?
-        }
-        "fhir" | "fhir-json" => parse_import_fhir(&source_text)?,
-        other => bail!(
-            "unsupported import format: {other}\nSupported: csv, opencodelists-csv, fhir-json. RF2 is deferred; see https://github.com/pacharanero/sct/issues/60"
-        ),
+    let payload = match format {
+        ImportFormat::Csv => parse_import_csv(&source_text, "sctid", "preferred_term")?,
+        ImportFormat::OpencodelistsCsv => parse_import_csv(&source_text, "code", "term")?,
+        ImportFormat::FhirJson => parse_import_fhir(&source_text)?,
     };
 
-    let codelist = build_imported_codelist(&args.file, &args.source, &format, payload)?;
+    let codelist = build_imported_codelist(&args.file, &args.source, &name, payload)?;
     if let Some(parent) = args.file.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating directory {}", parent.display()))?;
@@ -2094,16 +2114,30 @@ fn export_ecl(active: &[(&str, &str)], conn: &Connection) -> Result<String> {
 }
 
 fn cmd_export(args: ExportArgs) -> Result<()> {
+    // Resolving members can fetch URL includes and populate the local cache.
+    if args.format == "rf2" {
+        bail!(
+            "`rf2` export is not yet implemented.\n\
+             Emitting a codelist as an RF2 Simple Reference Set needs a real SNOMED CT \
+             namespace - a refsetId and moduleId (and member row UUIDs) that a codelist \
+             does not carry - so it cannot be produced correctly without that input. \
+             See https://github.com/pacharanero/sct/issues/60 to follow the design or \
+             request that it be expedited. Use `--format fhir-json` for a portable, \
+             standards-based export today."
+        );
+    }
+    let format = ExportFormat::from_str(&args.format, false)
+        .map_err(|_| anyhow::anyhow!("unsupported export format: {:?}", args.format))?;
     let terminologies = &args.include_maps;
-    if !terminologies.is_empty() && args.format == "opencodelists-csv" {
+    if !terminologies.is_empty() && format == ExportFormat::OpencodelistsCsv {
         bail!("--include-maps is not supported for opencodelists-csv (fixed schema: code,term)");
     }
-    if !terminologies.is_empty() && matches!(args.format.as_str(), "fhir-json" | "rf2" | "ecl") {
+    if !terminologies.is_empty() && !matches!(format, ExportFormat::Csv | ExportFormat::Markdown) {
         bail!("--include-maps is only supported for the csv and markdown formats");
     }
 
     let db = if args.needs_database() {
-        let reason = if args.format == "ecl" {
+        let reason = if format == ExportFormat::Ecl {
             "--format ecl needs a SNOMED CT database to resolve the concept hierarchy"
         } else {
             "--include-maps needs a SNOMED CT database to resolve crosswalks"
@@ -2149,31 +2183,17 @@ fn cmd_export(args: ExportArgs) -> Result<()> {
         Some(lookup_crosswalks(&conn, &sctids, terminologies)?)
     };
 
-    let output = match args.format.as_str() {
-        "csv" => export_csv_with_maps(&active, terminologies, maps.as_ref()),
-        "markdown" => {
+    let output = match format {
+        ExportFormat::Csv => export_csv_with_maps(&active, terminologies, maps.as_ref()),
+        ExportFormat::Markdown => {
             export_markdown_with_maps(&cl.front_matter, &active, terminologies, maps.as_ref())
         }
-        "opencodelists-csv" => export_opencodelists_csv(&active),
-        "fhir-json" => export_fhir_json(&cl.front_matter, &active, args.url.as_deref())?,
-        "ecl" => {
+        ExportFormat::OpencodelistsCsv => export_opencodelists_csv(&active),
+        ExportFormat::FhirJson => export_fhir_json(&cl.front_matter, &active, args.url.as_deref())?,
+        ExportFormat::Ecl => {
             let conn = connect()?;
             export_ecl(&active, &conn)?
         }
-        "rf2" => bail!(
-            "`rf2` export is not yet implemented.\n\
-             Emitting a codelist as an RF2 Simple Reference Set needs a real SNOMED CT \
-             namespace - a refsetId and moduleId (and member row UUIDs) that a codelist \
-             does not carry - so it cannot be produced correctly without that input. \
-             See https://github.com/pacharanero/sct/issues/60 to follow the design or \
-             request that it be expedited. Use `--format fhir-json` for a portable, \
-             standards-based export today."
-        ),
-        other => bail!(
-            "unsupported export format: {other}\n\
-             Supported: csv, opencodelists-csv, markdown, fhir-json, ecl (RF2 is deferred; \
-             see https://github.com/pacharanero/sct/issues/60)."
-        ),
     };
 
     match args.output {
@@ -2982,6 +3002,34 @@ misuse: Not for clinical decision support.
                 .find(|line| line.sctid() == Some("999")),
             Some(ConceptLine::Excluded { .. })
         ));
+    }
+
+    #[test]
+    fn direct_callers_get_format_errors_before_source_errors() {
+        // Rust callers can construct the public arguments without using Clap.
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.codelist");
+        let import = Verb::Import(ImportArgs {
+            file: dir.path().join("new.codelist"),
+            from: "xml".into(),
+            source: missing.to_str().unwrap().into(),
+        });
+        let export = Verb::Export(ExportArgs {
+            file: missing,
+            format: "xml".into(),
+            output: None,
+            url: None,
+            include_maps: Vec::new(),
+            db: None,
+            codelists: None,
+        });
+        for (command, message) in [
+            (import, "unsupported import format"),
+            (export, "unsupported export format"),
+        ] {
+            let error = run(Args { command }).unwrap_err();
+            assert!(error.to_string().contains(message), "{error:#}");
+        }
     }
 
     #[test]

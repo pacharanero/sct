@@ -201,13 +201,56 @@ mod tests {
     use super::*;
     use commands::dispatch::DatabaseAccess::{self, *};
 
-    fn check(args: &[&str], expected: DatabaseAccess) {
-        let cli = Cli::try_parse_from(std::iter::once("sct").chain(args.iter().copied()))
-            .unwrap_or_else(|error| panic!("sct {}: {error}", args.join(" ")));
+    /// Include commands like `bench` that can run with or without a subcommand.
+    fn for_each_command(test: fn(&clap::Command, &[&str])) {
+        fn visit<'a>(
+            command: &'a clap::Command,
+            path: &mut Vec<&'a str>,
+            test: fn(&clap::Command, &[&str]),
+        ) {
+            if !command.is_subcommand_required_set() {
+                test(command, path);
+            }
+            for child in command.get_subcommands() {
+                path.push(child.get_name());
+                visit(child, path, test);
+                path.pop();
+            }
+        }
+        visit(&Cli::command(), &mut Vec::new(), test);
+    }
+
+    /// Supply all required arguments except the option the test will set.
+    fn minimal_args(command: &clap::Command, path: &[&str], omit: Option<&str>) -> Vec<String> {
+        let mut args = vec!["sct".to_owned()];
+        args.extend(path.iter().map(|s| s.to_string()));
+        for arg in command.get_arguments().filter(|a| a.is_required_set()) {
+            if let Some(long) = arg.get_long() {
+                if Some(long) == omit {
+                    continue;
+                }
+                let values = arg.get_possible_values();
+                let value = values.first().map_or("sample", |v| v.get_name());
+                args.push(format!("--{long}={value}"));
+            } else if arg.is_positional() {
+                let value = if path == ["info"] {
+                    "sample.ndjson"
+                } else {
+                    "22298006"
+                };
+                args.push(value.to_owned());
+            }
+        }
+        args
+    }
+
+    fn check_database_access(args: &[String], expected: DatabaseAccess) {
+        let cli =
+            Cli::try_parse_from(args).unwrap_or_else(|error| panic!("{}: {error}", args.join(" ")));
         assert_eq!(
             dispatch(cli.command).database,
             expected,
-            "sct {}",
+            "{}",
             args.join(" ")
         );
     }
@@ -216,89 +259,53 @@ mod tests {
     /// explicitly reviewed here; a new writer must never pass by default.
     #[test]
     fn every_leaf_declares_its_database_access() {
-        fn visit<'a>(command: &'a clap::Command, path: &mut Vec<&'a str>) {
-            if command.has_subcommands() {
-                for child in command.get_subcommands() {
-                    path.push(child.get_name());
-                    visit(child, path);
-                    path.pop();
-                }
-                return;
-            }
+        for_each_command(|command, path| {
             let has_db = command.get_arguments().any(|a| a.get_long() == Some("db"));
-            let expected = match path.as_slice() {
+            let expected = match path {
                 ["sqlite"] | ["tct"] | ["read2", "import"] => Write,
                 ["size"] => PromptToWrite,
                 ["bench", "semantic"] | ["codelist", "export"] => NoDatabase,
                 _ if has_db => ReadOnly,
                 _ => NoDatabase,
             };
-            let mut args = path.clone();
-            let flags: Vec<_> = command
-                .get_arguments()
-                .filter(|a| a.is_required_set())
-                .filter_map(|a| {
-                    let value = a.get_possible_values().first().map(|v| v.get_name().into());
-                    Some((
-                        format!("--{}", a.get_long()?),
-                        value.unwrap_or_else(|| "sample".to_string()),
-                    ))
-                })
-                .collect();
-            for (flag, value) in &flags {
-                args.extend([flag.as_str(), value]);
-            }
-            for _ in command.get_positionals().filter(|a| a.is_required_set()) {
-                args.push(if path == &["info"] {
-                    "sample.ndjson"
-                } else {
-                    "22298006"
-                });
-            }
-            check(&args, expected);
-        }
-        visit(&Cli::command(), &mut Vec::new());
+            check_database_access(&minimal_args(command, path, None), expected);
+        });
     }
 
     /// Walk the compiled feature set, so a new command or option joins this
     /// check without being listed here.
     #[test]
-    fn every_leaf_refuses_unadvertised_arguments_and_values() {
-        use clap::error::ErrorKind::{self, *};
+    fn commands_reject_unknown_options_and_enforce_declared_choices() {
+        use clap::error::ErrorKind;
 
-        fn parse(path: &[&str], extra: &[&str]) -> Option<ErrorKind> {
-            let args = ["sct"].iter().chain(path).chain(extra);
-            Cli::try_parse_from(args).err().map(|error| {
-                if matches!(error.kind(), UnknownArgument | InvalidValue) {
-                    assert_eq!(error.exit_code(), 2, "sct {path:?} {extra:?}");
-                }
-                error.kind()
-            })
+        fn parse(args: &[String], extra: &[&str]) -> Result<Cli, clap::Error> {
+            Cli::try_parse_from(args.iter().map(String::as_str).chain(extra.iter().copied()))
         }
 
-        fn visit<'a>(command: &'a clap::Command, path: &mut Vec<&'a str>, checked: &mut usize) {
-            for child in command.get_subcommands() {
-                path.push(child.get_name());
-                visit(child, path, checked);
-                path.pop();
-            }
-            // A group that needs a subcommand has no options of its own to test.
-            if command.is_subcommand_required_set() {
-                return;
-            }
-            assert_eq!(
-                parse(path, &["--not-an-option"]),
-                Some(UnknownArgument),
-                "sct {path:?}"
+        fn refuse(args: &[String], extra: &[&str], expected: ErrorKind) {
+            let error = parse(args, extra)
+                .err()
+                .unwrap_or_else(|| panic!("accepted {args:?} {extra:?}"));
+            assert_eq!(error.kind(), expected, "{args:?} {extra:?}: {error}");
+            assert_eq!(error.exit_code(), 2, "{args:?} {extra:?}");
+        }
+
+        for_each_command(|command, path| {
+            refuse(
+                &minimal_args(command, path, None),
+                &["--not-an-option"],
+                ErrorKind::UnknownArgument,
             );
             for arg in command.get_arguments() {
+                let Some(long) = arg.get_long() else {
+                    continue;
+                };
+                // Clap also exposes a boolean parser for switches such as
+                // --include-inactive, which take no argument on the CLI.
                 if !arg.get_action().takes_values() {
                     continue;
                 }
                 let values = arg.get_possible_values();
-                let Some(long) = arg.get_long() else {
-                    continue;
-                };
                 // A choice held as free text would escape the checks below.
                 assert!(
                     !values.is_empty() || !matches!(long, "format" | "from" | "to"),
@@ -307,27 +314,15 @@ mod tests {
                 if values.is_empty() {
                     continue;
                 }
+                let args = minimal_args(command, path, Some(long));
                 let flag = format!("--{long}");
-                assert_eq!(
-                    parse(path, &[&flag, "not-a-value"]),
-                    Some(InvalidValue),
-                    "sct {path:?} {flag}"
-                );
+                refuse(&args, &[&flag, "not-a-value"], ErrorKind::InvalidValue);
                 for name in values.iter().flat_map(|v| v.get_name_and_aliases()) {
-                    // Another required argument may be missing, but the value is fine.
-                    let error = parse(path, &[&flag, name]);
-                    assert!(
-                        matches!(error, None | Some(MissingRequiredArgument)),
-                        "sct {path:?} {flag} {name}: {error:?}"
-                    );
+                    parse(&args, &[&flag, name])
+                        .unwrap_or_else(|error| panic!("{args:?} {flag} {name}: {error}"));
                 }
-                *checked += 1;
             }
-        }
-
-        let mut checked = 0;
-        visit(&Cli::command(), &mut Vec::new(), &mut checked);
-        assert!(checked >= 20, "only {checked} options with fixed values");
+        });
     }
 
     #[test]
@@ -354,7 +349,11 @@ mod tests {
             ("valueset export list --format ecl", ReadOnly),
             ("search hybrid example --dense-weight 0", ReadOnly),
         ] {
-            check(&args.split_whitespace().collect::<Vec<_>>(), expected);
+            let args: Vec<_> = format!("sct {args}")
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect();
+            check_database_access(&args, expected);
         }
     }
 }

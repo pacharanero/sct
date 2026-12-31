@@ -100,6 +100,26 @@ fn build_fst_from(ndjson: &Path) -> PathBuf {
     index
 }
 
+fn codelist(dir: &Path, id: &str, includes: &[&str], body: &str) -> PathBuf {
+    let includes = if includes.is_empty() {
+        String::new()
+    } else {
+        format!("includes: [{}]\n", includes.join(", "))
+    };
+    let path = dir.join(format!("{id}.codelist"));
+    std::fs::write(
+        &path,
+        format!(
+            "---\nid: {id}\ntitle: {id}\ndescription: Test\nterminology: SNOMED CT\n\
+             created: '2026-01-01'\nupdated: '2026-01-01'\nversion: 1\nstatus: draft\n\
+             licence: CC-BY-4.0\ncopyright: Test\nappropriate_use: Testing\nmisuse: None\n\
+             {includes}---\n\n{body}\n"
+        ),
+    )
+    .unwrap();
+    path
+}
+
 // --- clap-level contracts ---------------------------------------------------
 
 #[test]
@@ -148,45 +168,66 @@ fn unknown_subcommand_is_arg_error() {
         );
 }
 
-/// An unsupported source type must be refused before its source is opened.
+/// An unsupported format must not fetch the source or any of its includes.
 #[test]
-fn codelist_import_refuses_an_unknown_format_without_fetching_the_source() {
+fn refused_codelist_formats_leave_urls_and_caches_alone() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    let url = format!("http://{}/list.csv", listener.local_addr().unwrap());
+    let url = format!("http://{}/list.codelist", listener.local_addr().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("new.codelist");
+    let data = dir.path().join("data");
     sct()
+        .env("SCT_DATA_HOME", &data)
         .args(["codelist", "import"])
         .arg(&target)
         .args(["--from", "xml", &url])
-        .timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(5))
         .assert()
         .code(2)
         .stdout("")
         .stderr(predicate::str::contains(
             "[possible values: csv, opencodelists-csv, fhir-json]",
         ));
+    assert!(!target.exists());
+
+    let parent = codelist(dir.path(), "parent", &[&url], "");
+    let before = std::fs::read(&parent).unwrap();
+    // RF2 has a dedicated explanation, even with an existing import target
+    // or a source that would ordinarily require a network request.
+    for (verb, options) in [
+        ("import", &["--from", "RF2", url.as_str()][..]),
+        ("export", &["--format", "rf2"][..]),
+    ] {
+        sct()
+            .env("SCT_DATA_HOME", &data)
+            .args(["codelist", verb])
+            .arg(&parent)
+            .args(options)
+            .timeout(std::time::Duration::from_secs(5))
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::contains("issues/60"));
+    }
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock,
         "the source was contacted"
     );
-    assert!(!target.exists());
+    assert!(!data.join("cache").exists());
+    assert_eq!(std::fs::read(parent).unwrap(), before);
 }
 
 #[test]
-fn fixed_choices_keep_their_aliases_case_rules_and_rf2_explanation() {
+fn codelist_formats_preserve_import_aliases_and_case_rules() {
     let dir = tempfile::tempdir().unwrap();
-    let db = build_db(dir.path());
-    let source = dir.path().join("source.csv");
-    std::fs::write(&source, "code,term\n22298006,Myocardial infarction\n").unwrap();
     let list = dir.path().join("mi.codelist");
     sct()
         .args(["codelist", "import"])
         .arg(&list)
-        .args(["--from", "OpenCodelists"])
-        .arg(&source)
+        .args(["--from", " OpenCodelists ", "-"])
+        .write_stdin("code,term\n22298006,Myocardial infarction\n")
         .assert()
         .success();
 
@@ -201,41 +242,56 @@ fn fixed_choices_keep_their_aliases_case_rules_and_rf2_explanation() {
     export("csv")
         .success()
         .stdout("sctid,preferred_term\n22298006,Myocardial infarction\n");
-    export("xml")
+    export("CSV")
         .code(2)
         .stdout("")
         .stderr(predicate::str::contains(
             "[possible values: csv, opencodelists-csv, markdown, fhir-json, ecl]",
         ));
-    export("rf2")
-        .code(1)
-        .stdout("")
-        .stderr(predicate::str::contains("issues/60"));
-    sct()
-        .args(["codelist", "import"])
-        .arg(dir.path().join("rf2.codelist"))
-        .args(["--from", "rf2", "-"])
-        .assert()
-        .code(1)
-        .stdout("")
-        .stderr(predicate::str::contains("issues/60"));
 
-    let map = |to: &str| {
-        let mut command = sct();
-        command
-            .args(["map", "22298006", "--from", "SNOMED", "--to", to, "--db"])
-            .arg(&db);
-        command.assert()
-    };
-    let lower = map("ctv3").success().get_output().stdout.clone();
-    assert!(!lower.is_empty());
-    map("CTV3").success().stdout(lower);
-    map("loinc")
-        .code(2)
-        .stdout("")
-        .stderr(predicate::str::contains(
-            "[possible values: snomed, read2, ctv3, icd10, opcs4, icdo]",
-        ));
+    let fhir = export("fhir-json").success().get_output().stdout.clone();
+    let copy = dir.path().join("copy.codelist");
+    sct()
+        .args(["valueset", "import"])
+        .arg(&copy)
+        .args(["--from", "FHIR", "-"])
+        .write_stdin(fhir)
+        .assert()
+        .success();
+    sct()
+        .args(["valueset", "export"])
+        .arg(copy)
+        .assert()
+        .success()
+        .stdout("sctid,preferred_term\n22298006,Myocardial infarction\n");
+}
+
+#[test]
+fn map_accepts_mixed_case_and_rejects_unknown_systems_before_opening_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = build_db(dir.path());
+    for (verb, from, to) in [
+        ("map", "snomed", "ctv3"),
+        ("transcode", "SNOMED", "CTV3"),
+        ("crosswalk", "Snomed", "Ctv3"),
+    ] {
+        sct()
+            .args([verb, "22298006", "--from", from, "--to", to, "--db"])
+            .arg(&db)
+            .assert()
+            .success()
+            .stdout("22298006  →  X200\n");
+    }
+    for flag in ["--from", "--to"] {
+        sct()
+            .args(["map", "22298006", flag, "loinc", "--db", "missing.db"])
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(predicate::str::contains(
+                "[possible values: snomed, read2, ctv3, icd10, opcs4, icdo]",
+            ));
+    }
 }
 
 #[test]
