@@ -63,6 +63,11 @@ fn compression_annotations_do_not_add_members() {
             "22298006 |line one\n46635009| 73211009",
             vec!["22298006", "73211009"],
         ),
+        (
+            vec![],
+            "\u{feff}22298006 |line one\r\n46635009|\r\n\u{feff}73211009",
+            vec!["22298006", "73211009"],
+        ),
     ] {
         let output = sct(dir.path())
             .args(["ecl", "compress", "--db"])
@@ -97,6 +102,8 @@ fn compression_rejects_malformed_input_on_stdin_and_in_arguments() {
     for malformed in [
         "22298006junk",
         "22298006,46635009",
+        "22298\u{feff}006",
+        "22298006 \u{feff}46635009",
         "22298006 OR 46635009",
         "22298006 |unterminated 46635009",
         "22298006 |term|46635009",

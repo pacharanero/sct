@@ -14,7 +14,13 @@ Display text, identifiers and metadata are data, even when read from a locally b
 
 ## Text input
 
-Windows tools such as Excel often start UTF-8 text with a byte order mark (U+FEFF). `str::trim` keeps it, so the first code stops matching. Use `text::strip_bom` when reading text a person may have saved: on every line of line-oriented input, and once for a whole document such as an expression, FHIR JSON or a codelist. Canonical NDJSON comes from `sct ndjson`, so its readers still reject a mark as invalid JSON. `tests/cli/byte-order-marks.rs` compares marked and plain input.
+Excel and other tools can prefix UTF-8 files with a byte order mark (U+FEFF). `str::trim` keeps it, so the first code can silently lose its mapping. Use `text::strip_bom` before trimming or tokenising user-supplied files and stdin:
+
+- For lists of codes or queries, including `ecl compress` and `--comments-tsv`, check the start of each line. Joining files can put a mark on a later line. Preserve line breaks when parsing multiline annotations.
+- For a single expression, codelist, CSV import, FHIR ValueSet or benchmark document, check the start of the document. Keep marks within codes, terms and comments for the normal parser to handle. CSV header matching retains its existing tolerance for marked column names.
+- Count original bytes for size limits, SCG error offsets and the semantic corpus hash. `text::split_bom` retains the prefix when needed, for example when `trud auth` edits a configuration file.
+
+Keep canonical NDJSON strict. A leading mark is invalid JSON. [CLI tests](../tests/cli/byte-order-marks.rs) compare marked and plain inputs and check that `sct info` rejects a marked NDJSON artefact.
 
 ## Codelist Persistence
 

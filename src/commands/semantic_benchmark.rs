@@ -1084,9 +1084,14 @@ mod tests {
     #[test]
     fn corpus_file_may_start_with_a_byte_order_mark() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), format!("\u{feff}{DEFAULT_CORPUS}")).unwrap();
-        let (corpus, _, _) = read_corpus(Some(file.path())).unwrap();
+        let marked = format!("\u{feff}{DEFAULT_CORPUS}");
+        std::fs::write(file.path(), &marked).unwrap();
+        let (corpus, original, _) = read_corpus(Some(file.path())).unwrap();
         validate_corpus(&corpus).unwrap();
+        assert_eq!(
+            original, marked,
+            "the corpus hash covers the original bytes"
+        );
     }
 
     #[test]

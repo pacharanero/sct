@@ -807,7 +807,8 @@ fn cmd_add(args: AddArgs) -> Result<()> {
         // what makes `sct ecl expand … | sct codelist add <file> -` work.
         let mut ids: Vec<String> = args.sctids.iter().filter(|s| *s != "-").cloned().collect();
         if args.sctids.iter().any(|s| s == "-") {
-            ids.extend(read_sctids_from_stdin()?);
+            let stdin = std::io::stdin().lock();
+            ids.extend(super::batch::read_code_lines(stdin).context("reading SCTIDs from stdin")?);
         }
         ids
     };
@@ -908,7 +909,7 @@ fn read_comments_tsv(path: &Path) -> Result<IndexMap<String, String>> {
     anyhow::ensure!(bytes <= MAX_BYTES as usize, "--comments-tsv exceeds 8 MiB");
 
     let mut rows = IndexMap::new();
-    for (index, line) in crate::text::strip_bom(&text).lines().enumerate() {
+    for (index, line) in text.lines().map(crate::text::strip_bom).enumerate() {
         let number = index + 1;
         anyhow::ensure!(
             number <= super::batch::MAX_BATCH_ITEMS,
@@ -1240,9 +1241,11 @@ fn read_import_source(source: &str) -> Result<String> {
 }
 
 fn parse_import_csv(text: &str, code_header: &str, term_header: &str) -> Result<ImportPayload> {
+    // The CSV reader skips one BOM. A second would hide the opening quote
+    // of the first header, so remove the whole prefix before parsing.
     let mut reader = csv::ReaderBuilder::new()
         .flexible(true)
-        .from_reader(text.as_bytes());
+        .from_reader(crate::text::strip_bom(text).as_bytes());
     let headers = reader.headers().context("reading CSV header")?.clone();
     let find_header = |wanted: &str| {
         headers.iter().position(|header| {
@@ -1569,32 +1572,6 @@ fn source_for_provenance(source: &str) -> String {
         }
     }
     public
-}
-
-/// Read newline-delimited SCTIDs from stdin (for `sct codelist add <file> -`).
-fn read_sctids_from_stdin() -> Result<Vec<String>> {
-    use std::io::Read;
-    let mut s = String::new();
-    std::io::stdin()
-        .read_to_string(&mut s)
-        .context("reading SCTIDs from stdin")?;
-    Ok(parse_sctid_lines(&s))
-}
-
-/// Parse SCTIDs from free-form lines: take the first whitespace token of each
-/// non-empty, non-comment line. Tolerates `id` or `id  Some term` lines, and
-/// `#`-prefixed comments - so the output of `sct ecl expand` (bare ids) and
-/// loosely-formatted lists both work.
-fn parse_sctid_lines(s: &str) -> Vec<String> {
-    s.lines()
-        .filter_map(|line| {
-            let t = crate::text::strip_bom(line).trim();
-            if t.is_empty() || t.starts_with('#') {
-                return None;
-            }
-            t.split_whitespace().next().map(str::to_string)
-        })
-        .collect()
 }
 
 fn cmd_remove(args: RemoveArgs) -> Result<()> {
@@ -2923,18 +2900,6 @@ misuse: Not for clinical decision support.
     }
 
     #[test]
-    fn parse_sctid_lines_from_stdin() {
-        // Bare ids (as emitted by `sct ecl expand`), plus blanks, comments,
-        // and "id  term" lines all reduce to the leading SCTID.
-        let input = "73211009\n\n# a comment\n  46635009  Type 1 diabetes mellitus\n44054006\n";
-        assert_eq!(
-            parse_sctid_lines(input),
-            vec!["73211009", "46635009", "44054006"]
-        );
-        assert!(parse_sctid_lines("\n  \n# only comments\n").is_empty());
-    }
-
-    #[test]
     fn search_choices_parse_includes_and_exclusions() {
         assert_eq!(
             parse_search_choices("1, 3 -2", 3).unwrap(),
@@ -3043,6 +3008,15 @@ misuse: Not for clinical decision support.
                 ("195967001".into(), "Asthma, unspecified".into()),
             ]
         );
+    }
+
+    #[test]
+    fn import_csv_distinguishes_a_file_prefix_from_field_data() {
+        let csv = "\u{feff}\u{feff}\"sctid\",\"preferred_term\"\r\n22298006,\"A\u{feff}B\"\r\n";
+        let payload = parse_import_csv(csv, "sctid", "preferred_term").unwrap();
+        assert_eq!(payload.included, [("22298006".into(), "A\u{feff}B".into())]);
+        let malformed = "sctid,preferred_term\n\u{feff}22298006,Myocardial infarction\n";
+        assert!(parse_import_csv(malformed, "sctid", "preferred_term").is_err());
     }
 
     #[test]

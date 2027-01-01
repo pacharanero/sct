@@ -11,7 +11,7 @@
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 
 use crate::humanize::plural_count;
@@ -184,11 +184,7 @@ fn compress(args: CompressArgs) -> Result<()> {
         }
         if args.ids.iter().any(|s| s == "-") || args.ids.is_empty() {
             super::output_path::check_db_stdin(&db)?;
-            let mut s = String::new();
-            std::io::stdin()
-                .read_to_string(&mut s)
-                .context("reading SCTIDs from stdin")?;
-            requested.extend(parse_sctids(crate::text::strip_bom(&s))?);
+            requested.extend(read_stdin_ids()?);
         }
         requested
     };
@@ -294,6 +290,23 @@ fn compress(args: CompressArgs) -> Result<()> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+/// Joined lists can start each line with a BOM. Keep the line breaks and
+/// parse once, since a `|term|` annotation can span several lines.
+fn read_stdin_ids() -> Result<Vec<String>> {
+    let mut stdin = std::io::stdin().lock();
+    let mut input = String::new();
+    let mut line = String::new();
+    while stdin
+        .read_line(&mut line)
+        .context("reading SCTIDs from stdin")?
+        != 0
+    {
+        input.push_str(crate::text::strip_bom(&line));
+        line.clear();
+    }
+    parse_sctids(&input)
 }
 
 /// Parse whitespace-separated identifiers without promoting annotation text to ids.

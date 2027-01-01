@@ -1154,12 +1154,13 @@ fn run_pipeline(exe: &Path, rf2: &Path, progress: bool) -> Result<PipelineResult
 fn compare_baseline(path: &Path, current: &Report) -> Result<Vec<BaselineDelta>> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("reading baseline result {}", path.display()))?;
-    let baseline: Report = serde_json::from_str(&text).with_context(|| {
-        format!(
-            "parsing {} as an `sct bench --format json` result",
-            path.display()
-        )
-    })?;
+    let baseline: Report =
+        serde_json::from_str(crate::text::strip_bom(&text)).with_context(|| {
+            format!(
+                "parsing {} as an `sct bench --format json` result",
+                path.display()
+            )
+        })?;
 
     let mut deltas = Vec::new();
     for case in &current.cases {
@@ -2401,7 +2402,8 @@ mod tests {
         let baseline = report_fixture();
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("baseline.json");
-        std::fs::write(&path, serde_json::to_string(&baseline).expect("serialise")).expect("write");
+        let json = serde_json::to_string(&baseline).expect("serialise");
+        std::fs::write(&path, format!("\u{feff}{json}")).expect("write");
 
         let mut current = report_fixture();
         // sdk: 110_000 -> 115_000 ns (+4.5%, inside the band).

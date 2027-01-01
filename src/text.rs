@@ -12,6 +12,12 @@ pub(crate) fn strip_bom(value: &str) -> &str {
     value.trim_start_matches('\u{feff}')
 }
 
+/// Keep the original prefix for byte offsets and edits to an existing file.
+#[cfg(feature = "cli")]
+pub(crate) fn split_bom(value: &str) -> (&str, &str) {
+    value.split_at(value.len() - strip_bom(value).len())
+}
+
 pub(crate) fn single_line(value: &str) -> std::borrow::Cow<'_, str> {
     let unsafe_char = |c: char| c.is_control() || (c.is_whitespace() && c != ' ');
     if value.chars().any(unsafe_char) {

@@ -42,7 +42,7 @@ sct map [CODE] [--from SYS] [--to SYS] [--input FILE]
 | `-f, --format <FMT>` | `text` | `text` \| `tsv` \| `csv` \| `json`. |
 | `--db <FILE>` | discovered (see [Path resolution](../path-resolution.md)) | SQLite database from `sct sqlite`. |
 
-Code lists are UTF-8 text. A byte order mark from Excel or another Windows tool is ignored.
+Use UTF-8 for code lists. On stdin and in `--input` files, `sct map` ignores a byte order mark at the start of each line. This also covers lists made by joining files exported from Excel. A mark inside a code stays part of the code.
 
 Data goes to **stdout**; the mapped/unmapped summary goes to **stderr**, so it never pollutes a pipe.
 

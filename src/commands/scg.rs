@@ -29,22 +29,11 @@ pub fn run(args: Args) -> Result<()> {
         !args.compact || !args.format.is_structured(),
         "--compact requires text output"
     );
-    let input = if args.expression == "-" {
-        let mut input = Vec::new();
-        std::io::stdin()
-            .take((scg::MAX_BYTES + 1) as u64)
-            .read_to_end(&mut input)
-            .context("reading SCG expression from stdin")?;
-        // The extra byte can be part of a multibyte character.
-        scg::check_input_size(input.len())?;
-        String::from_utf8(input).map_err(|error| scg::ParseError {
-            offset: error.utf8_error().valid_up_to(),
-            message: "expected UTF-8",
-        })?
+    let expression = if args.expression == "-" {
+        parse_stdin()?
     } else {
-        args.expression
+        scg::parse(&args.expression)?
     };
-    let expression = scg::parse(crate::text::strip_bom(&input))?;
     if !args.format.print(&expression)? {
         let text = if args.compact {
             expression.compact()
@@ -54,4 +43,24 @@ pub fn run(args: Args) -> Result<()> {
         println!("{text}");
     }
     Ok(())
+}
+
+fn parse_stdin() -> Result<scg::Expression> {
+    let mut input = Vec::new();
+    std::io::stdin()
+        .take((scg::MAX_BYTES + 1) as u64)
+        .read_to_end(&mut input)
+        .context("reading SCG expression from stdin")?;
+    // The extra byte can be part of a multibyte character.
+    scg::check_input_size(input.len())?;
+    let text = std::str::from_utf8(&input).map_err(|error| scg::ParseError {
+        offset: error.valid_up_to(),
+        message: "expected UTF-8",
+    })?;
+    // Size limits and diagnostics refer to the original bytes, including the BOM.
+    let (bom, expression) = crate::text::split_bom(text);
+    scg::parse(expression).map_err(|mut error| {
+        error.offset += bom.len();
+        error.into()
+    })
 }

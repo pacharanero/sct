@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Marcus Baw and Baw Medical Ltd
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! R99: a UTF-8 byte order mark from a Windows tool must not change the answer.
+//! R99, SCT-H05: a UTF-8 byte order mark must not hide the first mapping.
 
-use super::{build_db, build_fst, sct};
+use super::{build_db, build_fst, build_ndjson, sct};
+use predicates::prelude::*;
+use std::fs;
 use std::path::Path;
 
 const BOM: &str = "\u{feff}";
@@ -39,8 +41,13 @@ fn queries_read_marked_stdin_as_plain_text() {
     // Marks on both lines are what joining two marked files produces.
     let ids = ["22298006", "46635009"];
 
-    let mapped = same_answer(&["map", "--to", "ctv3", "-f", "csv"], db, &ids);
+    let mapped = same_answer(
+        &["map", "--to", "ctv3", "-f", "csv"],
+        db,
+        &["22298006", "73211009"],
+    );
     assert!(mapped.contains("\n22298006,X200,22298006,"), "{mapped}");
+    assert!(mapped.contains("\n73211009,C10..,73211009,"), "{mapped}");
     let found = same_answer(&["lookup", "-", "-f", "json"], db, &ids);
     assert!(found.contains("Type 1 diabetes mellitus"), "{found}");
     let found = same_answer(&["lexical", "-", "-f", "json"], db, &["infarction"]);
@@ -49,8 +56,11 @@ fn queries_read_marked_stdin_as_plain_text() {
     let refset = [EXAMPLE_REFSET];
     let members = same_answer(&["refset", "members", "-", "--ids"], db, &refset);
     assert_eq!(members, "46635009\n44054006\n");
-    same_answer(&["refset", "info", "-", "-f", "json"], db, &refset);
-    same_answer(&["refset", "profile", "-", "-f", "json"], db, &refset);
+    for verb in ["info", "profile"] {
+        let output = same_answer(&["refset", verb, "-", "-f", "json"], db, &refset);
+        let json: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(json["items"][0]["input"], EXAMPLE_REFSET);
+    }
 
     let drawn = same_answer(&["diagram", "-"], db, &["22298006"]);
     assert!(
@@ -59,19 +69,55 @@ fn queries_read_marked_stdin_as_plain_text() {
     );
     let expanded = same_answer(&["ecl", "expand", "-"], db, &["<<22298006"]);
     assert_eq!(expanded, "22298006\n");
-    let compressed = same_answer(&["ecl", "compress", "-"], db, &["22298006"]);
-    assert!(compressed.contains("22298006"), "{compressed}");
+    let compressed = same_answer(&["ecl", "compress", "-"], db, &ids);
+    assert!(ids.iter().all(|id| compressed.contains(id)), "{compressed}");
     let parsed = same_answer(&["scg", "-"], None, &["22298006"]);
     assert!(parsed.contains("22298006"), "{parsed}");
 }
 
 #[test]
-fn sayt_answers_a_marked_first_query() {
+fn fst_queries_ignore_marks_on_each_line() {
     let tmp = tempfile::tempdir().unwrap();
     let index = build_fst(tmp.path());
     let index = index.to_str().unwrap();
-    let hits = same_answer(&["sayt", "--stdio", "--index", index], None, &["infarct"]);
+    let queries = ["infarct", "asthma"];
+    let hits = same_answer(&["sayt", "--stdio", "--index", index], None, &queries);
     assert!(hits.contains("\"55641003\""), "{hits}");
+    let fuzzy = same_answer(
+        &["search", "fuzzy", "-", "--index", index, "-f", "json"],
+        None,
+        &queries,
+    );
+    let value: serde_json::Value = serde_json::from_str(&fuzzy).unwrap();
+    assert_eq!(value["items"][1]["input"], "asthma");
+}
+
+#[test]
+fn scg_reports_byte_offsets_in_the_original_input() {
+    // The invalid '!' follows the three BOM bytes, eight digits and a space.
+    sct()
+        .args(["scg", "-"])
+        .write_stdin(format!("{BOM}22298006 !"))
+        .assert()
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains("SCG error at byte 12:"));
+}
+
+#[test]
+fn canonical_ndjson_rejects_a_leading_mark() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = build_ndjson(tmp.path());
+    sct().arg("info").arg(&path).assert().success();
+    let plain = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{BOM}{plain}")).unwrap();
+    sct()
+        .arg("info")
+        .arg(&path)
+        .assert()
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains("parsing NDJSON record"));
 }
 
 #[test]
@@ -81,7 +127,7 @@ fn files_with_marks_keep_their_first_record() {
     let tmp = tempfile::tempdir().unwrap();
     let db = build_db(tmp.path());
     let codes = tmp.path().join("codes.txt");
-    std::fs::write(&codes, format!("{BOM}# header\n22298006\n")).unwrap();
+    fs::write(&codes, format!("{BOM}# header\r\n{BOM}22298006\r\n")).unwrap();
     let map = || {
         let mut command = sct();
         command.args(["map", "--to", "ctv3", "-f", "csv", "--input"]);
@@ -90,7 +136,7 @@ fn files_with_marks_keep_their_first_record() {
     };
     let expected = "input,target,snomed,display\n22298006,X200,22298006,Myocardial infarction\n";
     map().stdout(expected);
-    std::fs::write(&codes, format!("{BOM}22298006\n")).unwrap();
+    fs::write(&codes, format!("{BOM}22298006\n")).unwrap();
     map().stdout(expected);
 
     let list = tmp.path().join("marked.codelist");
@@ -99,12 +145,14 @@ fn files_with_marks_keep_their_first_record() {
         .arg(&list)
         .assert()
         .success();
+    let original = fs::read_to_string(&list).unwrap();
+    fs::write(&list, format!("{BOM}{original}")).unwrap();
     sct()
         .args(["codelist", "add"])
         .arg(&list)
         .args(["-", "--db"])
         .arg(&db)
-        .write_stdin(format!("{BOM}22298006\n"))
+        .write_stdin(format!("{BOM}# comment\n{BOM}22298006\n"))
         .assert()
         .success();
 
@@ -116,7 +164,7 @@ fn files_with_marks_keep_their_first_record() {
     let source = tmp.path().join("marked.json");
     let mut marked = BOM.as_bytes().to_vec();
     marked.extend(&value_set.get_output().stdout);
-    std::fs::write(&source, marked).unwrap();
+    fs::write(&source, marked).unwrap();
     let imported = tmp.path().join("imported.codelist");
     sct()
         .args(["codelist", "import", "--from", "fhir-json"])

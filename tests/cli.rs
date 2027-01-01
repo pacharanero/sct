@@ -364,17 +364,19 @@ fn scg_stdin_checks_size_before_decoding_utf8() {
         .assert()
         .success()
         .stdout(format!("{at_limit}\n"));
-
-    // The one-byte lookahead cuts through the three-byte character.
-    sct()
-        .args(["scg", "-"])
-        .write_stdin(format!("{prefix}☃|"))
-        .assert()
-        .failure()
-        .stdout("")
-        .stderr(predicate::str::contains(format!(
-            "SCG error at byte {max}: expression exceeds"
-        )));
+    // Count the BOM, and check size even when the one-byte lookahead cuts
+    // through a multibyte character.
+    for oversized in [format!("\u{feff}{at_limit}"), format!("{prefix}☃|")] {
+        sct()
+            .args(["scg", "-"])
+            .write_stdin(oversized)
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(predicate::str::contains(format!(
+                "SCG error at byte {max}: expression exceeds"
+            )));
+    }
     sct()
         .args(["scg", "-"])
         .write_stdin(b"22298006|\xff|".to_vec())
@@ -843,7 +845,7 @@ fn codelist_comments_tsv_keeps_notes_with_their_concepts_in_one_revision() {
         .assert()
         .success();
     let before = read_codelist(&file).unwrap().front_matter.version;
-    let rows = "\u{feff}46635009\tRévision #2\r\n46635009\tRévision #2\r\n22298006\tSource: \"A\"";
+    let rows = "\u{feff}46635009\tRévision #2\r\n46635009\tRévision #2\r\n\u{feff}22298006\tSource: \"A\u{feff}B\"";
     std::fs::write(&input, rows).unwrap();
     let add = || {
         let mut cmd = sct();
@@ -871,7 +873,11 @@ fn codelist_comments_tsv_keeps_notes_with_their_concepts_in_one_revision() {
         members,
         [
             ("46635009", "Type 1 diabetes mellitus", Some("Révision #2")),
-            ("22298006", "Myocardial infarction", Some("Source: \"A\"")),
+            (
+                "22298006",
+                "Myocardial infarction",
+                Some("Source: \"A\u{feff}B\"")
+            ),
         ]
     );
 
@@ -907,6 +913,7 @@ fn codelist_comments_tsv_refuses_invalid_batches_before_writing() {
         ("", "no rows"),
         ("sctid\tcomment\n", "line 1"),
         ("22298006\tMI\n46635009 extra\tInvalid", "line 2"),
+        ("22298006\tMI\n46635\u{feff}009\tInvalid", "line 2"),
         ("22298006\tMI\n46635009", "line 2"),
         ("22298006\tMI\n46635009\t", "line 2"),
         ("22298006\tMI\n46635009\tPadded ", "line 2"),
