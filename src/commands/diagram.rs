@@ -106,7 +106,8 @@ pub fn run(args: Args) -> Result<()> {
         std::io::stdin()
             .read_to_string(&mut s)
             .context("reading concept id from stdin")?;
-        s.split_whitespace()
+        crate::text::strip_bom(&s)
+            .split_whitespace()
             .next()
             .map(str::to_string)
             .context("no concept id on stdin")?

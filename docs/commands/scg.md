@@ -30,7 +30,7 @@ sct scg '182201002 |Hip joint| : 272741003 = 24028007 |Right|' | sct scg - --com
 182201002|Hip joint|:272741003=24028007|Right|
 ```
 
-The input limit is 64 KiB of UTF-8 including whitespace, with up to 16 levels of nested expressions. Indenting a large expression can take it over that input limit. Terms and quoted values must fit on one line and contain no control characters. A parse error gives a zero-based byte offset on stderr and leaves stdout empty.
+The input limit is 64 KiB of UTF-8 including whitespace, with up to 16 levels of nested expressions. Indenting a large expression can take it over that input limit. Terms and quoted values must fit on one line and contain no control characters. A parse error gives a zero-based byte offset on stderr and leaves stdout empty. On stdin, a leading byte order mark counts towards the limit and the offset, but the parser skips it.
 
 ## Inspect the tree
 

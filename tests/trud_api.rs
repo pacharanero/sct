@@ -671,6 +671,21 @@ async fn auth_stores_key_offline_with_no_verify() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auth_reads_a_marked_key_from_stdin_and_preserves_the_config_prefix() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.toml");
+    std::fs::write(&path, "\u{feff}[trud]\napi_key = \"OLD\"\n").unwrap();
+    let mut cmd = sct_auth("http://127.0.0.1:1/unreachable", home.path());
+    cmd.args(["trud", "auth", "-", "--no-verify"])
+        .write_stdin("\u{feff}OFFLINEKEY\r\nignored\n");
+    run(cmd).await.success();
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "\u{feff}[trud]\napi_key = \"OFFLINEKEY\"\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auth_dry_run_writes_nothing() {
     let config_home = tempfile::tempdir().unwrap();
     let mut cmd = sct_auth("http://127.0.0.1:1/unreachable", config_home.path());

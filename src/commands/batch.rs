@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Marcus Baw and Baw Medical Ltd
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Shared stdin batch handling for read commands.
+//! Shared code-list input and bounded query batches.
 
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -27,6 +27,29 @@ const MAX_BATCH_LINE_BYTES: usize = 64 * 1024;
 pub(crate) enum LineMode {
     Whole,
     FirstToken,
+}
+
+/// A bare code or the code in `id  term` output. A comment can start a
+/// marked file, including one concatenated onto an earlier list.
+fn code_from_line(line: &str) -> Option<&str> {
+    crate::text::strip_bom(line)
+        .split_whitespace()
+        .next()
+        .filter(|token| !token.starts_with('#'))
+}
+
+/// `map` and `codelist add` accept large lists and handle empty input
+/// themselves. Query batches below also enforce line and item limits.
+pub(super) fn read_code_lines(mut reader: impl BufRead) -> std::io::Result<Vec<String>> {
+    let mut codes = Vec::new();
+    let mut line = String::new();
+    while reader.read_line(&mut line)? != 0 {
+        if let Some(code) = code_from_line(&line) {
+            codes.push(code.to_owned());
+        }
+        line.clear();
+    }
+    Ok(codes)
 }
 
 #[derive(Debug, Serialize)]
@@ -87,8 +110,9 @@ fn read_lines(
 ) -> Result<Vec<String>> {
     let mut values = Vec::new();
     let mut line_number = 0usize;
+    let mut line = String::new();
     loop {
-        let mut line = String::new();
+        line.clear();
         let bytes = reader
             .by_ref()
             .take((MAX_BATCH_LINE_BYTES + 1) as u64)
@@ -102,14 +126,9 @@ fn read_lines(
             line.len() <= MAX_BATCH_LINE_BYTES,
             "{label} at line {line_number} exceeds {MAX_BATCH_LINE_BYTES} bytes"
         );
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
         let value = match mode {
-            LineMode::Whole => trimmed,
-            LineMode::FirstToken if trimmed.starts_with('#') => continue,
-            LineMode::FirstToken => trimmed.split_whitespace().next().unwrap_or_default(),
+            LineMode::Whole => crate::text::strip_bom(&line).trim(),
+            LineMode::FirstToken => code_from_line(&line).unwrap_or_default(),
         };
         if !value.is_empty() {
             anyhow::ensure!(
@@ -143,14 +162,39 @@ mod tests {
 
     #[test]
     fn first_token_lines_accept_piped_ids_and_comments() {
-        let values = read_lines(
-            Cursor::new("# comment\n22298006 |Myocardial infarction|\n\n46635009\textra\n"),
-            LineMode::FirstToken,
-            "codes",
-            None,
-        )
-        .unwrap();
+        let input =
+            "\u{feff}# comment\n22298006 |Myocardial infarction|\n\n\u{feff}  46635009\textra\n";
+        let values = read_lines(Cursor::new(input), LineMode::FirstToken, "codes", None).unwrap();
         assert_eq!(values, ["22298006", "46635009"]);
+        assert_eq!(read_code_lines(Cursor::new(input)).unwrap(), values);
+        assert!(read_code_lines(Cursor::new("\n  \n# only comments\n"))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn byte_order_marks_are_removed_from_the_start_of_each_line() {
+        for mode in [LineMode::Whole, LineMode::FirstToken] {
+            // The second mark is what joining two marked files leaves behind.
+            let input = "\u{feff}22298006\r\n\u{feff}46635009\n\u{feff}\n";
+            let values = read_lines(Cursor::new(input), mode, "codes", None).unwrap();
+            assert_eq!(values, ["22298006", "46635009"], "{mode:?}");
+        }
+        let error = read_lines(Cursor::new("\u{feff}"), LineMode::Whole, "codes", None);
+        assert_eq!(error.unwrap_err().to_string(), "no codes received on stdin");
+    }
+
+    #[test]
+    fn a_mark_inside_a_code_is_data() {
+        let input = "\u{feff}22298\u{feff}006\n";
+        let values = read_code_lines(Cursor::new(input)).unwrap();
+        assert_eq!(values, ["22298\u{feff}006"]);
+        for mode in [LineMode::Whole, LineMode::FirstToken] {
+            assert_eq!(
+                read_lines(Cursor::new(input), mode, "codes", None).unwrap(),
+                values
+            );
+        }
     }
 
     #[test]

@@ -12,6 +12,16 @@ Display text, identifiers and metadata are data, even when read from a locally b
 - Dynamic GUI IDs must be carried as escaped attribute data and read by event listeners. Never embed data in JavaScript source, including inline event handlers. HTML escaping alone does not protect a JavaScript string inside an attribute.
 - Shell instructions containing user paths require shell-specific literal quoting. Rust subprocess invocation uses explicit argv, not an interpolated shell command.
 
+## Text input
+
+Excel and other tools can prefix UTF-8 files with a byte order mark (U+FEFF). `str::trim` keeps it, so the first code can silently lose its mapping. Use `text::strip_bom` before trimming or tokenising user-supplied files and stdin:
+
+- For lists of codes or queries, including `ecl compress` and `--comments-tsv`, check the start of each line. Joining files can put a mark on a later line. Preserve line breaks when parsing multiline annotations.
+- For a single expression, codelist, CSV import, FHIR ValueSet or benchmark document, check the start of the document. Keep marks within codes, terms and comments for the normal parser to handle. CSV header matching retains its existing tolerance for marked column names.
+- Count original bytes for size limits, SCG error offsets and the semantic corpus hash. `text::split_bom` retains the prefix when needed, for example when `trud auth` edits a configuration file.
+
+Keep canonical NDJSON strict. A leading mark is invalid JSON. [CLI tests](../tests/cli/byte-order-marks.rs) compare marked and plain inputs and check that `sct info` rejects a marked NDJSON artefact.
+
 ## Codelist Persistence
 
 All writers, including CLI mutations, imports, composition, MCP tools and SDK callers, go through `render_codelist` before atomic persistence. Each body line must contain no control characters, carry a structurally numeric SCTID where applicable, and parse back into the same `ConceptLine` value. Unrepresentable terms, comments or identifiers are rejected; they are never silently rewritten into a different member set.

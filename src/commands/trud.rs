@@ -486,13 +486,18 @@ fn run_auth(args: AuthArgs) -> Result<()> {
     Ok(())
 }
 
+/// Both `auth` and commands that consume a key file use its first line.
+fn read_key_file(path: &Path) -> Result<String> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("reading API key file {}", path.display()))?;
+    let line = text.lines().next().unwrap_or_default();
+    Ok(crate::text::strip_bom(line).trim().to_owned())
+}
+
 /// Resolve the key from the argument, a file, or stdin.
 fn read_auth_key(arg: Option<&str>, file: Option<&Path>) -> Result<String> {
     if let Some(path) = file {
-        let contents = std::fs::read_to_string(path)
-            .with_context(|| format!("reading API key file {}", path.display()))?;
-        let key = contents.lines().next().unwrap_or("").trim().to_string();
-        return validate_key_shape(key)
+        return validate_key_shape(read_key_file(path)?)
             .with_context(|| format!("in API key file {}", path.display()));
     }
 
@@ -513,7 +518,7 @@ fn read_auth_key(arg: Option<&str>, file: Option<&Path>) -> Result<String> {
     std::io::stdin()
         .read_line(&mut line)
         .context("reading API key from stdin")?;
-    validate_key_shape(line.trim().to_string())
+    validate_key_shape(crate::text::strip_bom(&line).trim().to_owned())
         .context("no API key on stdin. Pass it as an argument, use --api-key-file, or pipe it in")
 }
 
@@ -609,7 +614,10 @@ fn set_config_api_key(existing: &str, key: &str) -> Result<ConfigEdit> {
     // escapes the key correctly whatever it contains.
     let assignment = format!("api_key = {}", toml::Value::from(key));
 
-    let mut lines: Vec<String> = existing.lines().map(str::to_string).collect();
+    // The TOML parser accepts a BOM. Keep it separate from the first header
+    // so an edit can find that section or insert a parent table above it.
+    let (bom, body) = crate::text::split_bom(existing);
+    let mut lines: Vec<String> = body.lines().map(str::to_string).collect();
 
     if let Some(header) = lines.iter().position(|l| l.trim() == "[trud]") {
         // End of the [trud] section: the next table header, or end of file.
@@ -648,6 +656,7 @@ fn set_config_api_key(existing: &str, key: &str) -> Result<ConfigEdit> {
     }
 
     let mut text = lines.join("\n");
+    text.insert_str(0, bom);
     text.push('\n');
 
     // Confirm the edit produced the config we meant to write. Parsed as a loose
@@ -1255,9 +1264,7 @@ fn resolve_api_key(
 
     // 2. --api-key-file flag
     if let Some(path) = flag_key_file {
-        let contents = std::fs::read_to_string(path)
-            .with_context(|| format!("reading API key file {}", path.display()))?;
-        let key = contents.lines().next().unwrap_or("").trim().to_string();
+        let key = read_key_file(path)?;
         if !key.is_empty() {
             return Ok(key);
         }
@@ -1636,6 +1643,19 @@ mod tests {
     }
 
     #[test]
+    fn auth_preserves_the_bom_when_editing_the_first_section() {
+        for existing in [
+            "\u{feff}[trud]\napi_key = \"OLD\"\n",
+            "\u{feff}[trud.editions.demo]\nitem_id = 10\n",
+        ] {
+            let edit = set_config_api_key(existing, "NEW").unwrap();
+            assert!(edit.text.starts_with("\u{feff}[trud]\n"));
+            assert_eq!(parsed_key(&edit.text).as_deref(), Some("NEW"));
+            assert!(!edit.text.contains("OLD"));
+        }
+    }
+
+    #[test]
     fn auth_preserves_comments_and_other_sections() {
         let existing = "\
 # top comment
@@ -1826,6 +1846,20 @@ default = \"json\"
         let config = Config::default();
         let key = resolve_api_key(None, Some(f.path()), &config).unwrap();
         assert_eq!(key, "file-key");
+    }
+
+    #[test]
+    fn api_keys_exclude_a_byte_order_mark() {
+        let mut f = NamedTempFile::new().unwrap();
+        write!(f, "\u{feff}file-key\r\n").unwrap();
+        let config = Config::default();
+        let key = resolve_api_key(None, Some(f.path()), &config).unwrap();
+        assert_eq!(key, "file-key");
+        assert_eq!(read_auth_key(None, Some(f.path())).unwrap(), "file-key");
+
+        std::fs::write(f.path(), "\u{feff}\n").unwrap();
+        assert!(resolve_api_key(None, Some(f.path()), &config).is_err());
+        assert!(read_auth_key(None, Some(f.path())).is_err());
     }
 
     #[test]

@@ -260,7 +260,7 @@ async fn embed_then_semantic_surfaces_myocardial_infarction() {
         .arg("--ollama-url")
         .arg(server.uri())
         .args(["--format", "json", "--limit", "3", "-"])
-        .write_stdin("heart attack\ndiabetes\n");
+        .write_stdin("\u{feff}heart attack\n\u{feff}diabetes\n");
     let output = tokio::task::spawn_blocking(move || c.output().unwrap())
         .await
         .unwrap();
@@ -515,7 +515,7 @@ cases:
         .arg("--ollama-url")
         .arg(server.uri())
         .args(["--format", "json", "--limit", "2", "-"])
-        .write_stdin("heart attack\ndiabetes\n");
+        .write_stdin("\u{feff}heart attack\n\u{feff}diabetes\n");
     let output = tokio::task::spawn_blocking(move || c.output().unwrap())
         .await
         .unwrap();
@@ -524,6 +524,7 @@ cases:
     assert_eq!(value["items"].as_array().unwrap().len(), 2);
     assert_eq!(value["items"][0]["input"], "heart attack");
     assert_eq!(value["items"][0]["result"][0]["id"], "22298006");
+    assert_eq!(value["items"][1]["input"], "diabetes");
     baseline.assert_unchanged("sct search hybrid -");
 
     // With Ollama unreachable it fails loudly instead of degrading ...
