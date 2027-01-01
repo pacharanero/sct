@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 Marcus Baw and Baw Medical Ltd
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+name: Claude attribution settings
+
+on:
+  push:
+    paths:
+      - .claude/settings.json
+      - .github/workflows/claude-attribution.yml
+  pull_request:
+    paths:
+      - .claude/settings.json
+      - .github/workflows/claude-attribution.yml
+
+permissions:
+  contents: read
+
+jobs:
+  attribution:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Allow only the reviewed attribution settings
+        shell: python
+        run: |
+          import json
+          from pathlib import Path
+
+          def unique_keys(pairs):
+              result = dict(pairs)
+              if len(result) != len(pairs):
+                  raise ValueError("Duplicate JSON key")
+              return result
+
+          path = Path(".claude/settings.json")
+          if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+              raise SystemExit("Expected a regular .claude/settings.json file")
+          try:
+              settings = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+          except ValueError:
+              raise SystemExit("Invalid or duplicate-key JSON in Claude settings") from None
+
+          expected = {"attribution": {"commit": "", "pr": "", "sessionUrl": False}}
+          # Compare JSON types strictly: in Python, False compares equal to 0.
+          if json.dumps(settings, sort_keys=True) != json.dumps(expected, sort_keys=True):
+              raise SystemExit("Claude settings differ from the reviewed attribution-only policy")
