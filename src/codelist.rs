@@ -138,7 +138,7 @@ pub fn read_codelist(path: &Path) -> Result<CodelistFile> {
 }
 
 pub fn parse_codelist(text: &str) -> Result<CodelistFile> {
-    let text = text.trim_start_matches('\u{feff}');
+    let text = crate::text::strip_bom(text);
     let after_first = text
         .strip_prefix("---\n")
         .or_else(|| text.strip_prefix("---\r\n"))

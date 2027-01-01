@@ -44,7 +44,7 @@ pub fn run(args: Args) -> Result<()> {
     } else {
         args.expression
     };
-    let expression = scg::parse(&input)?;
+    let expression = scg::parse(crate::text::strip_bom(&input))?;
     if !args.format.print(&expression)? {
         let text = if args.compact {
             expression.compact()

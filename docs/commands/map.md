@@ -42,6 +42,8 @@ sct map [CODE] [--from SYS] [--to SYS] [--input FILE]
 | `-f, --format <FMT>` | `text` | `text` \| `tsv` \| `csv` \| `json`. |
 | `--db <FILE>` | discovered (see [Path resolution](../path-resolution.md)) | SQLite database from `sct sqlite`. |
 
+Code lists are UTF-8 text. A byte order mark from Excel or another Windows tool is ignored.
+
 Data goes to **stdout**; the mapped/unmapped summary goes to **stderr**, so it never pollutes a pipe.
 
 ## Formats

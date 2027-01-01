@@ -1,7 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Marcus Baw and Baw Medical Ltd
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Output-context encoding. Stored and structured values remain unchanged.
+//! Input decoding and output-context encoding. Stored and structured values remain unchanged.
+
+/// Remove the UTF-8 byte order marks that Windows tools put at the start of text.
+/// `str::trim` keeps them because U+FEFF is not whitespace.
+///
+/// Call this on each line of line-oriented input, since joining files leaves
+/// marks in the middle of a stream.
+pub(crate) fn strip_bom(value: &str) -> &str {
+    value.trim_start_matches('\u{feff}')
+}
 
 pub(crate) fn single_line(value: &str) -> std::borrow::Cow<'_, str> {
     let unsafe_char = |c: char| c.is_control() || (c.is_whitespace() && c != ' ');

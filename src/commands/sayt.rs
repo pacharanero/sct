@@ -92,7 +92,7 @@ fn run_stdio(index: &Index, args: &Args) -> Result<()> {
         if n == 0 {
             break; // EOF
         }
-        let query = buf.trim_end_matches(['\n', '\r']);
+        let query = crate::text::strip_bom(&buf).trim_end_matches(['\n', '\r']);
         let hits = if query.trim().chars().count() >= args.min_chars {
             index.search_typeahead(query, args.limit, args.fuzzy)
         } else {

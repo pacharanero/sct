@@ -13,6 +13,9 @@ mod archives;
 mod child;
 mod database;
 
+#[path = "cli/byte-order-marks.rs"]
+mod byte_order_marks;
+
 #[path = "cli/empty-results.rs"]
 mod empty_results;
 

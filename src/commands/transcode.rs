@@ -22,7 +22,7 @@ pub(crate) fn read_codes(input: Option<&std::path::Path>) -> Result<Vec<String>>
     let mut codes = Vec::new();
     for line in reader.lines() {
         let line = line.context("reading input")?;
-        let t = line.trim();
+        let t = crate::text::strip_bom(&line).trim();
         if t.is_empty() || t.starts_with('#') {
             continue;
         }

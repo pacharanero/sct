@@ -486,12 +486,18 @@ fn run_auth(args: AuthArgs) -> Result<()> {
     Ok(())
 }
 
+/// The first line of a key file or stdin, without a byte order mark.
+fn first_line(text: &str) -> &str {
+    let line = text.lines().next().unwrap_or_default();
+    crate::text::strip_bom(line).trim()
+}
+
 /// Resolve the key from the argument, a file, or stdin.
 fn read_auth_key(arg: Option<&str>, file: Option<&Path>) -> Result<String> {
     if let Some(path) = file {
         let contents = std::fs::read_to_string(path)
             .with_context(|| format!("reading API key file {}", path.display()))?;
-        let key = contents.lines().next().unwrap_or("").trim().to_string();
+        let key = first_line(&contents).to_string();
         return validate_key_shape(key)
             .with_context(|| format!("in API key file {}", path.display()));
     }
@@ -513,7 +519,7 @@ fn read_auth_key(arg: Option<&str>, file: Option<&Path>) -> Result<String> {
     std::io::stdin()
         .read_line(&mut line)
         .context("reading API key from stdin")?;
-    validate_key_shape(line.trim().to_string())
+    validate_key_shape(first_line(&line).to_string())
         .context("no API key on stdin. Pass it as an argument, use --api-key-file, or pipe it in")
 }
 
@@ -1257,7 +1263,7 @@ fn resolve_api_key(
     if let Some(path) = flag_key_file {
         let contents = std::fs::read_to_string(path)
             .with_context(|| format!("reading API key file {}", path.display()))?;
-        let key = contents.lines().next().unwrap_or("").trim().to_string();
+        let key = first_line(&contents).to_string();
         if !key.is_empty() {
             return Ok(key);
         }
@@ -1826,6 +1832,20 @@ default = \"json\"
         let config = Config::default();
         let key = resolve_api_key(None, Some(f.path()), &config).unwrap();
         assert_eq!(key, "file-key");
+    }
+
+    #[test]
+    fn api_keys_exclude_a_byte_order_mark() {
+        let mut f = NamedTempFile::new().unwrap();
+        write!(f, "\u{feff}file-key\r\n").unwrap();
+        let config = Config::default();
+        let key = resolve_api_key(None, Some(f.path()), &config).unwrap();
+        assert_eq!(key, "file-key");
+        assert_eq!(read_auth_key(None, Some(f.path())).unwrap(), "file-key");
+
+        std::fs::write(f.path(), "\u{feff}\n").unwrap();
+        assert!(resolve_api_key(None, Some(f.path()), &config).is_err());
+        assert!(read_auth_key(None, Some(f.path())).is_err());
     }
 
     #[test]

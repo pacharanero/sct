@@ -102,7 +102,7 @@ fn read_lines(
             line.len() <= MAX_BATCH_LINE_BYTES,
             "{label} at line {line_number} exceeds {MAX_BATCH_LINE_BYTES} bytes"
         );
-        let trimmed = line.trim();
+        let trimmed = crate::text::strip_bom(&line).trim();
         if trimmed.is_empty() {
             continue;
         }
@@ -151,6 +151,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(values, ["22298006", "46635009"]);
+    }
+
+    #[test]
+    fn byte_order_marks_are_removed_from_the_start_of_each_line() {
+        for mode in [LineMode::Whole, LineMode::FirstToken] {
+            // The second mark is what joining two marked files leaves behind.
+            let input = "\u{feff}22298006\r\n\u{feff}46635009\n\u{feff}\n";
+            let values = read_lines(Cursor::new(input), mode, "codes", None).unwrap();
+            assert_eq!(values, ["22298006", "46635009"], "{mode:?}");
+        }
+        let error = read_lines(Cursor::new("\u{feff}"), LineMode::Whole, "codes", None);
+        assert_eq!(error.unwrap_err().to_string(), "no codes received on stdin");
     }
 
     #[test]

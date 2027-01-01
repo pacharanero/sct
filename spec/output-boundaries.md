@@ -12,6 +12,10 @@ Display text, identifiers and metadata are data, even when read from a locally b
 - Dynamic GUI IDs must be carried as escaped attribute data and read by event listeners. Never embed data in JavaScript source, including inline event handlers. HTML escaping alone does not protect a JavaScript string inside an attribute.
 - Shell instructions containing user paths require shell-specific literal quoting. Rust subprocess invocation uses explicit argv, not an interpolated shell command.
 
+## Text input
+
+Windows tools such as Excel often start UTF-8 text with a byte order mark (U+FEFF). `str::trim` keeps it, so the first code stops matching. Use `text::strip_bom` when reading text a person may have saved: on every line of line-oriented input, and once for a whole document such as an expression, FHIR JSON or a codelist. Canonical NDJSON comes from `sct ndjson`, so its readers still reject a mark as invalid JSON. `tests/cli/byte-order-marks.rs` compares marked and plain input.
+
 ## Codelist Persistence
 
 All writers, including CLI mutations, imports, composition, MCP tools and SDK callers, go through `render_codelist` before atomic persistence. Each body line must contain no control characters, carry a structurally numeric SCTID where applicable, and parse back into the same `ConceptLine` value. Unrepresentable terms, comments or identifiers are rejected; they are never silently rewritten into a different member set.

@@ -122,7 +122,7 @@ fn expand(args: ExpandArgs) -> Result<()> {
         std::io::stdin()
             .read_to_string(&mut s)
             .context("reading ECL expression from stdin")?;
-        s.trim().to_string()
+        crate::text::strip_bom(&s).trim().to_string()
     } else {
         args.expr
     };
@@ -188,7 +188,7 @@ fn compress(args: CompressArgs) -> Result<()> {
             std::io::stdin()
                 .read_to_string(&mut s)
                 .context("reading SCTIDs from stdin")?;
-            requested.extend(parse_sctids(&s)?);
+            requested.extend(parse_sctids(crate::text::strip_bom(&s))?);
         }
         requested
     };

@@ -534,7 +534,8 @@ fn read_corpus(path: Option<&Path>) -> Result<(Corpus, String, String)> {
         ),
         None => (DEFAULT_CORPUS.to_string(), "built-in".to_string()),
     };
-    let corpus = crate::yaml::from_str(&text).context("parsing semantic benchmark corpus YAML")?;
+    let corpus = crate::yaml::from_str(crate::text::strip_bom(&text))
+        .context("parsing semantic benchmark corpus YAML")?;
     Ok((corpus, text, source))
 }
 
@@ -1078,6 +1079,14 @@ mod tests {
             expected_score: score,
             results: Vec::new(),
         }
+    }
+
+    #[test]
+    fn corpus_file_may_start_with_a_byte_order_mark() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), format!("\u{feff}{DEFAULT_CORPUS}")).unwrap();
+        let (corpus, _, _) = read_corpus(Some(file.path())).unwrap();
+        validate_corpus(&corpus).unwrap();
     }
 
     #[test]

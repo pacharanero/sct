@@ -908,7 +908,7 @@ fn read_comments_tsv(path: &Path) -> Result<IndexMap<String, String>> {
     anyhow::ensure!(bytes <= MAX_BYTES as usize, "--comments-tsv exceeds 8 MiB");
 
     let mut rows = IndexMap::new();
-    for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+    for (index, line) in crate::text::strip_bom(&text).lines().enumerate() {
         let number = index + 1;
         anyhow::ensure!(
             number <= super::batch::MAX_BATCH_ITEMS,
@@ -1246,8 +1246,7 @@ fn parse_import_csv(text: &str, code_header: &str, term_header: &str) -> Result<
     let headers = reader.headers().context("reading CSV header")?.clone();
     let find_header = |wanted: &str| {
         headers.iter().position(|header| {
-            header
-                .trim_start_matches('\u{feff}')
+            crate::text::strip_bom(header)
                 .trim()
                 .eq_ignore_ascii_case(wanted)
         })
@@ -1288,7 +1287,8 @@ fn parse_import_csv(text: &str, code_header: &str, term_header: &str) -> Result<
 }
 
 fn parse_import_fhir(text: &str) -> Result<ImportPayload> {
-    let value: Value = serde_json::from_str(text).context("parsing FHIR ValueSet JSON")?;
+    let value: Value =
+        serde_json::from_str(crate::text::strip_bom(text)).context("parsing FHIR ValueSet JSON")?;
     if value.get("resourceType").and_then(Value::as_str) != Some("ValueSet") {
         bail!("FHIR import requires a ValueSet resource (`resourceType`: `ValueSet`)");
     }
@@ -1588,7 +1588,7 @@ fn read_sctids_from_stdin() -> Result<Vec<String>> {
 fn parse_sctid_lines(s: &str) -> Vec<String> {
     s.lines()
         .filter_map(|line| {
-            let t = line.trim();
+            let t = crate::text::strip_bom(line).trim();
             if t.is_empty() || t.starts_with('#') {
                 return None;
             }
