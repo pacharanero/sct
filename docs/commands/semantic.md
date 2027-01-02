@@ -25,7 +25,7 @@ sct semantic <QUERY|-> [--embeddings <FILE>] [--model <MODEL>] [--ollama-url <UR
 | `--embeddings <FILE>` | discovered (see [Path resolution](../path-resolution.md)) | Arrow IPC file produced by `sct embed`. |
 | `--model <MODEL>` | `nomic-embed-text` | Supported profile (`nomic-embed-text`, pinned `:v1.5`, `nomic-embed-text-v2-moe`, `qwen3-embedding:0.6b`, or `embeddinggemma`) - must match the built artefact. |
 | `--ollama-url <URL>` | `http://localhost:11434` | Ollama base URL. |
-| `--limit <N>` | `10` | Maximum number of results per query (up to 1000). |
+| `--limit <N>` | `10` | Maximum number of results per query (1 to 1000). |
 | `-f, --format <FORMAT>` | `text` | Output format: `text`, `json`, or `yaml`. |
 | `--ids` | off | Emit only matching SCTIDs (newline-delimited) for piping into other commands; mutually exclusive with an explicit `--format`. |
 | `--template <TEMPLATE>` | `{score} \| {id} \| {pt}` | Override the per-result line template (text output only). See [`sct refset`](refset.md) for the variable list. |

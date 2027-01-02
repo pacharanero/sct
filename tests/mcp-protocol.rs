@@ -856,3 +856,69 @@ fn oversized_and_unterminated_messages_are_rejected_without_unbounded_buffering(
     let stderr = run_rejected_input(&db, codelists.path(), &oversized);
     assert!(stderr.contains("exceeds maximum accepted size"), "{stderr}");
 }
+
+/// A zero limit used to tell clients that existing children, members and search
+/// results were absent, or that the database needed rebuilding.
+#[tokio::test]
+async fn zero_limits_are_refused_instead_of_reported_as_no_matches() {
+    let (_database_directory, db) = build_db();
+    let codelists = tempfile::tempdir().unwrap();
+    let (mut child, mut client) = discover(&db, codelists.path()).await;
+    let refset = "991381000000107";
+    let listed = client.list_tools(None).await.unwrap().tools;
+    let cases = [
+        ("snomed_search", json!({ "query": "heart" }), "22298006"),
+        ("snomed_children", json!({ "id": "73211009" }), "46635009"),
+        (
+            "snomed_hierarchy",
+            json!({ "hierarchy": "Clinical finding" }),
+            "195967001", // Asthma is first by preferred term.
+        ),
+        ("snomed_refsets", json!({}), refset),
+        (
+            "snomed_refset_members",
+            json!({ "refset_id": refset }),
+            "46635009",
+        ),
+    ];
+    for (name, input, id) in cases {
+        let with_limit = |limit: u32| {
+            let mut input = input.clone();
+            input["limit"] = json!(limit);
+            input
+        };
+        let schema = &listed
+            .iter()
+            .find(|tool| tool.name == name)
+            .unwrap()
+            .input_schema;
+        assert_eq!(schema["properties"]["limit"]["minimum"], 1, "{name}");
+
+        let one = call_tool(&client, name, with_limit(1)).await;
+        assert_eq!(one.is_error, Some(false), "{name}: {one:?}");
+        let rows = &one.structured_content.as_ref().unwrap()["data"];
+        assert_eq!(rows.as_array().unwrap().len(), 1, "{name}");
+        assert_has_id(rows, id);
+
+        let zero = call_tool(&client, name, with_limit(0)).await;
+        assert_eq!(zero.is_error, Some(true), "{name}: {zero:?}");
+        let content = zero.structured_content.unwrap();
+        let error = content["error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!("invalid arguments for {name}")),
+            "{error}"
+        );
+        assert!(content.get("data").is_none(), "{name}: {content}");
+    }
+
+    // The comparison reports exact counts, so zero still means "count only".
+    let input = json!({ "refset_id_a": refset, "refset_id_b": refset, "limit": 0 });
+    let counts = call_tool(&client, "snomed_refset_compare", input).await;
+    assert_eq!(
+        counts.structured_content.unwrap()["data"]["in_both"],
+        json!({ "count": 2, "members": [] })
+    );
+
+    client.close().await.unwrap();
+    assert!(child.wait().await.unwrap().success());
+}

@@ -90,9 +90,10 @@ struct SearchArgs {
     #[arg(long, conflicts_with_all = ["prefix", "fuzzy"])]
     words: bool,
 
-    /// Maximum number of results.
-    #[arg(long, short, default_value = "10")]
-    limit: usize,
+    /// Maximum number of results (at least 1). Defaults to all exact matches
+    /// or 10 results for prefix, fuzzy and word searches.
+    #[arg(long, short, value_parser = super::parse_limit)]
+    limit: Option<usize>,
 
     /// Emit only matching SCTIDs (newline-delimited) for piping.
     #[arg(long)]
@@ -176,15 +177,16 @@ fn search(args: SearchArgs) -> Result<()> {
     let idx = Index::open(&index_path)?;
 
     let started = Instant::now();
+    let limit = args.limit.unwrap_or(10);
     let hits = if args.words {
         let words: Vec<&str> = args.query.split_whitespace().collect();
-        idx.lookup_words(&words, args.limit)
+        idx.lookup_words(&words, limit)
     } else if let Some(dist) = args.fuzzy {
-        idx.lookup_fuzzy(&args.query, dist, args.limit)?
+        idx.lookup_fuzzy(&args.query, dist, limit)?
     } else if args.prefix {
-        idx.lookup_prefix(&args.query, args.limit)?
+        idx.lookup_prefix(&args.query, limit)?
     } else {
-        idx.lookup_exact(&args.query)
+        idx.lookup_exact_with_limit(&args.query, args.limit)
     };
     let elapsed = started.elapsed();
 

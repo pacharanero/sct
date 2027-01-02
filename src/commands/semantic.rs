@@ -51,8 +51,8 @@ pub struct Args {
     #[arg(long, default_value = "http://localhost:11434")]
     pub ollama_url: String,
 
-    /// Maximum number of results to return per query (maximum: 1000).
-    #[arg(long, short, default_value = "10")]
+    /// Maximum number of results to return per query (1 to 1000).
+    #[arg(long, short, default_value = "10", value_parser = super::parse_limit)]
     pub limit: usize,
 
     /// Output format.
@@ -94,7 +94,7 @@ pub(crate) struct SemanticSearchBatch {
     pub missing_required_ids: Vec<String>,
 }
 
-const MAX_RESULTS: usize = 1_000;
+pub(super) const MAX_RESULTS: usize = 1_000;
 const MAX_BATCH_QUERIES: usize = 100;
 
 #[derive(Debug)]
@@ -601,10 +601,10 @@ fn rank_values_cmp(score_a: f32, id_a: &str, score_b: f32, id_b: &str) -> std::c
     score_b.total_cmp(&score_a).then_with(|| id_a.cmp(id_b))
 }
 
-fn validate_limit(limit: usize) -> Result<()> {
+pub(super) fn validate_limit(limit: usize) -> Result<()> {
     anyhow::ensure!(
-        limit <= MAX_RESULTS,
-        "--limit cannot exceed {MAX_RESULTS} results per query"
+        (1..=MAX_RESULTS).contains(&limit),
+        "--limit must be between 1 and {MAX_RESULTS}"
     );
     Ok(())
 }
@@ -844,6 +844,8 @@ mod tests {
 
     #[test]
     fn result_limit_is_bounded() {
+        assert!(validate_limit(0).is_err());
+        assert!(validate_limit(1).is_ok());
         assert!(validate_limit(MAX_RESULTS).is_ok());
         assert!(validate_limit(MAX_RESULTS + 1).is_err());
     }

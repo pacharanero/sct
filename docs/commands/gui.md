@@ -86,7 +86,7 @@ The server exposes a JSON API consumed by the embedded frontend. All routes are 
 | Endpoint | Description |
 |:---|:---|
 | `GET /` | Embedded SPA (index.html) |
-| `GET /api/search?q=<TERM>&limit=<N>` | FTS5 search; returns id, preferred_term, fsn, hierarchy |
+| `GET /api/search?q=<TERM>&limit=<N>` | FTS5 search; returns id, preferred_term, fsn, hierarchy. The limit defaults to 20 and is capped at 100. Zero returns HTTP 400. |
 | `GET /api/concept/:id` | Concept detail by SCTID, including stated OWL axioms and inferred relationships |
 | `GET /api/children/:id` | Immediate IS-A children (up to 200) |
 | `GET /api/parents/:id` | Direct parents |

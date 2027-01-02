@@ -133,7 +133,7 @@ impl Index {
         // Absent on an index built before this field existed: empty set, so
         // every concept reads as active - the prior behaviour.
         let inactive_ids: HashSet<u64> = match toc.get(format::SEC_INACTIVE_IDS) {
-            Some(r) => decode_posting(&mmap[r], 0).into_iter().collect(),
+            Some(r) => decode_posting(&mmap[r], 0, None).into_iter().collect(),
             None => HashSet::new(),
         };
 
@@ -180,15 +180,20 @@ impl Index {
     /// Exact match on a term. Returns every concept whose normalised term equals
     /// the (normalised) query.
     pub fn lookup_exact(&self, term: &str) -> Vec<Hit> {
+        self.lookup_exact_with_limit(term, None)
+    }
+
+    /// Limit the posting before resolving labels. The SDK always requests the full list.
+    pub(crate) fn lookup_exact_with_limit(&self, term: &str, limit: Option<usize>) -> Vec<Hit> {
         let key = normalise(term);
-        let mut hits = Vec::new();
-        if let Some(packed) = self.descriptions.get(key.as_bytes()) {
-            let (tag, off) = format::unpack(packed);
-            for cid in self.read_postings(&self.postings, off) {
-                hits.push(self.make_hit(cid, &key, tag, 1.0));
-            }
-        }
-        hits
+        let Some(packed) = self.descriptions.get(key.as_bytes()) else {
+            return Vec::new();
+        };
+        let (tag, off) = format::unpack(packed);
+        decode_posting(&self.mmap[self.postings.clone()], off, limit)
+            .into_iter()
+            .map(|cid| self.make_hit(cid, &key, tag, 1.0))
+            .collect()
     }
 
     /// Check the complete description posting, including synonyms and retired
@@ -436,7 +441,7 @@ impl Index {
     /// Decoding is bounded by the section slice, so a corrupt offset/length can
     /// at worst return a short or empty list - never read out of bounds.
     fn read_postings(&self, section: &Range<usize>, offset: u64) -> Vec<u64> {
-        decode_posting(&self.mmap[section.clone()], offset)
+        decode_posting(&self.mmap[section.clone()], offset, None)
     }
 
     /// Binary-search the terms index for a concept's preferred term.
@@ -471,11 +476,12 @@ impl Index {
 /// [`format::SEC_INACTIVE_IDS`] before `Index` itself is constructed. Bounded
 /// by `data`'s length, so a corrupt offset/length can at worst return a short
 /// or empty list - never read out of bounds.
-fn decode_posting(data: &[u8], offset: u64) -> Vec<u64> {
+fn decode_posting(data: &[u8], offset: u64, limit: Option<usize>) -> Vec<u64> {
     let mut p = offset as usize;
     let Some(len) = format::read_uvarint(data, &mut p) else {
         return Vec::new();
     };
+    let len = limit.map_or(len, |max| len.min(max as u64));
     // Cap the pre-allocation so a corrupt length cannot request a huge Vec.
     let mut out = Vec::with_capacity((len as usize).min(1 << 20));
     let mut acc = 0u64;

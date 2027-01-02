@@ -326,8 +326,8 @@ pub struct SearchArgs {
     /// discovery order when this flag is omitted.
     #[arg(long, value_parser = crate::paths::tilde_pathbuf)]
     pub db: Option<PathBuf>,
-    /// Maximum number of matching concepts to show.
-    #[arg(long, short, default_value_t = 20)]
+    /// Maximum number of matching concepts to show (at least 1).
+    #[arg(long, short, default_value_t = 20, value_parser = super::parse_limit_u32)]
     pub limit: u32,
 }
 
@@ -964,6 +964,7 @@ enum SearchChoice {
 fn cmd_search(args: SearchArgs) -> Result<()> {
     use std::io::IsTerminal;
 
+    super::positive_limit(args.limit)?;
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         bail!(
             "`sct codelist search` requires an interactive terminal. Use `sct lexical --ids | sct codelist add` in scripts."

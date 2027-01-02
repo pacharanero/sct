@@ -119,8 +119,8 @@ pub struct MembersArgs {
     #[arg(long, value_parser = crate::paths::tilde_pathbuf)]
     pub db: Option<PathBuf>,
 
-    /// Maximum number of members to display (default: all).
-    #[arg(long)]
+    /// Maximum number of members to display (at least 1; default: all).
+    #[arg(long, value_parser = super::parse_limit)]
     pub limit: Option<usize>,
 
     /// Output format.
@@ -180,7 +180,8 @@ pub struct CompareArgs {
     #[arg(long, value_parser = crate::paths::tilde_pathbuf)]
     pub db: Option<PathBuf>,
 
-    /// Maximum number of members to list per set (default: all).
+    /// Maximum number of members to list per set (default: all). `0` reports
+    /// the counts alone.
     #[arg(long)]
     pub limit: Option<usize>,
 
@@ -363,6 +364,7 @@ fn run_info(args: InfoArgs) -> Result<()> {
 }
 
 fn run_members(args: MembersArgs) -> Result<()> {
+    let limit = args.limit.map(super::positive_limit).transpose()?;
     let db = batch::resolve_db(args.db.as_deref(), &args.id)?;
     let snomed = super::open_snomed(&db)?;
     let prov = snomed.provenance().cloned();
@@ -374,7 +376,7 @@ fn run_members(args: MembersArgs) -> Result<()> {
     };
     let show_prov = provenance::should_show(args.prov, mode);
 
-    let limit = args.limit.map(|n| n.min(u32::MAX as usize) as u32);
+    let limit = limit.map(|n| n.min(u32::MAX as usize) as u32);
     if args.id == "-" {
         return run_members_batch(&snomed, &args, out, prov.as_ref(), show_prov, limit);
     }
@@ -446,7 +448,13 @@ fn run_compare(args: CompareArgs) -> Result<()> {
     };
     let show_prov = provenance::should_show(args.prov, mode);
 
-    let limit = args.limit.map(|n| n.min(u32::MAX as usize) as u32);
+    // Counts come from separate queries. Avoid fetching and sorting all members
+    // when the default text output would discard them.
+    let limit = if !out.is_structured() && args.show == CompareShow::Counts {
+        Some(0)
+    } else {
+        args.limit.map(|n| n.min(u32::MAX as usize) as u32)
+    };
     let cmp = snomed.refset_compare(&args.id_a, &args.id_b, limit)?;
 
     if out.is_structured() {

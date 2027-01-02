@@ -49,6 +49,7 @@ use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::future::Future;
 use std::io;
+use std::num::NonZeroU64;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -740,7 +741,7 @@ struct SearchInput {
     /// Search terms (words or phrases).
     query: String,
     /// Maximum number of results (default 10, max 100).
-    limit: Option<u64>,
+    limit: Option<NonZeroU64>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -756,7 +757,7 @@ struct ChildrenInput {
     /// SNOMED CT concept identifier (SCTID).
     id: String,
     /// Maximum number of children (default 50, max 500).
-    limit: Option<u64>,
+    limit: Option<NonZeroU64>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -765,14 +766,14 @@ struct HierarchyInput {
     /// Top-level hierarchy name.
     hierarchy: String,
     /// Maximum number of results (default 100, max 1000).
-    limit: Option<u64>,
+    limit: Option<NonZeroU64>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct LimitInput {
-    /// Maximum number of results.
-    limit: Option<u64>,
+    /// Maximum number of reference sets (default 200, max 5000).
+    limit: Option<NonZeroU64>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -781,7 +782,7 @@ struct RefsetInput {
     /// SCTID of the reference set.
     refset_id: String,
     /// Maximum number of members (default 200, max 5000).
-    limit: Option<u64>,
+    limit: Option<NonZeroU64>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -798,7 +799,7 @@ struct RefsetCompareInput {
     refset_id_a: String,
     /// SCTID of the second reference set.
     refset_id_b: String,
-    /// Maximum members returned per set (default 200, max 5000).
+    /// Maximum members returned per set (default 200, max 5000). Use 0 for counts only.
     limit: Option<u64>,
 }
 
@@ -902,7 +903,7 @@ struct SemanticSearchInput {
     /// Natural-language search query.
     query: String,
     /// Maximum number of results (default 10, max 100).
-    limit: Option<u64>,
+    limit: Option<NonZeroU64>,
 }
 
 #[derive(Debug, Serialize)]

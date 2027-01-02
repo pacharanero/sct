@@ -29,7 +29,6 @@ use crate::provenance::{self, OutputMode, Provenance, ProvenanceFlags};
 use crate::sdk::SearchHit;
 
 pub(crate) const FUSION_METHOD: &str = "weighted-reciprocal-rank-fusion-v1";
-const MAX_LIMIT: usize = 1_000;
 const MAX_QUERIES: usize = 100;
 
 #[derive(Parser, Debug)]
@@ -65,8 +64,8 @@ pub struct Args {
     #[arg(long, default_value = "http://localhost:11434")]
     pub ollama_url: String,
 
-    /// Maximum number of fused results to return per query (maximum: 1000).
-    #[arg(long, short, default_value = "10")]
+    /// Maximum number of fused results to return per query (1 to 1000).
+    #[arg(long, short, default_value = "10", value_parser = super::parse_limit)]
     pub limit: usize,
 
     /// How many results each of the three searches contributes before they
@@ -360,13 +359,11 @@ pub(crate) fn fuse_rankings(
 }
 
 pub fn run(args: Args) -> Result<()> {
+    semantic::validate_limit(args.limit)?;
     anyhow::ensure!(
-        (1..=MAX_LIMIT).contains(&args.limit),
-        "--limit must be between 1 and {MAX_LIMIT}"
-    );
-    anyhow::ensure!(
-        (1..=MAX_LIMIT).contains(&args.depth),
-        "--depth must be between 1 and {MAX_LIMIT}"
+        (1..=semantic::MAX_RESULTS).contains(&args.depth),
+        "--depth must be between 1 and {}",
+        semantic::MAX_RESULTS
     );
     let policy = FusionPolicy::new(
         args.rrf_k,

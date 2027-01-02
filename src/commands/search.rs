@@ -94,8 +94,8 @@ pub struct FuzzyArgs {
     #[arg(long, value_parser = crate::paths::tilde_pathbuf)]
     index: Option<PathBuf>,
 
-    /// Maximum number of results.
-    #[arg(long, short, default_value = "10")]
+    /// Maximum number of results (at least 1).
+    #[arg(long, short, default_value = "10", value_parser = super::parse_limit_u32)]
     limit: u32,
 
     /// Output format.

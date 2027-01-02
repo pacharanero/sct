@@ -59,7 +59,7 @@ sct bench semantic \
   --output nomic-v1.5-baseline.json
 ```
 
-The default cutoff is 1,000 so known failures such as `heart attak` remain explicit rather than being silently treated as absent. Before reporting metrics, the command verifies that every expected SCTID exists in the Arrow artefact. Use `--corpus <YAML>` for an alternative reviewed corpus with the same versioned schema; the report records its SHA-256 digest and file name.
+`--limit <N>` sets the cutoff for each query (1 to 1,000, default 1,000). Before reporting metrics, the command verifies that every expected SCTID exists in the Arrow artefact. A miss means the expected concept fell outside the cutoff. Use `--corpus <YAML>` for an alternative reviewed corpus with the same versioned schema; the report records its SHA-256 digest and file name.
 
 Query embedding and Arrow scanning are timed separately. The default single Ollama warm-up request is excluded. The Arrow scan is one batch observation with uncontrolled filesystem cache state, and the report labels it that way rather than presenting a synthetic per-query latency as an independently sampled measurement. Full-release embedding build time and peak model memory are emitted as unavailable rather than inferred from an existing Arrow file. New artefacts record the immutable Ollama model digest when available; the runner compares it with the current local model before scanning. Older artefacts explicitly report digest verification as unavailable.
 
