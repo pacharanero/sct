@@ -63,10 +63,12 @@ Built snomed.fst in 18.83s
 | `--prefix` | off | Prefix (autocomplete) search. |
 | `--fuzzy <N>` | off | Fuzzy search up to `N` edits (Levenshtein distance 1 or 2). |
 | `--words` | off | Word-intersection: whitespace-split the query; return concepts whose terms contain **every** word. |
-| `--limit <N>`, `-l` | `10` | Maximum number of results (at least 1). |
+| `--limit <N>`, `-l` | All exact matches, `10` for other modes | Maximum number of results (at least 1). |
 | `--ids` | off | Emit only matching SCTIDs (newline-delimited) for piping; timing chatter goes to stderr. |
 
 `--prefix`, `--fuzzy`, and `--words` are mutually exclusive; with none of them the search is an exact (normalised) match.
+
+Several concepts can share an exact term. Omit `--limit` to see them all. With `--limit 1`, exact search returns the lowest matching SCTID, which has no clinical priority over other matches.
 
 An empty search exits `0`, leaves stdout empty, and writes the "No results" hint to stderr.
 

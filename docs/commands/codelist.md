@@ -230,6 +230,8 @@ Use braces to require attributes in the same role group. A comma alone allows ma
 
 Interactively search active concepts with FTS5 and record reviewed include/exclude decisions directly in a codelist. This command requires a terminal, preventing an accidental stdin pipe from modifying a clinical codelist.
 
+`--limit <N>` sets the maximum number of matches to review (default 20, minimum 1).
+
 ```bash
 sct codelist search codelists/asthma-diagnosis.codelist asthma --db snomed.db
 ```

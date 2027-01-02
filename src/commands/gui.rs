@@ -31,6 +31,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     net::SocketAddr,
+    num::NonZeroUsize,
     path::{Path as DbPath, PathBuf},
     sync::Arc,
 };
@@ -167,7 +168,7 @@ async fn serve_index(State(state): State<AppState>) -> Response {
 #[derive(Deserialize)]
 struct SearchQuery {
     q: Option<String>,
-    limit: Option<usize>,
+    limit: Option<NonZeroUsize>,
 }
 
 async fn api_search(
@@ -175,7 +176,7 @@ async fn api_search(
     Query(params): Query<SearchQuery>,
 ) -> Json<Value> {
     let query = params.q.unwrap_or_default();
-    let limit = params.limit.unwrap_or(20).min(100);
+    let limit = params.limit.map_or(20, NonZeroUsize::get).min(100);
     match inner_search(&state.db_path, &query, limit) {
         Ok(v) => Json(v),
         Err(e) => Json(json!({"error": e.to_string()})),

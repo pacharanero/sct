@@ -90,7 +90,7 @@ sct refset members 1129631000000105 --limit 5
 1103771000000105 | Advance care planning review offered (Situation with explicit context)
 ```
 
-One line per concept, so `| wc -l` gives the true count and `| cut -d' ' -f1` extracts SCTIDs.
+`--limit` must be at least 1. Omit it to list every member. The example prints at most five concepts, so `wc -l` counts only the rows shown. Use `sct refset info <id>` for the full count or `sct refset members <id> --ids` to extract SCTIDs.
 
 When a member's FSN differs from its PT, the FSN is appended after ` - FSN: ` (see **Custom format** below).
 
@@ -115,7 +115,7 @@ Only in B: 230
 In both:   2
 ```
 
-By default only the counts are shown - cheap even for large refsets, since the counts come from a separate `COUNT(*)` query, not from materialising every member. Pass `--show only-a|only-b|both|all` to also list the concepts in a given set (`--limit <N>` caps how many are listed; the reported counts are always exact regardless of `--limit`, so `--limit 0` gives counts alone). `-f json` always includes all three member lists (each subject to `--limit`):
+The default text output reports counts without fetching individual members. Pass `--show only-a|only-b|both|all` to list concepts too. `--limit <N>` caps each list and leaves the counts exact. `--limit 0` gives counts alone. JSON and YAML always include all three lists, which are empty at zero:
 
 ```bash
 sct refset compare 999002431000000102 1129631000000105 --show only-b --limit 5

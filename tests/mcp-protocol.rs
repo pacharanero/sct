@@ -872,7 +872,7 @@ async fn zero_limits_are_refused_instead_of_reported_as_no_matches() {
         (
             "snomed_hierarchy",
             json!({ "hierarchy": "Clinical finding" }),
-            "",
+            "195967001", // Asthma is first by preferred term.
         ),
         ("snomed_refsets", json!({}), refset),
         (
@@ -898,14 +898,17 @@ async fn zero_limits_are_refused_instead_of_reported_as_no_matches() {
         assert_eq!(one.is_error, Some(false), "{name}: {one:?}");
         let rows = &one.structured_content.as_ref().unwrap()["data"];
         assert_eq!(rows.as_array().unwrap().len(), 1, "{name}");
-        if !id.is_empty() {
-            assert_has_id(rows, id);
-        }
+        assert_has_id(rows, id);
 
         let zero = call_tool(&client, name, with_limit(0)).await;
         assert_eq!(zero.is_error, Some(true), "{name}: {zero:?}");
-        let error = zero.structured_content.unwrap()["error"].to_string();
-        assert!(error.contains("nonzero"), "{name}: {error}");
+        let content = zero.structured_content.unwrap();
+        let error = content["error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!("invalid arguments for {name}")),
+            "{error}"
+        );
+        assert!(content.get("data").is_none(), "{name}: {content}");
     }
 
     // The comparison reports exact counts, so zero still means "count only".

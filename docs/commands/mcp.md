@@ -44,6 +44,8 @@ sct mcp [--db <DB>] [--codelist-root <DIR>] [--embeddings <ARROW>] [--model <MOD
 | `snomed_map` | Always (mapping data required) | Cross-map between SNOMED CT, CTV3, Read v2, ICD-10, and OPCS-4, with optional history forwarding and a direct target terminology |
 | `snomed_semantic_search` | Requires `--embeddings` | Nearest-neighbour semantic search via vector embeddings |
 
+When a tool accepts `limit`, supply a positive integer or omit it for the default. Zero returns a tool error, except for `snomed_refset_compare`, where `limit: 0` returns the full counts with empty member lists.
+
 ### Unusable-TCT diagnostics
 
 The server checks transitive-closure usability for each `snomed_ancestors` call, including the completion marker, schema, indexes, and source/closure invalidation triggers. This keeps a long-running server accurate if another process builds, repairs, or invalidates the TCT. If the tool succeeds through the slower recursive-CTE fallback, its result includes a namespaced warning in `_meta` while its text and `structuredContent` data remain unchanged:

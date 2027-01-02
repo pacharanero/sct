@@ -337,10 +337,9 @@ mod tests {
             {
                 return;
             }
+            let args = minimal_args(command, path, Some("limit"));
             let parse = |value: &str| {
-                let mut args = minimal_args(command, path, Some("limit"));
-                args.extend(["--limit".to_owned(), value.to_owned()]);
-                Cli::try_parse_from(args)
+                Cli::try_parse_from(args.iter().map(String::as_str).chain(["--limit", value]))
             };
             parse("1").unwrap_or_else(|error| panic!("{path:?}: {error}"));
             let zero = parse("0");
@@ -349,8 +348,13 @@ mod tests {
                 return;
             }
             let error = zero.err().unwrap_or_else(|| panic!("{path:?} accepted 0"));
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{path:?}"
+            );
             assert_eq!(error.exit_code(), 2, "{path:?}");
-            assert!(error.to_string().contains("must be at least 1"), "{error}");
+            assert!(error.to_string().contains("--limit"), "{error}");
         });
     }
 

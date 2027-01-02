@@ -30,8 +30,8 @@ pub struct Args {
     #[arg(long, value_parser = crate::paths::tilde_pathbuf)]
     pub index: Option<PathBuf>,
 
-    /// Maximum number of results shown / returned.
-    #[arg(long, short, default_value = "10", value_parser = super::positive_count::<usize>)]
+    /// Maximum number of results shown or returned (at least 1).
+    #[arg(long, short, default_value = "10", value_parser = super::parse_limit)]
     pub limit: usize,
 
     /// Minimum query length before results are computed.
@@ -51,6 +51,7 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> Result<()> {
+    super::positive_limit(args.limit)?;
     let index_path = match args.index.clone() {
         Some(p) => p,
         None => crate::paths::find_fst_index(std::path::Path::new(".")).ok_or_else(|| {

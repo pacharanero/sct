@@ -60,16 +60,19 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
-/// Parse a result limit. Zero would report "no matches" for a query that has some.
-pub(crate) fn positive_count<T>(value: &str) -> Result<T, String>
-where
-    T: std::str::FromStr<Err = std::num::ParseIntError> + PartialEq + Default,
-{
-    match value.parse::<T>() {
-        Ok(count) if count == T::default() => Err("must be at least 1".to_owned()),
-        Ok(count) => Ok(count),
-        Err(error) => Err(error.to_string()),
-    }
+/// Shared by Clap and Rust callers that construct command arguments directly.
+/// A zero limit would make a populated result set appear empty.
+fn positive_limit<T: From<u8> + PartialOrd>(limit: T) -> Result<T> {
+    anyhow::ensure!(limit >= T::from(1), "--limit must be at least 1");
+    Ok(limit)
+}
+
+fn parse_limit(value: &str) -> Result<usize> {
+    positive_limit(value.parse()?)
+}
+
+fn parse_limit_u32(value: &str) -> Result<u32> {
+    positive_limit(value.parse()?)
 }
 
 /// Settle a build command's output path: the `--output` flag if given, else a
@@ -276,6 +279,49 @@ pub(crate) fn get_subtree_size_with_tct(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Public command arguments can be constructed or changed without Clap.
+    #[test]
+    fn zero_result_limits_fail_before_io_for_rust_callers() {
+        use clap::Parser;
+
+        let dir = tempfile::tempdir().unwrap();
+        let missing = |name| Some(dir.path().join(name));
+        let mut lexical = lexical::Args::try_parse_from(["lexical", "heart"]).unwrap();
+        lexical.db = missing("missing.db");
+        lexical.limit = 0;
+        let mut sayt = sayt::Args::try_parse_from(["sayt", "--stdio"]).unwrap();
+        sayt.index = missing("missing.fst");
+        sayt.limit = 0;
+        let mut semantic = semantic::Args::try_parse_from(["semantic", "heart"]).unwrap();
+        semantic.embeddings = missing("missing.arrow");
+        semantic.limit = 0;
+        let mut members =
+            refset::MembersArgs::try_parse_from(["members", "991381000000107"]).unwrap();
+        members.db = missing("missing.db");
+        members.limit = Some(0);
+        let search = codelist::SearchArgs {
+            file: dir.path().join("missing.codelist"),
+            query: "heart".into(),
+            db: missing("missing.db"),
+            limit: 0,
+        };
+
+        for result in [
+            lexical::run(lexical),
+            sayt::run(sayt),
+            semantic::run(semantic),
+            refset::run(refset::Args {
+                command: refset::Command::Members(members),
+            }),
+            codelist::run(codelist::Args {
+                command: codelist::Verb::Search(search),
+            }),
+        ] {
+            let error = result.unwrap_err();
+            assert!(error.to_string().contains("--limit"), "{error}");
+        }
+    }
 
     #[test]
     fn readonly_open_does_not_create_missing_file() {

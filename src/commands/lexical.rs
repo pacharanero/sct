@@ -77,8 +77,8 @@ pub struct Args {
     #[arg(long, value_enum, default_value_t = StatusFilter::All)]
     pub status: StatusFilter,
 
-    /// Maximum number of results to return.
-    #[arg(long, short, default_value = "10", value_parser = super::positive_count::<u32>)]
+    /// Maximum number of results to return (at least 1).
+    #[arg(long, short, default_value = "10", value_parser = super::parse_limit_u32)]
     pub limit: u32,
 
     /// Output format.
@@ -104,6 +104,7 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> Result<()> {
+    super::positive_limit(args.limit)?;
     let db = batch::resolve_db(args.db.as_deref(), &args.query)?;
     let snomed = super::open_snomed(&db)?;
     let prov = snomed.provenance().cloned();

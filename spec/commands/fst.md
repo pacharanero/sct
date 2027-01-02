@@ -218,6 +218,8 @@ Sorted insertion is non-negotiable - `MapBuilder` errors on out-of-order keys.
 
 ### 5.3 Query API
 
+`Index::lookup_exact` returns every concept sharing the normalised term. The CLI preserves this default. An explicit `fst search --limit N` bounds exact lookup to the first N SCTIDs in posting order before resolving labels. This is a display limit; the hybrid search check for an unambiguous preferred term still examines the full posting count. Prefix, fuzzy and word searches default to ten results.
+
 ```rust
 pub struct Index {
     mmap: Arc<Mmap>,

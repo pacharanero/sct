@@ -75,8 +75,8 @@ pub struct Args {
     #[arg(long, requires_all = ["db", "index"])]
     pub prefer_exact: bool,
 
-    /// Ranked results retained per case and searched for expected concepts.
-    #[arg(long, default_value = "1000", value_parser = super::positive_count::<usize>)]
+    /// Ranked results retained per case and searched for expected concepts (1 to 1000).
+    #[arg(long, default_value_t = semantic::MAX_RESULTS, value_parser = super::parse_limit)]
     pub limit: usize,
 
     /// Query-embedding warm-up requests excluded from timing. Default: 1.
@@ -317,10 +317,7 @@ struct StrategyCaseResult {
 }
 
 pub fn run(args: Args) -> Result<()> {
-    anyhow::ensure!(
-        (1..=1000).contains(&args.limit),
-        "--limit must be between 1 and 1000"
-    );
+    semantic::validate_limit(args.limit)?;
     let warmup = args.warmup.unwrap_or(1);
     let format = args.format.unwrap_or(OutputFormat::Text);
     anyhow::ensure!(warmup <= 100, "--warmup cannot exceed 100 requests");

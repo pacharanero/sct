@@ -566,7 +566,7 @@ cases:
         .stdout(predicate::str::contains("22298006"));
     baseline.assert_unchanged("sct search hybrid --dense-weight 0");
 
-    check_semantic_mcp(&db, &arrow, &server.uri(), &baseline).await;
+    check_semantic_mcp(&db, &arrow, &server, &baseline).await;
 
     // 7. The CLI rejects oversized batches before contacting Ollama.
     let request_count = server.received_requests().await.unwrap().len();
@@ -706,7 +706,7 @@ cases:
 
 /// R99: the optional tool needs the same Arrow file and mock as the CLI.
 /// The snapshot covers the codelist root, database and embeddings together.
-async fn check_semantic_mcp(db: &Path, arrow: &Path, ollama_url: &str, baseline: &Snapshot<'_>) {
+async fn check_semantic_mcp(db: &Path, arrow: &Path, server: &MockServer, baseline: &Snapshot<'_>) {
     use rmcp::{model::CallToolRequestParams, ServiceExt};
     use std::process::Stdio;
 
@@ -715,7 +715,7 @@ async fn check_semantic_mcp(db: &Path, arrow: &Path, ollama_url: &str, baseline:
         .arg(db)
         .arg("--embeddings")
         .arg(arrow)
-        .args(["--ollama-url", ollama_url, "--codelist-root"])
+        .args(["--ollama-url", &server.uri(), "--codelist-root"])
         .arg(db.parent().unwrap())
         .kill_on_drop(true)
         .stdin(Stdio::piped())
@@ -724,11 +724,28 @@ async fn check_semantic_mcp(db: &Path, arrow: &Path, ollama_url: &str, baseline:
         .unwrap();
     let transport = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
     let mut client = ().serve(transport).await.unwrap();
-    let request = CallToolRequestParams::new("snomed_semantic_search")
-        .with_arguments(rmcp::object!({ "query": "heart attack", "limit": 1 }));
-    let result = client.call_tool(request).await.unwrap();
+    let name = "snomed_semantic_search";
+    let tools = client.list_tools(None).await.unwrap().tools;
+    let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+    assert_eq!(tool.input_schema["properties"]["limit"]["minimum"], 1);
+
+    let request = |limit: u32| {
+        CallToolRequestParams::new(name)
+            .with_arguments(rmcp::object!({ "query": "heart attack", "limit": limit }))
+    };
+    let before = server.received_requests().await.unwrap().len();
+    let zero = client.call_tool(request(0)).await.unwrap();
+    assert_eq!(zero.is_error, Some(true), "{zero:?}");
+    assert!(zero.structured_content.unwrap()["error"]
+        .as_str()
+        .unwrap()
+        .contains("invalid arguments for snomed_semantic_search"));
+    assert_eq!(server.received_requests().await.unwrap().len(), before);
+
+    let result = client.call_tool(request(1)).await.unwrap();
     assert_eq!(result.is_error, Some(false), "{result:?}");
     let content = result.structured_content.unwrap();
+    assert_eq!(content["data"].as_array().unwrap().len(), 1);
     assert_eq!(content["data"][0]["id"], "22298006");
     assert_eq!(
         content["data"][0]["preferred_term"],

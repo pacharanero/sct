@@ -772,7 +772,7 @@ struct HierarchyInput {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct LimitInput {
-    /// Maximum number of results.
+    /// Maximum number of reference sets (default 200, max 5000).
     limit: Option<NonZeroU64>,
 }
 
@@ -799,7 +799,7 @@ struct RefsetCompareInput {
     refset_id_a: String,
     /// SCTID of the second reference set.
     refset_id_b: String,
-    /// Maximum members returned per set (default 200, max 5000).
+    /// Maximum members returned per set (default 200, max 5000). Use 0 for counts only.
     limit: Option<u64>,
 }
 

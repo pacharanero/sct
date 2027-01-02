@@ -85,7 +85,9 @@ For FHIR text-filter expansions, a filter exceeding the server's match limit is 
 
 For SCT-H02, `membership_matches_bounded_ecl_for_simple_and_compound_sets` in `tests/serve.rs` compares FHIR point membership with full ECL evaluation on the synthetic release, with and without a closure. `expansion_totals_match_across_page_boundaries` checks ordered membership and totals including zero-count and out-of-range pages. These checks cover implementation consistency, not clinical suitability.
 
-For SCT-H01 and SCT-H02, the [refset list tests](tests/cli/empty-results.rs) distinguish a loaded refset, an import that skipped simple memberships and a missing membership table. A successful empty list describes the local database. It cannot establish that the source release contains no refsets. `zero_limits_are_refused_instead_of_reported_as_no_matches` checks that a zero limit is a usage error in the CLI and MCP server. It previously reported a populated refset as having no members. A positive limit can still truncate results.
+For SCT-H01 and SCT-H02, the [refset list tests](tests/cli/empty-results.rs) distinguish a loaded refset, an import that skipped simple memberships and a missing membership table. A successful empty list describes the local database. It cannot establish that the source release contains no refsets.
+
+For SCT-H02, a zero result limit could make a populated refset or a known term appear absent. The [result limit checks](spec/named-guarantees.md#3-strict-unsupported-input-handling) cover CLI, MCP and GUI search errors and exact counts for refset comparisons. A positive limit can hide alternative matches. Omit `--limit` in `fst search` to see every exact match. The first SCTID among concepts sharing a term has no clinical priority.
 
 For codelist authoring, the `codelist_comments_tsv_*` tests in `tests/cli.rs` check that each comment stays with its SCTID across deduplication and that malformed rows, conflicting notes or unresolved new concepts leave the file unchanged. A comment records the author's rationale. Its clinical accuracy still requires review.
 

@@ -162,21 +162,79 @@ fn zero_limits_are_refused_instead_of_reported_as_no_matches() {
         ),
     ];
     for &(args, path, id) in cases {
-        let run = |limit: &str| sct().args(args).arg(path).args(["--limit", limit]).assert();
-        run("1").success().stdout(predicate::str::contains(id));
-        run("0")
+        let run = |flags: &[&str]| sct().args(args).arg(path).args(flags).assert();
+        run(&["--limit", "1", "--ids"])
+            .success()
+            .stdout(format!("{id}\n"));
+        run(&["--limit", "0"])
             .code(2)
             .stdout("")
-            .stderr(predicate::str::contains("must be at least 1"));
+            .stderr(predicate::str::contains("--limit must be at least 1"));
     }
+}
 
-    // The comparison keeps its exact count when it lists no members.
-    let counts = json_and_yaml(|format| {
+#[test]
+fn refset_comparison_keeps_exact_counts_when_member_lists_are_limited() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = build_db(tmp.path());
+    let compare = |flags: &[&str]| {
         sct()
             .args(["refset", "compare", EXAMPLE_REFSET, EXAMPLE_REFSET, "--db"])
             .arg(&db)
-            .args(["--limit", "0", "--format", format])
+            .args(flags)
             .assert()
-    });
+    };
+    let default = compare(&[])
+        .success()
+        .stdout(predicate::str::contains("In both:   2"));
+    compare(&["--limit", "0"])
+        .success()
+        .stdout(default.get_output().stdout.clone());
+
+    let full = json_and_yaml(|format| compare(&["--format", format]));
+    assert_eq!(full["in_both"]["members"].as_array().unwrap().len(), 2);
+    let counts = json_and_yaml(|format| compare(&["--limit", "0", "--format", format]));
     assert_eq!(counts["in_both"], json!({ "count": 2, "members": [] }));
+}
+
+#[test]
+fn exact_fst_search_only_caps_results_with_an_explicit_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let original = std::fs::read_to_string(build_ndjson_with(tmp.path(), &[])).unwrap();
+    // More than ten concepts share one synonym, so applying the prefix default
+    // to an exact search would silently hide matches. Write a separate fixture:
+    // the original provenance fingerprint only applies to the original records.
+    let ndjson = tmp.path().join("shared-term.ndjson");
+    let mut records = String::new();
+    let mut ids = Vec::new();
+    for line in original.lines() {
+        let mut record: Value = serde_json::from_str(line).unwrap();
+        if record["_type"] == "sct_provenance" {
+            continue;
+        }
+        ids.push(record["id"].as_str().unwrap().parse::<u64>().unwrap());
+        record["synonyms"] = json!(["shared term"]);
+        records.push_str(&record.to_string());
+        records.push('\n');
+    }
+    assert!(ids.len() > 10);
+    ids.sort_unstable();
+    std::fs::write(&ndjson, records).unwrap();
+    let index = build_fst_from(&ndjson);
+    let search = |options: &[&str]| {
+        let result = sct()
+            .args(["fst", "search", "shared term", "--ids", "--index"])
+            .arg(&index)
+            .args(options)
+            .assert()
+            .success();
+        std::str::from_utf8(&result.get_output().stdout)
+            .unwrap()
+            .lines()
+            .map(|id| id.parse::<u64>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(search(&[]), ids);
+    assert_eq!(search(&["--limit", "1"]), ids[..1]);
+    assert_eq!(search(&["--prefix"]).len(), 10);
 }

@@ -20,6 +20,15 @@ fn gui_api_leaves_the_database_unchanged() {
     let hits = get("/api/search?q=myocardial");
     assert_eq!(hits["total"], 1);
     assert_eq!(hits["results"][0]["id"], "22298006");
+    assert_eq!(get("/api/search?q=myocardial&limit=1"), hits);
+    let rejected = server
+        .agent
+        .get(format!("{}/api/search?q=myocardial&limit=0", server.base))
+        .call()
+        .unwrap();
+    assert_eq!(rejected.status(), 400);
+    baseline.assert_unchanged("GUI search with zero limit");
+
     let detail = get("/api/concept/22298006");
     assert_eq!(detail["preferred_term"], "Myocardial infarction");
     assert_eq!(detail["owl"]["terms"]["363698007"], "Finding site");

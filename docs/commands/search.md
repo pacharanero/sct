@@ -17,6 +17,8 @@ sct search fuzzy    <QUERY|-> [--index <FILE>] [--limit <N>] [--format text|json
 sct search hybrid   <QUERY|-> [--db <FILE>] [--index <FILE>] [--embeddings <FILE>] [--dense-weight <W>] [--lexical-weight <W>] [--fuzzy-weight <W>] [--rrf-k <K>] [--prefer-exact] [--limit <N>] [--format text|json|yaml] [--ids]
 ```
 
+All modes default to 10 results per query. `--limit` must be at least 1. Semantic and hybrid search accept up to 1,000 results per query.
+
 ---
 
 ## The three modes
