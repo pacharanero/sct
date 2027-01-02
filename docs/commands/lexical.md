@@ -20,7 +20,7 @@ sct lexical <QUERY|-> [--db <FILE>] [--hierarchy <NAME>] [--limit <N>] [--format
 | `--db <FILE>` | discovered (see [Path resolution](../path-resolution.md)) | SQLite database produced by `sct sqlite`. |
 | `--hierarchy <NAME>` | *(all)* | Restrict results to a top-level hierarchy (e.g. `"Clinical finding"`). |
 | `--status <STATUS>` | `all` | Restrict by lifecycle status: `all`, `active`, or `inactive`. Only has an effect on a database built with `--include-inactive`. |
-| `--limit <N>` | `10` | Maximum number of results. |
+| `--limit <N>` | `10` | Maximum number of results (at least 1). |
 | `-f, --format <FORMAT>` | `text` | Output format: `text`, `json`, or `yaml`. |
 | `--ids` | off | Emit only matching SCTIDs (newline-delimited) for piping into other commands; mutually exclusive with an explicit `--format`. |
 | `--template <TEMPLATE>` | *(built-in)* | Override the per-concept line template (text output only). See [`sct refset`](refset.md) for the variable list. |

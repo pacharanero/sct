@@ -327,7 +327,7 @@ pub struct SearchArgs {
     #[arg(long, value_parser = crate::paths::tilde_pathbuf)]
     pub db: Option<PathBuf>,
     /// Maximum number of matching concepts to show.
-    #[arg(long, short, default_value_t = 20)]
+    #[arg(long, short, default_value_t = 20, value_parser = super::positive_count::<u32>)]
     pub limit: u32,
 }
 

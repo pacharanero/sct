@@ -97,7 +97,7 @@ Example output:
 | Flag | Default | Description |
 |---|---|---|
 | `--index <FILE>` | *(`snomed.fst`, else newest `*.fst` in the directory)* | FST index produced by `sct fst build`. |
-| `-l, --limit <N>` | `10` | Maximum results shown / returned. |
+| `-l, --limit <N>` | `10` | Maximum results shown / returned (at least 1). |
 | `--min-chars <N>` | `1` | Minimum query length before results are computed. |
 | `--fuzzy` | off | Enable typo-tolerant fuzzy fallback (broader, still sub-ms). |
 | `--stdio` | off | Machine mode: the stdin→stdout JSON line protocol above (no TUI; any build). |

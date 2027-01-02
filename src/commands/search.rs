@@ -95,7 +95,7 @@ pub struct FuzzyArgs {
     index: Option<PathBuf>,
 
     /// Maximum number of results.
-    #[arg(long, short, default_value = "10")]
+    #[arg(long, short, default_value = "10", value_parser = super::positive_count::<u32>)]
     limit: u32,
 
     /// Output format.

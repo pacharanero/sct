@@ -115,7 +115,7 @@ Only in B: 230
 In both:   2
 ```
 
-By default only the counts are shown - cheap even for large refsets, since the counts come from a separate `COUNT(*)` query, not from materialising every member. Pass `--show only-a|only-b|both|all` to also list the concepts in a given set (`--limit <N>` caps how many are listed; the reported counts are always exact regardless of `--limit`). `-f json` always includes all three member lists (each subject to `--limit`):
+By default only the counts are shown - cheap even for large refsets, since the counts come from a separate `COUNT(*)` query, not from materialising every member. Pass `--show only-a|only-b|both|all` to also list the concepts in a given set (`--limit <N>` caps how many are listed; the reported counts are always exact regardless of `--limit`, so `--limit 0` gives counts alone). `-f json` always includes all three member lists (each subject to `--limit`):
 
 ```bash
 sct refset compare 999002431000000102 1129631000000105 --show only-b --limit 5

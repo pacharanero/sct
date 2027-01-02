@@ -31,7 +31,7 @@ pub struct Args {
     pub index: Option<PathBuf>,
 
     /// Maximum number of results shown / returned.
-    #[arg(long, short, default_value = "10")]
+    #[arg(long, short, default_value = "10", value_parser = super::positive_count::<usize>)]
     pub limit: usize,
 
     /// Minimum query length before results are computed.

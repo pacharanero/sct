@@ -66,7 +66,7 @@ pub struct Args {
     pub ollama_url: String,
 
     /// Maximum number of fused results to return per query (maximum: 1000).
-    #[arg(long, short, default_value = "10")]
+    #[arg(long, short, default_value = "10", value_parser = super::positive_count::<usize>)]
     pub limit: usize,
 
     /// How many results each of the three searches contributes before they

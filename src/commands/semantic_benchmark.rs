@@ -76,7 +76,7 @@ pub struct Args {
     pub prefer_exact: bool,
 
     /// Ranked results retained per case and searched for expected concepts.
-    #[arg(long, default_value = "1000")]
+    #[arg(long, default_value = "1000", value_parser = super::positive_count::<usize>)]
     pub limit: usize,
 
     /// Query-embedding warm-up requests excluded from timing. Default: 1.

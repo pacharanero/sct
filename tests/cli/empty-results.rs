@@ -129,3 +129,54 @@ fn empty_query_results_are_one_structured_document() {
         );
     }
 }
+
+/// A zero limit used to say that a populated refset or a known term had no matches.
+#[test]
+fn zero_limits_are_refused_instead_of_reported_as_no_matches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ndjson = build_ndjson_with(tmp.path(), &[]);
+    let db = build_db_from(&ndjson);
+    let index = build_fst_from(&ndjson);
+    // Two members in the RF2 Simple refset; 22298006 is Myocardial infarction.
+    let cases: &[(&[&str], &Path, &str)] = &[
+        (
+            &["refset", "members", EXAMPLE_REFSET, "--db"],
+            &db,
+            "46635009",
+        ),
+        (&["lexical", "myocardial", "--db"], &db, "22298006"),
+        (
+            &["search", "lexical", "myocardial", "--db"],
+            &db,
+            "22298006",
+        ),
+        (
+            &["search", "fuzzy", "myocardial", "--index"],
+            &index,
+            "22298006",
+        ),
+        (
+            &["fst", "search", "myocardial", "--prefix", "--index"],
+            &index,
+            "22298006",
+        ),
+    ];
+    for &(args, path, id) in cases {
+        let run = |limit: &str| sct().args(args).arg(path).args(["--limit", limit]).assert();
+        run("1").success().stdout(predicate::str::contains(id));
+        run("0")
+            .code(2)
+            .stdout("")
+            .stderr(predicate::str::contains("must be at least 1"));
+    }
+
+    // The comparison keeps its exact count when it lists no members.
+    let counts = json_and_yaml(|format| {
+        sct()
+            .args(["refset", "compare", EXAMPLE_REFSET, EXAMPLE_REFSET, "--db"])
+            .arg(&db)
+            .args(["--limit", "0", "--format", format])
+            .assert()
+    });
+    assert_eq!(counts["in_both"], json!({ "count": 2, "members": [] }));
+}

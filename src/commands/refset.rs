@@ -120,7 +120,7 @@ pub struct MembersArgs {
     pub db: Option<PathBuf>,
 
     /// Maximum number of members to display (default: all).
-    #[arg(long)]
+    #[arg(long, value_parser = super::positive_count::<usize>)]
     pub limit: Option<usize>,
 
     /// Output format.
@@ -180,7 +180,8 @@ pub struct CompareArgs {
     #[arg(long, value_parser = crate::paths::tilde_pathbuf)]
     pub db: Option<PathBuf>,
 
-    /// Maximum number of members to list per set (default: all).
+    /// Maximum number of members to list per set (default: all). `0` reports
+    /// the counts alone.
     #[arg(long)]
     pub limit: Option<usize>,
 

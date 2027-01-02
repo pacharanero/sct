@@ -78,7 +78,7 @@ pub struct Args {
     pub status: StatusFilter,
 
     /// Maximum number of results to return.
-    #[arg(long, short, default_value = "10")]
+    #[arg(long, short, default_value = "10", value_parser = super::positive_count::<u32>)]
     pub limit: u32,
 
     /// Output format.

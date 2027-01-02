@@ -60,6 +60,18 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
+/// Parse a result limit. Zero would report "no matches" for a query that has some.
+pub(crate) fn positive_count<T>(value: &str) -> Result<T, String>
+where
+    T: std::str::FromStr<Err = std::num::ParseIntError> + PartialEq + Default,
+{
+    match value.parse::<T>() {
+        Ok(count) if count == T::default() => Err("must be at least 1".to_owned()),
+        Ok(count) => Ok(count),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// Settle a build command's output path: the `--output` flag if given, else a
 /// name derived from the input (see [`crate::paths::derived_output`]).
 ///

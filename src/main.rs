@@ -325,6 +325,35 @@ mod tests {
         });
     }
 
+    /// A zero limit must not be reported as a query with no matches.
+    #[test]
+    fn result_limits_refuse_zero() {
+        // These print the full count, so zero means "count only".
+        const COUNT_ONLY: [&[&str]; 2] = [&["refset", "compare"], &["dmwb", "dump"]];
+        for_each_command(|command, path| {
+            if !command
+                .get_arguments()
+                .any(|arg| arg.get_long() == Some("limit"))
+            {
+                return;
+            }
+            let parse = |value: &str| {
+                let mut args = minimal_args(command, path, Some("limit"));
+                args.extend(["--limit".to_owned(), value.to_owned()]);
+                Cli::try_parse_from(args)
+            };
+            parse("1").unwrap_or_else(|error| panic!("{path:?}: {error}"));
+            let zero = parse("0");
+            if COUNT_ONLY.contains(&path) {
+                zero.unwrap_or_else(|error| panic!("{path:?}: {error}"));
+                return;
+            }
+            let error = zero.err().unwrap_or_else(|| panic!("{path:?} accepted 0"));
+            assert_eq!(error.exit_code(), 2, "{path:?}");
+            assert!(error.to_string().contains("must be at least 1"), "{error}");
+        });
+    }
+
     #[test]
     fn database_access_tracks_the_selected_mode() {
         for (args, expected) in [
